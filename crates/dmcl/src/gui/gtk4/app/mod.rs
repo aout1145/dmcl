@@ -157,6 +157,10 @@ impl SimpleComponent for AppModel {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
+        // 窗口 / 任务栏图标：按应用 ID 从图标主题取；打包时把 assets/icon.svg 装到
+        // share/icons/hicolor 下，源码运行没有安装图标时 GTK 会退回默认图标。
+        gtk::Window::set_default_icon_name("io.github.aout1145.DMCL");
+
         // 全局仓库已在 `run` 里初始化；配置变更只由根组件监听，再分发给各页面。
         let config = config_store::store().config();
         let mut changes = config_store::store().changes();

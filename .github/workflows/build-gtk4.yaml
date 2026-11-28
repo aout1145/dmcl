@@ -143,7 +143,7 @@ jobs:
           key: gtk4-macos
 
       - name: Install GTK4 / libadwaita
-        run: brew install pkgconf gtk4 libadwaita adwaita-icon-theme gsettings-desktop-schemas dylibbundler
+        run: brew install pkgconf gtk4 libadwaita adwaita-icon-theme gsettings-desktop-schemas dylibbundler librsvg
 
       - name: Set pkg-config path
         run: |

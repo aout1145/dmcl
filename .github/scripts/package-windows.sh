@@ -44,6 +44,8 @@ cp -a /clang64/share/glib-2.0 "$out/share/"
 if [ -d /clang64/share/icons ]; then
   cp -a /clang64/share/icons "$out/share/"
 fi
+mkdir -p "$out/share/icons/hicolor/scalable/apps"
+cp assets/icon.svg "$out/share/icons/hicolor/scalable/apps/io.github.aout1145.DMCL.svg"
 for dir in gtk-4.0 libadwaita-1 themes; do
   if [ -d "/clang64/share/$dir" ]; then
     cp -a "/clang64/share/$dir" "$out/share/"

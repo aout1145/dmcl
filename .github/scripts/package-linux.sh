@@ -18,25 +18,20 @@ mkdir -p "$appdir/usr/bin" "$tools" "$root/dist"
 
 cp target/release/dacite "$appdir/usr/bin/dacite"
 
-cat > "$appdir/dacite.desktop" <<'EOF'
+# 桌面文件与图标名都用应用 ID，Wayland 下窗口图标靠它和桌面文件对应。
+cat > "$appdir/io.github.aout1145.DMCL.desktop" <<'EOF'
 [Desktop Entry]
 Name=Dacite
 Comment=Minecraft Launcher
 Exec=dacite
-Icon=dacite
+Icon=io.github.aout1145.DMCL
 Type=Application
 Categories=Game;
 Terminal=false
 EOF
 
-# 临时图标，之后可以换成正式美术资源。
-cat > "$appdir/dacite.svg" <<'EOF'
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="56" fill="#3584e4"/>
-  <text x="128" y="168" font-family="sans-serif" font-size="120" font-weight="bold"
-        fill="#ffffff" text-anchor="middle">D</text>
-</svg>
-EOF
+# 图标直接用项目 logo（assets/icon.svg 是唯一源文件，SVG 由 AppImage 原样收录）。
+cp assets/icon.svg "$appdir/io.github.aout1145.DMCL.svg"
 
 # 符号图标来自 Adwaita 图标主题，一起打进 AppDir。
 if [ -d /usr/share/icons/Adwaita ]; then
@@ -59,8 +54,8 @@ export ARCH=x86_64
 
 "$tools/linuxdeploy" --appdir "$appdir" \
   --plugin gtk \
-  --desktop-file "$appdir/dacite.desktop" \
-  --icon-file "$appdir/dacite.svg"
+  --desktop-file "$appdir/io.github.aout1145.DMCL.desktop" \
+  --icon-file "$appdir/io.github.aout1145.DMCL.svg"
 
 "$tools/appimagetool" "$appdir" "$output"
 

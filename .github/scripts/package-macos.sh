@@ -28,11 +28,23 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key><string>${version}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>dacite</string>
+  <key>CFBundleIconFile</key><string>AppIcon.icns</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
 </dict>
 </plist>
 EOF
+
+# 应用图标：从 assets/icon.svg 生成 AppIcon.icns（项目里只保留这一份 logo）。
+iconset="$root/target/AppIcon.iconset"
+rm -rf "$iconset"
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+  rsvg-convert -w "$size" -h "$size" assets/icon.svg -o "$iconset/icon_${size}x${size}.png"
+  rsvg-convert -w "$((size * 2))" -h "$((size * 2))" assets/icon.svg \
+    -o "$iconset/icon_${size}x${size}@2x.png"
+done
+iconutil -c icns "$iconset" -o "$res/AppIcon.icns"
 
 gtk_prefix="$(brew --prefix gtk4)"
 adw_prefix="$(brew --prefix libadwaita)"
@@ -69,6 +81,8 @@ mkdir -p "$res/share/icons"
 if [ -d "$icons_prefix/share/icons" ]; then
   cp -R "$icons_prefix/share/icons/." "$res/share/icons/"
 fi
+mkdir -p "$res/share/icons/hicolor/scalable/apps"
+cp assets/icon.svg "$res/share/icons/hicolor/scalable/apps/io.github.aout1145.DMCL.svg"
 for prefix in "$gtk_prefix" "$adw_prefix"; do
   for dir in gtk-4.0 libadwaita-1 icons; do
     if [ -d "$prefix/share/$dir" ]; then
