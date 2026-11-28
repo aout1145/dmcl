@@ -1,4 +1,6 @@
-# Dacite
+<p align="center">
+  <img src="assets/logo.svg" width="200" alt="Dacite logo">
+</p>
 
 Dacite（Minecraft Launcher）是一个非官方的 Minecraft 启动器，使用 Rust 编写，提供基于
 GTK4 + libadwaita 的图形界面，支持 Linux、Windows 和 macOS。图形界面与命令行共用同一套
@@ -160,6 +162,11 @@ cargo test -p dmcl --features gtk4
 [NeoForged](https://neoforged.net)（NeoForge logo）和 [OptiFine 官网](https://optifine.net)
 （OF 图标）。Minecraft 相关材质的版权归
 Mojang / Microsoft 所有；这些图片不适用本项目的 GPL 许可，仅作为界面图标使用。
+
+`assets/icon.svg`（桌面图标）和 `assets/logo.svg`（完整 logo）里的英安岩、平滑英安岩和草皮
+材质取自 [TerraFirmaCraft TNG](https://github.com/TerraFirmaCraft/TerraFirmaCraft)，该模组以
+EUPL-1.2 发布；logo 中的「Dacite」字样使用 Minecraft 原版 `ascii.png` 的字形。这些材质的
+版权分别归 TFC 作者和 Mojang / Microsoft 所有，不适用本项目的 GPL 许可。
 
 ## 许可
 

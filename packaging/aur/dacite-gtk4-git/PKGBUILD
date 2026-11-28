@@ -52,6 +52,8 @@ package() {
   cd "$pkgname"
   install -Dm755 target/release/dacite "$pkgdir/usr/bin/dacite"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 assets/icon.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.aout1145.DMCL.svg"
   install -Dm644 "$srcdir/io.github.aout1145.DMCL.desktop" \
     "$pkgdir/usr/share/applications/io.github.aout1145.DMCL.desktop"
 }
