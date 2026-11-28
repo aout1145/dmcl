@@ -20,7 +20,7 @@ options=('!lto')
 source=("$pkgname::git+$url.git#branch=main"
         'io.github.aout1145.DMCL.desktop')
 sha256sums=('SKIP'
-            'fe6648eeff806b5de8a6747b59a27044fd0fb66e0592a3831f50621575d51486')
+            '6b1f799047bd7c42c1c6e4197d94134279664000a461f7ce2868483497bc1032')
 
 # 微软登录的公共客户端 ID，编译期嵌入二进制。不设置也能编译，只是微软登录不可用。
 _client_id='aff5936d-0fdf-42de-bfd3-c1303fc0ff15'

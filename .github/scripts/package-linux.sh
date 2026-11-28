@@ -20,7 +20,7 @@ cp target/release/dacite "$appdir/usr/bin/dacite"
 
 cat > "$appdir/dacite.desktop" <<'EOF'
 [Desktop Entry]
-Name=Dacite Launcher
+Name=Dacite
 Comment=Minecraft Launcher
 Exec=dacite
 Icon=dacite

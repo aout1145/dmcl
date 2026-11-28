@@ -77,8 +77,8 @@ if [ -d "$out/lib/gio/modules" ]; then
 fi
 
 cat > "$out/README.txt" <<'EOF'
-Dacite Launcher (GTK4)
-======================
+Dacite (GTK4)
+=============
 
 双击 dacite.exe 启动图形界面（等价于 dacite.exe gui）。
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 把 GTK4 版 Dacite Launcher 打成自包含的 Dacite Launcher.app（在 macOS + Homebrew 环境里运行）。
+# 把 GTK4 版 Dacite 打成自包含的 Dacite.app（在 macOS + Homebrew 环境里运行）。
 #
 # 依赖：brew install pkgconf gtk4 libadwaita adwaita-icon-theme gsettings-desktop-schemas dylibbundler
 set -euo pipefail
 
 root="$(pwd)"
-app="$root/dist/Dacite Launcher.app"
+app="$root/dist/Dacite.app"
 res="$app/Contents/Resources"
 frameworks="$app/Contents/Frameworks"
 zipfile="$root/dist/dacite-gtk4-macos.zip"
@@ -21,8 +21,8 @@ cat > "$app/Contents/Info.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Dacite Launcher</string>
-  <key>CFBundleDisplayName</key><string>Dacite Launcher</string>
+  <key>CFBundleName</key><string>Dacite</string>
+  <key>CFBundleDisplayName</key><string>Dacite</string>
   <key>CFBundleIdentifier</key><string>dev.dmcl.launcher</string>
   <key>CFBundleVersion</key><string>${version}</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>

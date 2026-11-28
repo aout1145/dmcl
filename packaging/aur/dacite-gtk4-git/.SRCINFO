@@ -19,6 +19,6 @@ pkgbase = dacite-gtk4-git
 	source = dacite-gtk4-git::git+https://github.com/aout1145/dmcl.git#branch=main
 	source = io.github.aout1145.DMCL.desktop
 	sha256sums = SKIP
-	sha256sums = fe6648eeff806b5de8a6747b59a27044fd0fb66e0592a3831f50621575d51486
+	sha256sums = 6b1f799047bd7c42c1c6e4197d94134279664000a461f7ce2868483497bc1032
 
 pkgname = dacite-gtk4-git
