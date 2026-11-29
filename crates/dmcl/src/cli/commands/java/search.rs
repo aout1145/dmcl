@@ -1,11 +1,11 @@
-//! `search-java` —— 扫描本机 Java，合并进全局配置并保存。
+//! `java search` —— 扫描本机 Java，合并进全局配置并保存。
 
 use anyhow::Result;
 use dmcl_java::{default_java_roots, find_java};
 
 use crate::config::{configs_from_details, merge_javas, Config};
 
-/// `dacite search-java`。
+/// `dacite java search`。
 pub(crate) async fn run(config: &mut Config) -> Result<()> {
     let found = configs_from_details(find_java(&default_java_roots()).await);
     let added = merge_javas(&mut config.javas, &found);

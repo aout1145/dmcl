@@ -160,7 +160,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("dacite search-java"), "{err}");
+            assert!(err.contains("dacite java search"), "{err}");
         }
 
         let named = ConfigJavaResolver {

@@ -18,7 +18,7 @@ pub(crate) struct InstallArgs {
     /// Minecraft 版本号。
     pub version_id: String,
     /// 本地版本目录名；省略时自动取名。
-    pub version_name: Option<String>,
+    pub name: Option<String>,
     /// 加载器：`None` 表示不装，`Some(None)` 表示用最新版，`Some(Some(_))` 表示指定版本。
     pub forge: Option<Option<String>>,
     pub neoforge: Option<Option<String>>,
@@ -58,7 +58,7 @@ pub(crate) async fn run(args: InstallArgs, config: &Config, root_path: &Path) ->
         loaders.push((kind, version));
     }
 
-    let version_name = match &args.version_name {
+    let version_name = match &args.name {
         Some(name) => name.clone(),
         None => {
             let with_versions: Vec<(LoaderKind, Option<&str>)> = loaders
@@ -132,7 +132,7 @@ mod tests {
     fn requested_loaders_follow_a_fixed_order() {
         let args = InstallArgs {
             version_id: "1.20.1".into(),
-            version_name: None,
+            name: None,
             forge: Some(Some("47.2.0".into())),
             neoforge: None,
             fabric: Some(None),

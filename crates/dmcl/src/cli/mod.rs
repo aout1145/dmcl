@@ -43,11 +43,11 @@ pub struct Cli {
 // `--help` / `--version` 的说明都是英文的，只能在构建命令树时逐层替换。
 // 参数定义仍然只有一份 —— 就是 [`Cli`] 与 [`Commands`] 上的那些属性。
 
-/// 有位置参数的命令（`install`、`list-forge` …）。
+/// 有位置参数的命令（`install`、`list forge` …）。
 const HELP_TEMPLATE_WITH_POSITIONALS: &str =
     "{about-with-newline}\n用法：{usage}\n\n位置参数：\n{positionals}\n\n选项：\n{options}{after-help}";
 
-/// 没有位置参数的命令（`list-mc`、`list` …）—— 不打出空的小节。
+/// 没有位置参数的命令（`list`、`account` …）—— 不打出空的小节。
 const HELP_TEMPLATE_WITHOUT_POSITIONALS: &str =
     "{about-with-newline}\n用法：{usage}\n\n选项：\n{options}{after-help}";
 
@@ -174,28 +174,70 @@ pub enum Commands {
         /// Minecraft 版本号
         #[arg(value_name = "mc-version-id")]
         version_id: String,
+        /// 本地版本名；省略时自动取名
+        #[arg(long, value_name = "name")]
+        name: Option<String>,
         /// 安装 Forge，省略版本时用最新版
-        #[arg(long, value_name = "version", require_equals = true)]
+        #[arg(
+            long,
+            value_name = "version",
+            value_parser = clap::builder::NonEmptyStringValueParser::new()
+        )]
         forge: Option<Option<String>>,
         /// 安装 NeoForge，省略版本时用最新版
-        #[arg(long, value_name = "version", require_equals = true)]
+        #[arg(
+            long,
+            value_name = "version",
+            value_parser = clap::builder::NonEmptyStringValueParser::new()
+        )]
         neoforge: Option<Option<String>>,
         /// 安装 Fabric，省略版本时用最新版
-        #[arg(long, value_name = "version", require_equals = true)]
+        #[arg(
+            long,
+            value_name = "version",
+            value_parser = clap::builder::NonEmptyStringValueParser::new()
+        )]
         fabric: Option<Option<String>>,
         /// 安装 OptiFine，省略版本时用最新版
-        #[arg(long, value_name = "version", require_equals = true)]
+        #[arg(
+            long,
+            value_name = "version",
+            value_parser = clap::builder::NonEmptyStringValueParser::new()
+        )]
         optifine: Option<Option<String>>,
-        /// 本地版本名
-        #[arg(value_name = "version-name")]
-        version_name: Option<String>,
     },
 
-    /// 列出已安装的版本
-    List,
+    /// 列出已安装的版本，或某一来源的可用版本
+    List {
+        #[command(subcommand)]
+        command: Option<ListCommand>,
+    },
 
-    /// 列出 Minecraft 版本
-    ListMc {
+    /// 账户
+    Account {
+        #[command(subcommand)]
+        command: AccountCommand,
+    },
+
+    /// Java
+    Java {
+        #[command(subcommand)]
+        command: JavaCommand,
+    },
+
+    /// 启动图形界面
+    Gui {
+        /// 前端名称（默认 gtk4）
+        #[arg(value_name = "frontend")]
+        frontend: Option<String>,
+    },
+}
+
+/// `list` 的子命令；不写子命令时列出已安装的版本。
+#[derive(Subcommand, Debug)]
+pub enum ListCommand {
+    /// 列出 Minecraft 原版版本
+    Vanilla {
         /// 版本类型，逗号分隔
         #[arg(
             long = "type",
@@ -208,52 +250,52 @@ pub enum Commands {
     },
 
     /// 列出 Forge 版本
-    ListForge {
+    Forge {
         /// Minecraft 版本号
         #[arg(value_name = "mc-version-id")]
         verid: String,
     },
 
     /// 列出 NeoForge 版本
-    #[command(name = "list-neoforge")]
-    ListNeoforge {
+    #[command(name = "neoforge")]
+    NeoForge {
         /// Minecraft 版本号
         #[arg(value_name = "mc-version-id")]
         verid: String,
     },
 
     /// 列出 Fabric 版本
-    ListFabric {
+    Fabric {
         /// Minecraft 版本号
         #[arg(value_name = "mc-version-id")]
         verid: String,
     },
 
     /// 列出 OptiFine 版本
-    #[command(name = "list-optifine")]
-    ListOptifine {
+    #[command(name = "optifine")]
+    OptiFine {
         /// Minecraft 版本号
         #[arg(value_name = "mc-version-id")]
         verid: String,
     },
+}
 
+/// `account` 的子命令。
+#[derive(Subcommand, Debug)]
+pub enum AccountCommand {
     /// 登录微软账户（设备代码流）
     Login {
         /// 账户名；省略时用玩家名，且不会覆盖已有账户
         #[arg(value_name = "name")]
         name: Option<String>,
     },
+}
 
+/// `java` 的子命令。
+#[derive(Subcommand, Debug)]
+pub enum JavaCommand {
     /// 搜索本机 java（常见安装目录与 JAVA_HOME）并写入配置
-    #[command(name = "search-java")]
-    SearchJava,
-
-    /// 启动图形界面
-    Gui {
-        /// 前端名称（默认 gtk4）
-        #[arg(value_name = "frontend")]
-        frontend: Option<String>,
-    },
+    Search,
 }
 
 /// 执行一个命令。
@@ -281,7 +323,7 @@ pub async fn dispatch(
 
         Commands::Install {
             version_id,
-            version_name,
+            name,
             forge,
             neoforge,
             fabric,
@@ -289,7 +331,7 @@ pub async fn dispatch(
         } => {
             let args = commands::install::InstallArgs {
                 version_id,
-                version_name,
+                name,
                 forge,
                 neoforge,
                 fabric,
@@ -298,17 +340,32 @@ pub async fn dispatch(
             commands::install::run(args, config, root_path).await
         }
 
-        Commands::ListMc { r#type } => commands::list::mc(config, &r#type).await,
-        Commands::ListForge { verid } => commands::list::forge(config, &verid).await,
-        Commands::ListNeoforge { verid } => commands::list::neoforge(config, &verid).await,
-        Commands::ListFabric { verid } => commands::list::fabric(config, &verid).await,
-        Commands::ListOptifine { verid } => commands::list::optifine(config, &verid).await,
+        Commands::List { command } => match command {
+            None => commands::list::installed::run(root_path).await,
+            Some(ListCommand::Vanilla { r#type }) => {
+                commands::list::vanilla::run(config, &r#type).await
+            }
+            Some(ListCommand::Forge { verid }) => commands::list::forge::run(config, &verid).await,
+            Some(ListCommand::NeoForge { verid }) => {
+                commands::list::neoforge::run(config, &verid).await
+            }
+            Some(ListCommand::Fabric { verid }) => {
+                commands::list::fabric::run(config, &verid).await
+            }
+            Some(ListCommand::OptiFine { verid }) => {
+                commands::list::optifine::run(config, &verid).await
+            }
+        },
 
-        Commands::List => commands::list::installed(root_path).await,
+        Commands::Account { command } => match command {
+            AccountCommand::Login { name } => {
+                commands::account::login::run(name.as_deref(), config).await
+            }
+        },
 
-        Commands::Login { name } => commands::login::run(name.as_deref(), config).await,
-
-        Commands::SearchJava => commands::search_java::run(config).await,
+        Commands::Java { command } => match command {
+            JavaCommand::Search => commands::java::search::run(config).await,
+        },
     }
 }
 
@@ -317,33 +374,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn commands_keep_their_original_names() {
+    fn commands_are_grouped() {
         use clap::CommandFactory;
         let root = Cli::command();
         let names: Vec<&str> = root.get_subcommands().map(|c| c.get_name()).collect();
-        for expected in [
-            "launch",
-            "install",
+        assert_eq!(
+            names,
+            ["launch", "install", "list", "account", "java", "gui"]
+        );
+
+        let subcommands = |name: &str| -> Vec<String> {
+            root.find_subcommand(name)
+                .unwrap()
+                .get_subcommands()
+                .map(|command| command.get_name().to_string())
+                .collect()
+        };
+        assert_eq!(
+            subcommands("list"),
+            ["vanilla", "forge", "neoforge", "fabric", "optifine"]
+        );
+        assert_eq!(subcommands("account"), ["login"]);
+        assert_eq!(subcommands("java"), ["search"]);
+
+        // 旧的平铺命令不该再出现
+        for removed in [
             "list-mc",
             "list-forge",
             "list-neoforge",
             "list-fabric",
             "list-optifine",
-            "list",
             "login",
             "search-java",
-            "gui",
-        ] {
-            assert!(names.contains(&expected), "缺少命令 {expected}: {names:?}");
-        }
-        // 删掉的命令不该再出现
-        for removed in [
             "install-forge",
-            "install-neoforge",
-            "edit-config",
             "prompt",
             "config",
-            "java",
             "version",
             "help",
         ] {
@@ -355,44 +420,67 @@ mod tests {
     }
 
     #[test]
-    fn list_mc_defaults_to_release() {
-        let cli = Cli::try_parse_from(["dacite", "list-mc"]).unwrap();
+    fn list_without_a_subcommand_lists_installed_versions() {
+        let cli = Cli::try_parse_from(["dacite", "list"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::List { command: None })
+        ));
+    }
+
+    #[test]
+    fn list_vanilla_defaults_to_release() {
+        let cli = Cli::try_parse_from(["dacite", "list", "vanilla"]).unwrap();
         match cli.command {
-            Some(Commands::ListMc { r#type }) => assert_eq!(r#type, vec!["release"]),
+            Some(Commands::List {
+                command: Some(ListCommand::Vanilla { r#type }),
+            }) => assert_eq!(r#type, vec!["release"]),
             other => panic!("解析结果不对: {other:?}"),
         }
     }
 
     #[test]
     fn login_name_is_optional() {
-        let cli = Cli::try_parse_from(["dacite", "login"]).unwrap();
+        let cli = Cli::try_parse_from(["dacite", "account", "login"]).unwrap();
         match cli.command {
-            Some(Commands::Login { name }) => assert!(name.is_none()),
+            Some(Commands::Account {
+                command: AccountCommand::Login { name },
+            }) => assert!(name.is_none()),
             other => panic!("解析结果不对: {other:?}"),
         }
 
-        let cli = Cli::try_parse_from(["dacite", "login", "steve"]).unwrap();
+        let cli = Cli::try_parse_from(["dacite", "account", "login", "steve"]).unwrap();
         match cli.command {
-            Some(Commands::Login { name }) => assert_eq!(name.as_deref(), Some("steve")),
+            Some(Commands::Account {
+                command: AccountCommand::Login { name },
+            }) => assert_eq!(name.as_deref(), Some("steve")),
             other => panic!("解析结果不对: {other:?}"),
         }
     }
 
     #[test]
-    fn install_version_name_is_optional() {
+    fn install_name_is_optional() {
         let cli = Cli::try_parse_from(["dacite", "install", "1.20.1"]).unwrap();
         match cli.command {
-            Some(Commands::Install { version_name, .. }) => assert!(version_name.is_none()),
+            Some(Commands::Install { name, .. }) => assert!(name.is_none()),
             other => panic!("解析结果不对: {other:?}"),
         }
 
-        let cli = Cli::try_parse_from(["dacite", "install", "1.20.1", "my-name"]).unwrap();
+        let cli =
+            Cli::try_parse_from(["dacite", "install", "1.20.1", "--name", "my-name"]).unwrap();
         match cli.command {
-            Some(Commands::Install { version_name, .. }) => {
-                assert_eq!(version_name.as_deref(), Some("my-name"));
+            Some(Commands::Install { name, .. }) => {
+                assert_eq!(name.as_deref(), Some("my-name"));
             }
             other => panic!("解析结果不对: {other:?}"),
         }
+    }
+
+    /// 版本名改成 `--name` 后，第二个位置参数必须报错，不能再被当成版本名。
+    #[test]
+    fn install_rejects_a_second_positional() {
+        let err = Cli::try_parse_from(["dacite", "install", "1.20.1", "my-name"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
     }
 
     #[test]
@@ -401,23 +489,43 @@ mod tests {
             "dacite",
             "install",
             "1.20.1",
+            "--name",
             "1.20.1-forge",
             "--forge=47.2.0",
         ])
         .unwrap();
         match cli.command {
             Some(Commands::Install {
-                version_name,
+                name,
                 forge,
                 neoforge,
                 ..
             }) => {
-                assert_eq!(version_name.as_deref(), Some("1.20.1-forge"));
+                assert_eq!(name.as_deref(), Some("1.20.1-forge"));
                 assert_eq!(forge, Some(Some("47.2.0".to_string())));
                 assert!(neoforge.is_none());
             }
             other => panic!("解析结果不对: {other:?}"),
         }
+    }
+
+    #[test]
+    fn install_loader_accepts_a_space_separated_version() {
+        let cli =
+            Cli::try_parse_from(["dacite", "install", "1.20.1", "--forge", "47.3.0"]).unwrap();
+        match cli.command {
+            Some(Commands::Install { forge, .. }) => {
+                assert_eq!(forge, Some(Some("47.3.0".to_string())));
+            }
+            other => panic!("解析结果不对: {other:?}"),
+        }
+    }
+
+    /// `--forge` 后面的词会被当成 Forge 版本，不能悄悄退化成原版安装。
+    #[test]
+    fn install_loader_before_the_version_reports_a_missing_version() {
+        let err = Cli::try_parse_from(["dacite", "install", "--forge", "1.20.1"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
     }
 
     #[test]
@@ -449,11 +557,22 @@ mod tests {
     }
 
     #[test]
-    fn search_java_takes_no_arguments() {
-        let cli = Cli::try_parse_from(["dacite", "search-java"]).unwrap();
-        assert!(matches!(cli.command, Some(Commands::SearchJava)));
+    fn install_loaders_reject_an_empty_version() {
+        let err = Cli::try_parse_from(["dacite", "install", "1.20.1", "--forge="]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidValue);
+    }
 
-        let err = Cli::try_parse_from(["dacite", "search-java", "extra"]).unwrap_err();
+    #[test]
+    fn java_search_takes_no_arguments() {
+        let cli = Cli::try_parse_from(["dacite", "java", "search"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Java {
+                command: JavaCommand::Search
+            })
+        ));
+
+        let err = Cli::try_parse_from(["dacite", "java", "search", "extra"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::UnknownArgument);
     }
 
@@ -506,17 +625,38 @@ mod tests {
         }
         assert!(install_help.contains("位置参数："));
         assert!(install_help.contains("Minecraft 版本号"));
+        assert!(install_help.contains("--name"));
 
         // 根命令要列出子命令
         assert!(root_help.contains("命令："));
-        assert!(root_help.contains("search-java"));
+        for expected in ["list", "account", "java"] {
+            assert!(
+                root_help.contains(expected),
+                "帮助里缺少 {expected}:\n{root_help}"
+            );
+        }
+
+        // 分组后的 list 也要列出自己的子命令
+        let list_help = root
+            .find_subcommand("list")
+            .unwrap()
+            .clone()
+            .render_long_help()
+            .to_string();
+        assert!(list_help.contains("命令："));
+        for expected in ["vanilla", "forge", "neoforge", "fabric", "optifine"] {
+            assert!(
+                list_help.contains(expected),
+                "list 帮助里缺少 {expected}:\n{list_help}"
+            );
+        }
+
         for removed in ["prompt", "config"] {
             assert!(
                 !root_help.contains(removed),
                 "帮助里残留 {removed}:\n{root_help}"
             );
         }
-        assert!(root.find_subcommand("java").is_none());
         assert!(root.find_subcommand("version").is_none());
         assert!(root.find_subcommand("help").is_none());
     }
@@ -528,7 +668,7 @@ mod tests {
 
         let err = command
             .clone()
-            .try_get_matches_from(["dacite", "list-forge"])
+            .try_get_matches_from(["dacite", "list", "forge"])
             .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
         let message = translate_error(&err).expect("应当翻译成中文");
