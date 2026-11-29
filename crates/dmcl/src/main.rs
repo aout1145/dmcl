@@ -5,6 +5,10 @@
 //! GUI 必须占主线程跑 GLib 主循环，所以这里**不用** `#[tokio::main]`：先同步地把命令
 //! 定下来，走 GUI 就直接启动，其余命令再建 tokio runtime 执行。
 
+// 带 `gtk4` 的构建是窗口程序，双击不会多出一个控制台窗口；代价是同一份 exe 从终端
+// 运行也看不到输出，要命令行请用不带 `gtk4` 的构建。
+#![cfg_attr(all(windows, feature = "gtk4"), windows_subsystem = "windows")]
+
 use dmcl::cli::{self, Cli, Commands};
 use dmcl::config::{Config, LoadedConfig};
 

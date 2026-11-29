@@ -106,6 +106,8 @@ cargo build --release --features gtk4
   `mingw-w64-clang-x86_64-pkgconf`、`mingw-w64-clang-x86_64-gtk4` 与
   `mingw-w64-clang-x86_64-libadwaita` 后，用 `stable-x86_64-pc-windows-gnullvm`
   工具链构建。`windows-gnu` 默认链接 MSVCRT，只有 `gnullvm` 使用 UCRT。
+  带 `gtk4` 的构建是窗口子系统，双击不会多出控制台窗口，但从终端运行也看不到输出；
+  需要命令行就用默认构建。
 
 只构建命令行：
 
