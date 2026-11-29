@@ -18,6 +18,8 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::config::{Config, ConfigError};
 
+use commands::account::login::LoginType;
+
 /// 非官方 Minecraft 启动器。
 #[derive(Parser, Debug)]
 #[command(
@@ -130,7 +132,9 @@ fn localized_command() -> clap::Command {
         let mut command = command.help_template(template);
         // `mut_arg` 遇到不存在的参数会 panic，所以先问一句在不在
         if command.get_arguments().any(|arg| arg.get_id() == "help") {
-            command = command.mut_arg("help", |arg| arg.help("打印帮助信息"));
+            command = command.mut_arg("help", |arg| {
+                arg.help("打印帮助信息").long_help("打印帮助信息")
+            });
         }
         if command.get_arguments().any(|arg| arg.get_id() == "version") {
             command = command.mut_arg("version", |arg| arg.help("打印版本信息"));
@@ -167,6 +171,9 @@ pub enum Commands {
         /// 本地版本名
         #[arg(value_name = "version-name")]
         vername: String,
+        /// 本次启动使用的账户 id；省略时用配置里的默认账户
+        #[arg(long, value_name = "id")]
+        account: Option<String>,
     },
 
     /// 安装游戏
@@ -283,11 +290,38 @@ pub enum ListCommand {
 /// `account` 的子命令。
 #[derive(Subcommand, Debug)]
 pub enum AccountCommand {
-    /// 登录微软账户（设备代码流）
+    /// 列出账户
+    List,
+
+    /// 登录账户
     Login {
-        /// 账户名；省略时用玩家名，且不会覆盖已有账户
-        #[arg(value_name = "name")]
-        name: Option<String>,
+        /// 账户类型：microsoft（微软，默认）或 offline（离线账户）
+        #[arg(
+            long = "type",
+            value_name = "type",
+            value_enum,
+            default_value = "microsoft",
+            hide_default_value = true,
+            hide_possible_values = true
+        )]
+        r#type: LoginType,
+        /// 离线账户的玩家名
+        #[arg(long, value_name = "username")]
+        username: Option<String>,
+    },
+
+    /// 删除账户，微软账户同时清理系统钥匙串凭据
+    Logout {
+        /// 账户 id
+        #[arg(value_name = "id")]
+        id: String,
+    },
+
+    /// 设为默认账户
+    SetDefault {
+        /// 账户 id
+        #[arg(value_name = "id")]
+        id: String,
     },
 }
 
@@ -319,7 +353,9 @@ pub async fn dispatch(
         // GUI 必须在主线程启动（见 `main.rs`），不该走这条 tokio 路径。
         Commands::Gui { .. } => Err(anyhow!("gui 前端必须在主线程启动")),
 
-        Commands::Launch { vername } => commands::launch::run(&vername, config, root_path).await,
+        Commands::Launch { vername, account } => {
+            commands::launch::run(&vername, account.as_deref(), config, root_path).await
+        }
 
         Commands::Install {
             version_id,
@@ -358,8 +394,13 @@ pub async fn dispatch(
         },
 
         Commands::Account { command } => match command {
-            AccountCommand::Login { name } => {
-                commands::account::login::run(name.as_deref(), config).await
+            AccountCommand::List => commands::account::list::run(config),
+            AccountCommand::Login { r#type, username } => {
+                commands::account::login::run(r#type, username.as_deref(), config).await
+            }
+            AccountCommand::Logout { id } => commands::account::logout::run(&id, config).await,
+            AccountCommand::SetDefault { id } => {
+                commands::account::set_default::run(&id, config).await
             }
         },
 
@@ -394,7 +435,10 @@ mod tests {
             subcommands("list"),
             ["vanilla", "forge", "neoforge", "fabric", "optifine"]
         );
-        assert_eq!(subcommands("account"), ["login"]);
+        assert_eq!(
+            subcommands("account"),
+            ["list", "login", "logout", "set-default"]
+        );
         assert_eq!(subcommands("java"), ["search"]);
 
         // 旧的平铺命令不该再出现
@@ -440,22 +484,67 @@ mod tests {
     }
 
     #[test]
-    fn login_name_is_optional() {
+    fn account_login_defaults_to_microsoft() {
         let cli = Cli::try_parse_from(["dacite", "account", "login"]).unwrap();
         match cli.command {
             Some(Commands::Account {
-                command: AccountCommand::Login { name },
-            }) => assert!(name.is_none()),
+                command: AccountCommand::Login { r#type, username },
+            }) => {
+                assert_eq!(r#type, LoginType::Microsoft);
+                assert!(username.is_none());
+            }
+            other => panic!("解析结果不对: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn offline_login_takes_a_username() {
+        let cli = Cli::try_parse_from([
+            "dacite",
+            "account",
+            "login",
+            "--type=offline",
+            "--username",
+            "Steve",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Commands::Account {
+                command: AccountCommand::Login { r#type, username },
+            }) => {
+                assert_eq!(r#type, LoginType::Offline);
+                assert_eq!(username.as_deref(), Some("Steve"));
+            }
+            other => panic!("解析结果不对: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn account_login_rejects_an_unknown_type() {
+        let err = Cli::try_parse_from(["dacite", "account", "login", "--type=online"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn account_logout_and_default_take_an_id() {
+        let cli = Cli::try_parse_from(["dacite", "account", "logout", "steve"]).unwrap();
+        match cli.command {
+            Some(Commands::Account {
+                command: AccountCommand::Logout { id },
+            }) => assert_eq!(id, "steve"),
             other => panic!("解析结果不对: {other:?}"),
         }
 
-        let cli = Cli::try_parse_from(["dacite", "account", "login", "steve"]).unwrap();
+        let cli = Cli::try_parse_from(["dacite", "account", "set-default", "steve"]).unwrap();
         match cli.command {
             Some(Commands::Account {
-                command: AccountCommand::Login { name },
-            }) => assert_eq!(name.as_deref(), Some("steve")),
+                command: AccountCommand::SetDefault { id },
+            }) => assert_eq!(id, "steve"),
             other => panic!("解析结果不对: {other:?}"),
         }
+
+        let err = Cli::try_parse_from(["dacite", "account", "logout"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
     }
 
     #[test]
@@ -584,7 +673,7 @@ mod tests {
         assert_eq!(before.minecraft_root.as_deref(), Some("test"));
         assert!(matches!(
             before.command,
-            Some(Commands::Launch { vername }) if vername == "1.20.1"
+            Some(Commands::Launch { vername, .. }) if vername == "1.20.1"
         ));
 
         let after =
@@ -592,8 +681,26 @@ mod tests {
         assert_eq!(after.minecraft_root.as_deref(), Some("test"));
         assert!(matches!(
             after.command,
-            Some(Commands::Launch { vername }) if vername == "1.20.1"
+            Some(Commands::Launch { vername, .. }) if vername == "1.20.1"
         ));
+    }
+
+    #[test]
+    fn launch_account_override_is_optional_and_not_positional() {
+        let cli = Cli::try_parse_from(["dacite", "launch", "1.20.1"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Launch { account: None, .. })
+        ));
+
+        let cli = Cli::try_parse_from(["dacite", "launch", "1.20.1", "--account=steve"]).unwrap();
+        match cli.command {
+            Some(Commands::Launch { vername, account }) => {
+                assert_eq!(vername, "1.20.1");
+                assert_eq!(account.as_deref(), Some("steve"));
+            }
+            other => panic!("解析结果不对: {other:?}"),
+        }
     }
 
     /// 帮助文本里不该再出现 clap 的英文小节标题。
@@ -648,6 +755,39 @@ mod tests {
             assert!(
                 list_help.contains(expected),
                 "list 帮助里缺少 {expected}:\n{list_help}"
+            );
+        }
+
+        // 分组后的 account 也要列出自己的子命令与登录选项
+        let account_help = root
+            .find_subcommand("account")
+            .unwrap()
+            .clone()
+            .render_long_help()
+            .to_string();
+        assert!(account_help.contains("命令："));
+        for expected in ["list", "login", "logout", "set-default"] {
+            assert!(
+                account_help.contains(expected),
+                "account 帮助里缺少 {expected}:\n{account_help}"
+            );
+        }
+        let login_help = root
+            .find_subcommand("account")
+            .unwrap()
+            .find_subcommand("login")
+            .unwrap()
+            .clone()
+            .render_long_help()
+            .to_string();
+        assert!(login_help.contains("--type"));
+        assert!(login_help.contains("--username"));
+        assert!(login_help.contains("microsoft"));
+        assert!(login_help.contains("offline"));
+        for english in ["Usage:", "Options:", "Possible values:", "Print help"] {
+            assert!(
+                !login_help.contains(english),
+                "account login 帮助里残留 {english}:\n{login_help}"
             );
         }
 

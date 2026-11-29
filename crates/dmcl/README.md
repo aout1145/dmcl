@@ -17,7 +17,7 @@ config/        mod.rs 整份文档读写与逐项容错
                account.rs / java.rs / root.rs / launch.rs / download.rs 各配置段
                instance.rs 实例 dmcl.json 的 instance 段（分类）
 cli/           mod.rs 命令定义、本地化与分发；progress.rs 终端进度
-               commands/ install / launch / list / login / search_java
+               commands/ install / launch / list / account / java
 gui/           mod.rs 前端分派；gtk4/ GTK4 + libadwaita 前端（见其 README）
 ```
 

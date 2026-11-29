@@ -104,7 +104,6 @@ impl RefreshTokenStore for KeyringTokenStore {
 
 impl KeyringTokenStore {
     /// 删除这个账户键下的登录凭据；本来就没有条目时视为成功。
-    #[cfg(feature = "gtk4")]
     pub(crate) async fn delete(&self) -> Result<()> {
         let name = self.name.clone();
         tokio::task::spawn_blocking(move || {
@@ -157,7 +156,7 @@ pub(crate) fn unique_account_name(
     }
 }
 
-/// 默认账户表：空的。账户由 `dacite login`、图形界面的账户管理页创建，或由用户自己
+/// 默认账户表：空的。账户由 `dacite account login`、图形界面的账户管理页创建，或由用户自己
 /// 写进配置。
 pub(super) fn default_accounts() -> IndexMap<String, AccountConfig> {
     IndexMap::new()

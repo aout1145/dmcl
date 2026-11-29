@@ -30,8 +30,19 @@ impl JavaResolver for ConfigJavaResolver {
     }
 }
 
-/// `dacite launch <version-name>`。
-pub(crate) async fn run(vername: &str, config: &Config, root_path: &Path) -> Result<()> {
+/// `dacite launch <version-name> [--account <id>]`。
+pub(crate) async fn run(
+    vername: &str,
+    account: Option<&str>,
+    config: &Config,
+    root_path: &Path,
+) -> Result<()> {
+    if let Some(account) = account {
+        if !config.accounts.contains_key(account) {
+            return Err(anyhow::anyhow!("账户不存在：{account}"));
+        }
+    }
+
     let loaded = config.load_instance(root_path, vername).await;
     if let Some(error) = &loaded.error {
         for warning in &error.warnings {
@@ -39,7 +50,10 @@ pub(crate) async fn run(vername: &str, config: &Config, root_path: &Path) -> Res
         }
         return Err(error.clone().into());
     }
-    let launch = loaded.launch;
+    let mut launch = loaded.launch;
+    if let Some(account) = account {
+        launch.account = Some(account.to_string());
+    }
     let java = Arc::new(ConfigJavaResolver {
         choice: launch.java.clone(),
         configs: config.javas.clone(),

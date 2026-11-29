@@ -61,41 +61,23 @@ Forge 与 OptiFine 可以组合，Fabric、NeoForge 与二者互斥。实例名�
 
 ## 命令行
 
-不启用图形界面时，`dacite` 是一个普通命令行工具；启用图形界面后也可以继续使用这些子命令。
-常用操作：
+不启用图形界面时，`dacite` 是普通命令行工具；启用图形界面后也可以继续使用这些子命令。
 
 ```bash
-dacite java search                     # 扫描本机 Java 并写入全局配置
+dacite java search                     # 扫描本机 Java 并写入配置
+dacite account list
 dacite account login                   # 微软设备代码登录
-dacite install 1.20.1                  # 安装原版
-dacite install 1.20.1 --name my-game   # 安装并指定本地版本名
-dacite install 1.20.1 --fabric         # 安装 Fabric
+dacite account login --type=offline --username Steve
+dacite account set-default <id>
+dacite account logout <id>
+dacite install 1.20.1 --fabric
 dacite install 1.20.1 --forge=47.3.0 --optifine
-dacite launch 1.20.1                   # 启动
+dacite launch 1.20.1 --account=<id>    # --account 只影响本次启动
 dacite list                            # 查看已安装版本
-dacite list vanilla --type snapshot    # 查看可安装的原版版本
 dacite list forge 1.20.1               # 查看某个 Minecraft 版本的 Forge 版本
 ```
 
-加载器选项不写版本时用最新版，跟版本时指定版本：`--forge`、`--forge 47.3.0` 与
-`--forge=47.3.0` 都可用；NeoForge、Fabric、OptiFine 同理（如 `--optifine HD_U_H8`）。
-Minecraft 版本号要写在加载器选项之前：`--forge 1.20.1` 会把 `1.20.1` 当成 Forge 版本，
-随后因缺少 Minecraft 版本号而报错。
-Forge、Fabric、NeoForge 互斥；Fabric、NeoForge 也不能与 OptiFine 同时安装，Forge 可以与
-OptiFine 叠加。
-本地版本名用 `--name` 指定，不再作为位置参数。
-`--minecraft-root=<名字>` 可以在本次运行中切换根目录，不写回全局配置。完整命令和参数用
-`dacite --help` 查看。
-
-命令行启动只使用全局配置 `javas` 里已有的 Java，不会自动扫描本机，也不会自动下载；第一次
-使用或配置里的路径都失效时，先执行 `dacite java search`。
-
-安装流程用 `download.java` 指定安装器 processor 使用的 Java，默认 `autoselect`：先从
-`javas` 里选择，没有匹配版本时扫描本机，仍然没有就下载 Mojang 的 JRE 到官方启动器的
-runtime 目录。它不影响启动使用的 Java。图形界面启动实例时若没有可用 Java，也会先扫描
-本机并写回配置，仍没有匹配版本时自动下载；写配置失败不阻断本次启动。
-
-不带子命令时：启用图形界面则打开图形界面，否则打印帮助并以非零状态退出。
+完整命令和参数用 `dacite --help` 查看。
 
 ## 构建与运行
 
