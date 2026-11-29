@@ -1,8 +1,8 @@
 # 架构设计
 
-本文只讲 workspace 的总体结构：有哪些 crate、彼此如何依赖、共同遵守的边界，以及
-文档入口。各 crate 的文件布局与设计意图在对应目录的 `README.md` 里；使用方式与构建见
-[README.md](README.md)。
+本文讲 workspace 的总体结构：有哪些 crate、彼此如何依赖、共同遵守的边界，以及文档入口；
+构建、打包与测试流程见文末。各 crate 的文件布局与设计意图在对应目录的 `README.md` 里；
+使用方式见 [README.md](README.md)。
 
 ## 概览
 
@@ -104,3 +104,49 @@ relm4 约定）。
 
 新增或调整设计时，细节写进对应 crate 的 README；只有跨 crate 的总体结构 / 依赖变化才改
 本文件。
+
+## 构建
+
+需要 stable Rust **1.95** 或更新。图形界面由 cargo feature `gtk4` 门控，默认不编译；只构建
+命令行用 `cargo build --release`。图形界面需要 GTK ≥ 4.22 与 libadwaita ≥ 1.9。
+
+依赖安装：
+
+- **Debian / Ubuntu**：`sudo apt install libgtk-4-dev libadwaita-1-dev`
+- **macOS**：`brew install pkgconf gtk4 libadwaita`
+- **Windows**：用 MSYS2 CLANG64 安装 `mingw-w64-clang-x86_64-clang`、
+  `mingw-w64-clang-x86_64-pkgconf`、`mingw-w64-clang-x86_64-gtk4` 与
+  `mingw-w64-clang-x86_64-libadwaita`，再用 `stable-x86_64-pc-windows-gnullvm` 工具链
+  构建。`windows-gnu` 默认链接 MSVCRT，只有 `gnullvm` 使用 UCRT。带 `gtk4` 的构建是窗口
+  子系统，双击不会多出控制台窗口，但从终端运行也看不到输出；需要命令行就用默认构建。
+
+微软登录需要在编译时传入 Azure 公共客户端应用的 client id：
+
+```bash
+DMCL_MICROSOFT_CLIENT_ID=<client-id> cargo build --release --features gtk4
+```
+
+不设置也能编译，只是登录 Microsoft 账户时会提示缺少应用 ID；离线账户不受影响。
+
+## 打包与发布
+
+CI 会读取仓库 secret `DMCL_MICROSOFT_CLIENT_ID`，在 Linux / Windows / macOS 三平台跑默认
+构建与 GTK4 构建。GTK4 任务会产出带运行时的包：Linux 是
+`Dacite-<version>-linux-<arch>.AppImage`，Windows 是
+`Dacite-<version>-windows-<arch>.zip` 与 Inno Setup 安装包
+`Dacite-<version>-windows-<arch>-setup.exe`，macOS 是 `Dacite-<version>-macos-<arch>.zip`。
+
+推送到 `main` 时这些包会覆盖发布到 `nightly` prerelease；推送 `v<version>` tag（须与根
+`Cargo.toml` 的 `version` 一致）时发布正式 Release，说明由 GitHub 自动生成。
+
+## 开发与测试
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo clippy -p dmcl --features gtk4 --all-targets -- -D warnings
+cargo test -p dmcl --features gtk4
+```
+
+需要联网的测试标了 `#[ignore]`，用 `cargo test --workspace -- --ignored` 单独运行。
