@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.aout1145.DMCL</id>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Dacite</name>
+  <summary>非官方的 Minecraft 启动器</summary>
+
+  <description>
+    <p>
+      Dacite 使用 Rust 编写，提供 GTK4 图形界面，也可通过命令行使用，两者共用同一套安装、
+      下载和启动功能。
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.aout1145.DMCL.desktop</launchable>
+
+  <url type="homepage">https://github.com/aout1145/dmcl</url>
+  <url type="bugtracker">https://github.com/aout1145/dmcl/issues</url>
+  <url type="vcs-browser">https://github.com/aout1145/dmcl</url>
+
+  <developer id="io.github.aout1145">
+    <name>a_out_</name>
+  </developer>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.0.1" date="2026-11-29"/>
+  </releases>
+</component>

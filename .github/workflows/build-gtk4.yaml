@@ -34,14 +34,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install GTK4 / libadwaita
+      - name: Install build dependencies (GTK4 / libadwaita)
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libgtk-4-dev libadwaita-1-dev libgtk-4-bin \
-            libglib2.0-bin libgdk-pixbuf-2.0-0 \
-            adwaita-icon-theme gsettings-desktop-schemas pkg-config \
-            patchelf squashfs-tools desktop-file-utils librsvg2-bin
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
 
       - name: Clippy (gtk4)
         run: cargo clippy -p dmcl --features gtk4 --all-targets -- -D warnings
@@ -53,9 +49,16 @@ jobs:
         run: cargo build -p dmcl --features gtk4 --release
 
       - name: Package (AppImage)
-        run: bash .github/scripts/package-linux.sh
+        run: |
+          sudo apt-get install -y \
+            libgtk-4-bin libglib2.0-bin libgdk-pixbuf-2.0-0 \
+            adwaita-icon-theme gsettings-desktop-schemas \
+            patchelf squashfs-tools librsvg2-bin desktop-file-utils appstream
+          desktop-file-validate packaging/appimage/io.github.aout1145.DMCL.desktop
+          appstreamcli validate --no-net packaging/appimage/io.github.aout1145.DMCL.appdata.xml
+          bash packaging/appimage/package.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: dacite-gtk4-linux
           path: dist/dacite-gtk4-linux.AppImage
@@ -109,13 +112,13 @@ jobs:
       - name: Build (gtk4)
         run: cargo build -p dmcl --features gtk4 --release
 
-      - name: Package (directory)
-        run: bash .github/scripts/package-windows.sh
+      - name: Package (zip)
+        run: bash packaging/windows/package.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: dacite-gtk4-windows
-          path: dist/dacite-gtk4-windows/
+          path: dist/Dacite-*-windows-x86_64.zip
 
   # macOS 用 Homebrew 的 GTK4 / libadwaita。
   gui-macos:
@@ -159,9 +162,9 @@ jobs:
         run: cargo build -p dmcl --features gtk4 --release
 
       - name: Package (.app)
-        run: bash .github/scripts/package-macos.sh
+        run: bash packaging/macos/package.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: dacite-gtk4-macos
-          path: dist/dacite-gtk4-macos.zip
+          path: dist/Dacite-*-macos.zip

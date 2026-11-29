@@ -1,15 +1,29 @@
 #!/usr/bin/env bash
-# 把 GTK4 版 dacite.exe 和运行时依赖准备成一个自包含目录（CI 再上传为 artifact）。
+# 把 GTK4 版 dacite.exe 和运行时依赖整理成可分发目录，并压缩成 zip。
+#
+# 依赖（MSYS2 CLANG64）：gtk4 / libadwaita 运行时、glib2 的 glib-compile-schemas
+# 与 gio-querymodules、gdk-pixbuf 的 gdk-pixbuf-query-loaders；压缩用 Windows
+# 自带的 PowerShell。
 set -euo pipefail
 
-root="$(pwd)"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$here/../.." && pwd)"
 out="$root/dist/dacite-gtk4-windows"
-binary="target/release/dacite.exe"
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)"
+zipfile="$root/dist/Dacite-$version-windows-x86_64.zip"
 
-rm -rf "$out"
-mkdir -p "$out" "$root/dist"
+for tool in ldd glib-compile-schemas gdk-pixbuf-query-loaders gio-querymodules cygpath powershell.exe; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "缺少 $tool，请检查 MSYS2 环境" >&2
+    exit 1
+  fi
+done
 
-cp "$binary" "$out/dacite.exe"
+rm -rf "$out" "$zipfile"
+mkdir -p "$out/share" "$out/lib" "$root/dist"
+
+install -m 755 "$root/target/release/dacite.exe" "$out/dacite.exe"
+cp "$root/LICENSE" "$out/LICENSE"
 
 # 递归收集所有 CLANG64 运行库（UCRT 属于系统 DLL，不复制）。
 declare -A copied=()
@@ -31,7 +45,7 @@ collect_dlls() {
   done
 }
 
-collect_dlls "$binary"
+collect_dlls "$out/dacite.exe"
 
 if [ "${#copied[@]}" -eq 0 ]; then
   echo "没有收集到任何 CLANG64 DLL，ldd 可能不可用" >&2
@@ -39,13 +53,12 @@ if [ "${#copied[@]}" -eq 0 ]; then
 fi
 
 # GTK / GLib 运行时数据。
-mkdir -p "$out/share" "$out/lib"
 cp -a /clang64/share/glib-2.0 "$out/share/"
 if [ -d /clang64/share/icons ]; then
   cp -a /clang64/share/icons "$out/share/"
 fi
 mkdir -p "$out/share/icons/hicolor/scalable/apps"
-cp assets/icon.svg "$out/share/icons/hicolor/scalable/apps/io.github.aout1145.DMCL.svg"
+cp "$root/assets/icon.svg" "$out/share/icons/hicolor/scalable/apps/io.github.aout1145.DMCL.svg"
 for dir in gtk-4.0 libadwaita-1 themes; do
   if [ -d "/clang64/share/$dir" ]; then
     cp -a "/clang64/share/$dir" "$out/share/"
@@ -78,16 +91,7 @@ if [ -d "$out/lib/gio/modules" ]; then
   ( cd "$out/lib/gio/modules" && gio-querymodules . )
 fi
 
-cat > "$out/README.txt" <<'EOF'
-Dacite (GTK4)
-=============
+powershell.exe -NoProfile -Command \
+  "Compress-Archive -LiteralPath '$(cygpath -w "$out")' -DestinationPath '$(cygpath -w "$zipfile")' -Force"
 
-双击 dacite.exe 启动图形界面（等价于 dacite.exe gui）。
-
-本目录已经包含 GTK4 / libadwaita 的运行时 DLL 和数据，不需要另外安装 MSYS2。
-GLib / GIO / gdk-pixbuf 会按 DLL 所在目录查找 share 与 lib 下的运行时数据，
-所以直接运行 dacite.exe 即可，不需要额外的启动脚本。
-需要 64 位 Windows 10/11。
-EOF
-
-echo "已准备 $out"
+echo "已生成 $zipfile"

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Dacite</string>
+  <key>CFBundleDisplayName</key><string>Dacite</string>
+  <key>CFBundleIdentifier</key><string>io.github.aout1145.DMCL</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleExecutable</key><string>dacite</string>
+  <key>CFBundleIconFile</key><string>AppIcon.icns</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSHumanReadableCopyright</key><string>Copyright © a_out_. GPL-3.0-or-later.</string>
+</dict>
+</plist>

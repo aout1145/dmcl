@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Dacite
+Comment=Minecraft Launcher
+Exec=dacite
+Icon=io.github.aout1145.DMCL
+Type=Application
+Categories=Game;
+Keywords=Minecraft;Launcher;
+Terminal=false
+StartupNotify=true

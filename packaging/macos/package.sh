@@ -1,47 +1,46 @@
 #!/usr/bin/env bash
-# 把 GTK4 版 Dacite 打成自包含的 Dacite.app（在 macOS + Homebrew 环境里运行）。
+# 把 GTK4 版 Dacite 打成 Dacite.app 并压缩成 zip（需 macOS + Homebrew）。
 #
-# 依赖：brew install pkgconf gtk4 libadwaita adwaita-icon-theme gsettings-desktop-schemas dylibbundler
+# 依赖：brew install pkgconf gtk4 libadwaita adwaita-icon-theme \
+#         gsettings-desktop-schemas dylibbundler librsvg
 set -euo pipefail
 
-root="$(pwd)"
-app="$root/dist/Dacite.app"
-res="$app/Contents/Resources"
-frameworks="$app/Contents/Frameworks"
-zipfile="$root/dist/dacite-gtk4-macos.zip"
-version="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$here/../.." && pwd)"
+dist="$root/dist"
+app="$dist/Dacite.app"
+contents="$app/Contents"
+res="$contents/Resources"
+frameworks="$contents/Frameworks"
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)"
+zipfile="$dist/Dacite-$version-macos.zip"
+
+for tool in rsvg-convert iconutil dylibbundler codesign ditto; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "缺少 $tool，请先安装打包依赖" >&2
+    exit 1
+  fi
+done
 
 rm -rf "$app" "$zipfile"
-mkdir -p "$app/Contents/MacOS" "$frameworks" "$res/share" "$res/lib" "$root/dist"
+mkdir -p "$contents/MacOS" "$frameworks" "$res/share" "$res/lib" "$dist"
 
-cp target/release/dacite "$app/Contents/MacOS/dacite-bin"
+# 真正的二进制放在 dacite-bin，dacite 是设置好 GTK 运行时路径的启动器。
+cp "$root/target/release/dacite" "$contents/MacOS/dacite-bin"
+cp "$here/launcher.sh" "$contents/MacOS/dacite"
+chmod +x "$contents/MacOS/dacite"
+cp "$root/LICENSE" "$res/LICENSE"
 
-cat > "$app/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key><string>Dacite</string>
-  <key>CFBundleDisplayName</key><string>Dacite</string>
-  <key>CFBundleIdentifier</key><string>dev.dmcl.launcher</string>
-  <key>CFBundleVersion</key><string>${version}</string>
-  <key>CFBundleShortVersionString</key><string>${version}</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleExecutable</key><string>dacite</string>
-  <key>CFBundleIconFile</key><string>AppIcon.icns</string>
-  <key>NSHighResolutionCapable</key><true/>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
-</dict>
-</plist>
-EOF
+sed "s/@VERSION@/$version/g" "$here/Info.plist" > "$contents/Info.plist"
 
 # 应用图标：从 assets/icon.svg 生成 AppIcon.icns（项目里只保留这一份 logo）。
 iconset="$root/target/AppIcon.iconset"
 rm -rf "$iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
-  rsvg-convert -w "$size" -h "$size" assets/icon.svg -o "$iconset/icon_${size}x${size}.png"
-  rsvg-convert -w "$((size * 2))" -h "$((size * 2))" assets/icon.svg \
+  rsvg-convert -w "$size" -h "$size" "$root/assets/icon.svg" \
+    -o "$iconset/icon_${size}x${size}.png"
+  rsvg-convert -w "$((size * 2))" -h "$((size * 2))" "$root/assets/icon.svg" \
     -o "$iconset/icon_${size}x${size}@2x.png"
 done
 iconutil -c icns "$iconset" -o "$res/AppIcon.icns"
@@ -82,7 +81,7 @@ if [ -d "$icons_prefix/share/icons" ]; then
   cp -R "$icons_prefix/share/icons/." "$res/share/icons/"
 fi
 mkdir -p "$res/share/icons/hicolor/scalable/apps"
-cp assets/icon.svg "$res/share/icons/hicolor/scalable/apps/io.github.aout1145.DMCL.svg"
+cp "$root/assets/icon.svg" "$res/share/icons/hicolor/scalable/apps/io.github.aout1145.DMCL.svg"
 for prefix in "$gtk_prefix" "$adw_prefix"; do
   for dir in gtk-4.0 libadwaita-1 icons; do
     if [ -d "$prefix/share/$dir" ]; then
@@ -105,7 +104,7 @@ fi
 
 # 主程序和模块依赖的 Homebrew dylib 全部收进 Contents/Frameworks。
 dylibbundler -od -b \
-  -x "$app/Contents/MacOS/dacite-bin" \
+  -x "$contents/MacOS/dacite-bin" \
   -d "$frameworks" \
   -p "@executable_path/../Frameworks/"
 
@@ -150,29 +149,8 @@ if [ -d "$res/lib/gio/modules" ]; then
   fi
 fi
 
-# 启动脚本：设置 GTK 的运行时路径并默认启动 GUI。
-cat > "$app/Contents/MacOS/dacite" <<'EOF'
-#!/bin/bash
-set -e
-dir="$(cd "$(dirname "$0")" && pwd)"
-res="$dir/../Resources"
-export GTK_DATA_PREFIX="$res"
-export GTK_EXE_PREFIX="$res"
-export XDG_DATA_DIRS="$res/share:/usr/local/share:/usr/share"
-export GSETTINGS_SCHEMA_DIR="$res/share/glib-2.0/schemas"
-if [ -f "$res/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache" ]; then
-  export GDK_PIXBUF_MODULE_FILE="$res/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
-fi
-if [ -d "$res/lib/gio/modules" ]; then
-  export GIO_MODULE_DIR="$res/lib/gio/modules"
-fi
-export DYLD_FALLBACK_LIBRARY_PATH="$dir/../Frameworks:${DYLD_FALLBACK_LIBRARY_PATH:-}"
-cd "$res"
-exec "$dir/dacite-bin" gui "$@"
-EOF
-chmod +x "$app/Contents/MacOS/dacite"
-
-# Ad-hoc 签名；没有开发者证书时至少让 Gatekeeper 少拦一层。
+# Ad-hoc 签名。启动器是脚本、bundle 里又嵌了 Frameworks 与模块，所以仍用 --deep：
+# 逐个签会漏掉 dylibbundler 之后才复制的文件，而且没有开发者证书时收益有限。
 codesign --force --deep --sign - "$app"
 
 ditto -c -k --keepParent "$app" "$zipfile"
