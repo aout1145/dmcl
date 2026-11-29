@@ -1,15 +1,26 @@
 #!/usr/bin/env bash
 # 把 GTK4 版 dacite.exe 和运行时依赖整理成可分发目录，并压缩成 zip。
 #
-# 依赖（MSYS2 CLANG64）：gtk4 / libadwaita 运行时、glib2 的 glib-compile-schemas
-# 与 gio-querymodules、gdk-pixbuf 的 gdk-pixbuf-query-loaders，以及压缩用的 zip。
+# 依赖（MSYS2 CLANG64 / CLANGARM64）：gtk4 / libadwaita 运行时、glib2 的
+# glib-compile-schemas 与 gio-querymodules、gdk-pixbuf 的 gdk-pixbuf-query-loaders，
+# 以及压缩用的 zip。
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 out="$root/dist/Dacite"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)"
-zipfile="$root/dist/Dacite-$version-windows-x86_64.zip"
+
+# MSYS2 的 x86_64 环境是 CLANG64，aarch64 是 CLANGARM64，运行时分别装在这两个前缀下。
+case "$(uname -m)" in
+  x86_64|amd64) win_arch=x86_64; msys_root=/clang64 ;;
+  aarch64|arm64) win_arch=aarch64; msys_root=/clangarm64 ;;
+  *)
+    echo "只支持 x86_64 与 aarch64，当前为：$(uname -m)" >&2
+    exit 1
+    ;;
+esac
+zipfile="$root/dist/Dacite-$version-windows-$win_arch.zip"
 
 for tool in ldd glib-compile-schemas gdk-pixbuf-query-loaders gio-querymodules zip; do
   if ! command -v "$tool" >/dev/null; then
@@ -24,7 +35,7 @@ mkdir -p "$out/share" "$out/lib" "$root/dist"
 install -m 755 "$root/target/release/dacite.exe" "$out/dacite.exe"
 cp "$root/LICENSE" "$out/LICENSE"
 
-# 递归收集所有 CLANG64 运行库（UCRT 属于系统 DLL，不复制）。
+# 递归收集 MSYS2 前缀下的运行库（UCRT 属于系统 DLL，不复制）。
 declare -A copied=()
 collect_dlls() {
   local queue=("$1")
@@ -40,33 +51,33 @@ collect_dlls() {
         cp "$dll" "$out/$name"
         queue+=("$dll")
       fi
-    done < <(ldd "$file" 2>/dev/null | awk '$2 == "=>" && $3 ~ /clang64\/bin\// { print $3 }')
+    done < <(ldd "$file" 2>/dev/null | awk -v p="$msys_root/bin/" '$2 == "=>" && index($3, p) == 1 { print $3 }')
   done
 }
 
 collect_dlls "$out/dacite.exe"
 
 if [ "${#copied[@]}" -eq 0 ]; then
-  echo "没有收集到任何 CLANG64 DLL，ldd 可能不可用" >&2
+  echo "没有收集到任何运行时 DLL，ldd 可能不可用" >&2
   exit 1
 fi
 
 # GTK / GLib 运行时数据。
-cp -a /clang64/share/glib-2.0 "$out/share/"
-if [ -d /clang64/share/icons ]; then
-  cp -a /clang64/share/icons "$out/share/"
+cp -a "$msys_root/share/glib-2.0" "$out/share/"
+if [ -d "$msys_root/share/icons" ]; then
+  cp -a "$msys_root/share/icons" "$out/share/"
 fi
 mkdir -p "$out/share/icons/hicolor/scalable/apps"
 cp "$root/assets/icon.svg" "$out/share/icons/hicolor/scalable/apps/io.github.aout1145.DMCL.svg"
 for dir in gtk-4.0 libadwaita-1 themes; do
-  if [ -d "/clang64/share/$dir" ]; then
-    cp -a "/clang64/share/$dir" "$out/share/"
+  if [ -d "$msys_root/share/$dir" ]; then
+    cp -a "$msys_root/share/$dir" "$out/share/"
   fi
 done
 for dir in gdk-pixbuf-2.0 gio gtk-4.0; do
-  if [ -d "/clang64/lib/$dir" ]; then
+  if [ -d "$msys_root/lib/$dir" ]; then
     mkdir -p "$out/lib/$dir"
-    cp -a "/clang64/lib/$dir/." "$out/lib/$dir/"
+    cp -a "$msys_root/lib/$dir/." "$out/lib/$dir/"
   fi
 done
 

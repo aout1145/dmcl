@@ -16,7 +16,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 appdir="$work/AppDir"
 tools="$work/tools"
-output="$root/dist/dacite-gtk4-linux.AppImage"
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)"
 
 linuxdeploy_version=1-alpha-20251107-1
 appimagetool_version=1.9.1
@@ -31,6 +31,7 @@ case "${ARCH:-$(uname -m)}" in
     ;;
 esac
 export ARCH="$appimage_arch"
+output="$root/dist/Dacite-$version-linux-$appimage_arch.AppImage"
 
 rm -rf "$output"
 mkdir -p "$tools" "$root/dist"

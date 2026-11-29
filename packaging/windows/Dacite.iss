@@ -3,12 +3,20 @@
 ; 先出 dist/Dacite（packaging/windows/package.sh），再在仓库根目录编译：
 ;   iscc packaging\windows\Dacite.iss
 ; 版本取自 dacite.exe 的 VERSIONINFO（build.rs 从 Cargo.toml 写入，免得两处维护），
-; 也可以用 /DVersion=x.y.z 覆盖。
+; 也可以用 /DVersion=x.y.z 覆盖。aarch64 的包用 /DArch=aarch64 指定，默认 x86_64。
 
 #define Root AddBackslash(SourcePath) + "..\.."
 #define Dist Root + "\dist"
 #ifndef Version
   #define Version GetStringFileInfo(Dist + "\Dacite\dacite.exe", "FileVersion")
+#endif
+#ifndef Arch
+  #define Arch "x86_64"
+#endif
+#if Arch == "aarch64"
+  #define InnoArch "arm64"
+#else
+  #define InnoArch "x64compatible"
 #endif
 
 [Setup]
@@ -28,10 +36,11 @@ DisableProgramGroupPage=yes
 ; %LOCALAPPDATA%\Programs，不需要管理员权限。
 PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog
-; ARM64 的 Windows 用 x64 模拟跑这份 x86_64 二进制。
-ArchitecturesAllowed=x64compatible
+; x86_64 的包靠 x64 模拟也能装在 ARM64 的 Windows 11 上；aarch64 的包只装 ARM64。
+ArchitecturesAllowed={#InnoArch}
+ArchitecturesInstallIn64BitMode={#InnoArch}
 OutputDir={#Dist}
-OutputBaseFilename=Dacite-{#Version}-windows-x86_64-setup
+OutputBaseFilename=Dacite-{#Version}-windows-{#Arch}-setup
 SetupIconFile={#Root}\assets\icon.ico
 UninstallDisplayIcon={app}\dacite.exe
 ; GTK 运行时文件多且重复度高，固体压缩收益明显。

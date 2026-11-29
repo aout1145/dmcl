@@ -13,7 +13,16 @@ contents="$app/Contents"
 res="$contents/Resources"
 frameworks="$contents/Frameworks"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)"
-zipfile="$dist/Dacite-$version-macos.zip"
+# 与其它平台的包统一用 Rust 的架构名，别混进 macOS 自己的 arm64。
+case "$(uname -m)" in
+  x86_64) mac_arch=x86_64 ;;
+  arm64|aarch64) mac_arch=aarch64 ;;
+  *)
+    echo "不支持的架构：$(uname -m)" >&2
+    exit 1
+    ;;
+esac
+zipfile="$dist/Dacite-$version-macos-$mac_arch.zip"
 
 for tool in rsvg-convert iconutil dylibbundler codesign ditto; do
   if ! command -v "$tool" >/dev/null; then
