@@ -117,14 +117,22 @@ jobs:
         run: bash packaging/windows/package.sh
 
       # 镜像自带的 Inno Setup 6.7.1 的 Languages 里没有简体中文（7.1 起才有），
-      # 所以装官方 7.1.1 到临时目录再用。
+      # 所以装官方 7.1.1 到临时目录再用。安装器是 GUI 程序，`&` 不会等它结束，
+      # 必须用 Start-Process -Wait。
       - name: Package (installer)
         shell: pwsh
         run: |
           $setup = "$env:RUNNER_TEMP\innosetup.exe"
           $dir = "$env:RUNNER_TEMP\InnoSetup7"
+          $log = "$env:RUNNER_TEMP\innosetup-install.log"
           Invoke-WebRequest -Uri "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe" -OutFile $setup
-          & $setup /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- "/DIR=$dir"
+          $proc = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList `
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/ALLUSERS", "/DIR=$dir", "/LOG=$log"
+          if ($proc.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log }
+            throw "Inno Setup 安装失败（退出码 $($proc.ExitCode)），日志：$log"
+          }
+          if (-not (Test-Path "$dir\ISCC.exe")) { throw "找不到 $dir\ISCC.exe，安装日志：$log" }
           & "$dir\ISCC.exe" packaging\windows\Dacite.iss
 
       - uses: actions/upload-artifact@v7
