@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# 把 GTK4 版 dacite.exe 和运行时依赖整理成可分发目录，并压缩成 zip。
+# 把 GTK4 版 dacite.exe 和运行时依赖整理成可分发目录（bin / lib / share 三件套），
+# 并压缩成 zip。exe 和它要加载的 DLL 都放 bin/：Windows 只在 exe 所在目录里找依赖，
+# 而 GLib 推断安装前缀时会跳过末尾的 bin/，正好落在包根目录。
 #
 # 依赖（MSYS2 CLANG64 / CLANGARM64）：gtk4 / libadwaita 运行时、glib2 的
 # glib-compile-schemas 与 gio-querymodules、gdk-pixbuf 的 gdk-pixbuf-query-loaders，
@@ -30,9 +32,9 @@ for tool in ldd glib-compile-schemas gdk-pixbuf-query-loaders gio-querymodules z
 done
 
 rm -rf "$out" "$zipfile"
-mkdir -p "$out/share" "$out/lib" "$root/dist"
+mkdir -p "$out/bin" "$out/share" "$out/lib" "$root/dist"
 
-install -m 755 "$root/target/release/dacite.exe" "$out/dacite.exe"
+install -m 755 "$root/target/release/dacite.exe" "$out/bin/dacite.exe"
 cp "$root/LICENSE" "$out/LICENSE"
 
 # 递归收集 MSYS2 前缀下的运行库（UCRT 属于系统 DLL，不复制）。
@@ -48,14 +50,14 @@ collect_dlls() {
       name="$(basename "$dll")"
       if [ -z "${copied[$name]:-}" ]; then
         copied[$name]=1
-        cp "$dll" "$out/$name"
+        cp "$dll" "$out/bin/$name"
         queue+=("$dll")
       fi
     done < <(ldd "$file" 2>/dev/null | awk -v p="$msys_root/bin/" '$2 == "=>" && index($3, p) == 1 { print $3 }')
   done
 }
 
-collect_dlls "$out/dacite.exe"
+collect_dlls "$out/bin/dacite.exe"
 
 if [ "${#copied[@]}" -eq 0 ]; then
   echo "没有收集到任何运行时 DLL，ldd 可能不可用" >&2
@@ -92,8 +94,8 @@ glib-compile-schemas "$out/share/glib-2.0/schemas"
 
 if [ -d "$out/lib/gdk-pixbuf-2.0/2.10.0/loaders" ]; then
   cache="$out/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
-  # 用相对目录生成，缓存里就是相对 exe 目录的路径；MSYS2 的 gdk-pixbuf 可重定位，
-  # 运行时会以 DLL 所在目录为前缀解析。
+  # 以包根目录为当前目录生成，缓存里就是相对包根的路径；MSYS2 的 gdk-pixbuf 编译时
+  # 开了 relocatable，运行时会按安装前缀解析这些路径（DLL 在 bin/ 里，前缀就是包根）。
   ( cd "$out" && GDK_PIXBUF_MODULEDIR="lib/gdk-pixbuf-2.0/2.10.0/loaders" gdk-pixbuf-query-loaders ) > "$cache"
 fi
 
@@ -101,7 +103,7 @@ if [ -d "$out/lib/gio/modules" ]; then
   ( cd "$out/lib/gio/modules" && gio-querymodules . )
 fi
 
-# 压缩包的顶层目录就是 Dacite，解压后直接是 Dacite/dacite.exe。
+# 压缩包的顶层目录就是 Dacite，解压后直接是 Dacite/bin/dacite.exe。
 ( cd "$root/dist" && zip -qr "$zipfile" Dacite )
 
 echo "已生成 $zipfile"

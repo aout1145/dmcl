@@ -8,7 +8,7 @@
 #define Root AddBackslash(SourcePath) + "..\.."
 #define Dist Root + "\dist"
 #ifndef Version
-  #define Version GetStringFileInfo(Dist + "\Dacite\dacite.exe", "FileVersion")
+  #define Version GetStringFileInfo(Dist + "\Dacite\bin\dacite.exe", "FileVersion")
 #endif
 #ifndef Arch
   #define Arch "x86_64"
@@ -42,7 +42,7 @@ ArchitecturesInstallIn64BitMode={#InnoArch}
 OutputDir={#Dist}
 OutputBaseFilename=Dacite-{#Version}-windows-{#Arch}-setup
 SetupIconFile={#Root}\assets\icon.ico
-UninstallDisplayIcon={app}\dacite.exe
+UninstallDisplayIcon={app}\bin\dacite.exe
 ; GTK 运行时文件多且重复度高，固体压缩收益明显。
 Compression=lzma2/max
 SolidCompression=yes
@@ -59,9 +59,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#Dist}\Dacite\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Dacite\Dacite"; Filename: "{app}\dacite.exe"
+Name: "{autoprograms}\Dacite\Dacite"; Filename: "{app}\bin\dacite.exe"
 Name: "{autoprograms}\Dacite\{cm:UninstallProgram,Dacite}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Dacite"; Filename: "{app}\dacite.exe"; Tasks: desktopicon
+Name: "{autodesktop}\Dacite"; Filename: "{app}\bin\dacite.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\dacite.exe"; Description: "{cm:LaunchProgram,Dacite}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\bin\dacite.exe"; Description: "{cm:LaunchProgram,Dacite}"; Flags: nowait postinstall skipifsilent
