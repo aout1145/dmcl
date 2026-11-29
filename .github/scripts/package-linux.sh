@@ -3,7 +3,7 @@
 #
 # 依赖（Ubuntu）：libgtk-4-dev libadwaita-1-dev libgtk-4-bin libglib2.0-bin
 #                 libgdk-pixbuf-2.0-0 adwaita-icon-theme gsettings-desktop-schemas
-#                 pkg-config patchelf squashfs-tools desktop-file-utils
+#                 pkg-config patchelf squashfs-tools desktop-file-utils librsvg2-bin
 set -euo pipefail
 
 root="$(pwd)"
@@ -30,8 +30,11 @@ Categories=Game;
 Terminal=false
 EOF
 
-# 图标直接用项目 logo（assets/icon.svg 是唯一源文件，SVG 由 AppImage 原样收录）。
+# 图标直接用项目 logo（assets/icon.svg 是唯一源文件）。
+# appimagetool 要按桌面文件里的 Icon= 在 AppDir 顶层找 PNG 来生成 .DirIcon，
+# 所以额外渲染一张 256×256 的 PNG，SVG 仍装进图标主题供 GTK 缩放使用。
 cp assets/icon.svg "$appdir/io.github.aout1145.DMCL.svg"
+rsvg-convert -w 256 -h 256 assets/icon.svg -o "$appdir/io.github.aout1145.DMCL.png"
 
 # 符号图标来自 Adwaita 图标主题，一起打进 AppDir。
 if [ -d /usr/share/icons/Adwaita ]; then
