@@ -16,7 +16,7 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # 只有配置了 secret 才导出环境变量，空串保持「未设置」。
       - name: Configure Microsoft client id
@@ -46,7 +46,7 @@ jobs:
       - name: Build
         run: cargo build --workspace --release
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: dacite-${{ matrix.os }}
           path: |

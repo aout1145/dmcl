@@ -16,7 +16,7 @@ jobs:
     # `ubuntu-26.04`。
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # 只有配置了 secret 才导出环境变量，空串保持「未设置」。
       - name: Configure Microsoft client id
@@ -58,7 +58,7 @@ jobs:
           appstreamcli validate --no-net packaging/appimage/io.github.aout1145.DMCL.appdata.xml
           bash packaging/appimage/package.sh
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: dacite-gtk4-linux
           path: dist/Dacite-*-linux-*.AppImage
@@ -72,7 +72,7 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # 只有配置了 secret 才导出环境变量，空串保持「未设置」。
       - name: Configure Microsoft client id
@@ -127,7 +127,7 @@ jobs:
           & $setup /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- "/DIR=$dir"
           & "$dir\ISCC.exe" packaging\windows\Dacite.iss
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: dacite-gtk4-windows
           path: |
@@ -139,7 +139,7 @@ jobs:
     name: GUI (GTK4, macOS)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # 只有配置了 secret 才导出环境变量，空串保持「未设置」。
       - name: Configure Microsoft client id
@@ -178,7 +178,7 @@ jobs:
       - name: Package (.app)
         run: bash packaging/macos/package.sh
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: dacite-gtk4-macos
           path: dist/Dacite-*-macos-*.zip
@@ -195,7 +195,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # tag 必须和 Cargo.toml 的 version 对得上，免得出个 v0.1.0 却装着 0.0.1。
       - name: Check tag matches Cargo.toml version
@@ -210,7 +210,7 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           pattern: dacite-gtk4-*
           path: dist
