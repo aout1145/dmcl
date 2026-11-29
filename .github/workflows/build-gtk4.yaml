@@ -236,16 +236,20 @@ jobs:
           merge-multiple: true
 
       # 先清空旧资产：版本号变了以后，旧命名的 zip/安装包不会自己消失。
+      # 首次运行时 nightly 还不存在，gh release view 会失败（pipefail 下整条管道也跟着失败），
+      # 所以先判断存在再清。
       - name: Clear nightly assets
         if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view nightly --json assets --jq '.assets[].name' 2>/dev/null |
-            while IFS= read -r asset; do
-              gh release delete-asset nightly "$asset" --yes
-            done
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release view nightly --json assets --jq '.assets[].name' |
+              while IFS= read -r asset; do
+                gh release delete-asset nightly "$asset" --yes
+              done
+          fi
 
       # 四个文件缺一不可，某一平台构建没上传时宁可失败也不发残缺的版本。
       - name: Publish nightly
