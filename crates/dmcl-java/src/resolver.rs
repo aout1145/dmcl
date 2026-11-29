@@ -14,9 +14,9 @@ pub trait JavaResolver: Send + Sync {
     async fn resolve(&self, major: u32) -> Result<JavaOption>;
 }
 
-/// 自动安装 JRE 并探测成功后，把新 Java 交给调用方（例如 GUI 写回配置）。
+/// 自动安装 JRE 并探测成功后，把新 Java 交给调用方。
 ///
-/// 纯 CLI / 安装流程不设置这个 hook；`dmcl-java` 不认识配置。
+/// 不设置这个 hook 时，安装完成后不做额外处理；`dmcl-java` 不认识配置。
 #[async_trait::async_trait]
 pub trait JavaInstalledHook: Send + Sync {
     async fn on_installed(&self, details: &JavaDetails) -> Result<()>;

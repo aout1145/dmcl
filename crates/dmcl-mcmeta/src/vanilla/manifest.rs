@@ -64,7 +64,7 @@ impl VersionManifest {
         self.versions.iter().rev().find(|ver| ver.id == version_id)
     }
 
-    /// 按 `type` 过滤（`list-mc --type=release,snapshot`）。
+    /// 按版本类型 `type` 过滤（如 `release`、`snapshot`）。
     ///
     /// 保持清单原有的"新到旧"顺序，调用者想按"旧到新"输出就自己 `.rev()`。
     pub fn filter_kinds<'a>(

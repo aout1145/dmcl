@@ -5,7 +5,6 @@
 //!
 //! 账户层**不依赖启动链或任务系统**，也不读全局配置：凭据怎么持久化由调用方实现
 //! [`RefreshTokenStore`]，交互式登录怎么展示由调用方实现 [`DeviceCodePresenter`]。
-//! 启动链的登录节点、CLI 的 `login` 与图形界面的账户页都只是它的调用方。
 //!
 //! ```no_run
 //! use std::sync::Arc;

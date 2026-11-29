@@ -50,7 +50,7 @@ pub struct DeviceCodePrompt {
     pub expires_in: u64,
 }
 
-/// 由调用方决定怎么把设备代码告诉用户：CLI 打印到终端，GUI 以后可以弹窗。
+/// 由调用方决定怎么把设备代码告诉用户。
 pub trait DeviceCodePresenter: Send + Sync {
     fn present(&self, prompt: &DeviceCodePrompt);
 }

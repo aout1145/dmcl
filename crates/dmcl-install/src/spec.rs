@@ -33,7 +33,7 @@ pub enum LoaderKind {
 }
 
 impl LoaderKind {
-    /// 配置文件 / 命令行里用的名字。
+    /// 加载器的稳定短名。
     pub fn as_str(self) -> &'static str {
         match self {
             LoaderKind::Fabric => "fabric",
@@ -128,7 +128,6 @@ impl InstallSpec {
 /// 默认的本地版本目录名：`mcversion-[loadername[-loaderversion]]*n`。
 ///
 /// 加载器版本未知（`None`）时只写加载器名（`1.20.1-forge`），不硬凑版本号。
-/// CLI 与 GUI 共用（新实例页的自动命名）。
 pub fn default_version_name(mc_version: &str, loaders: &[(LoaderKind, Option<&str>)]) -> String {
     let mut name = mc_version.to_string();
     for (kind, version) in loaders {

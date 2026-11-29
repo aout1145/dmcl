@@ -72,7 +72,7 @@ impl MirrorPolicy {
         MirrorPolicy::MirrorFirst,
     ];
 
-    /// 配置文件与命令行里使用的名字。
+    /// 策略的稳定短名。
     pub fn as_str(self) -> &'static str {
         match self {
             MirrorPolicy::OfficialOnly => "official-only",

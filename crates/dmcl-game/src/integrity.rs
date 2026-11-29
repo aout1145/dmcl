@@ -75,7 +75,7 @@ impl IntegrityStatus {
         self.missing.len()
     }
 
-    /// 一句话说明（CLI / GUI 都可以直接用）。
+    /// 给用户看的一句话说明。
     pub fn summary(&self) -> String {
         if self.complete {
             format!("版本完整（检查了 {} 个文件）", self.checked)
