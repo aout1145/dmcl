@@ -12,6 +12,11 @@ concurrency:
 jobs:
   gui-linux:
     name: GUI (GTK4, Linux)
+    # 每个平台一个架构，先用单元素 matrix 把架构传递到产物名与 artifact 名；
+    # 将来加 ARM runner 只需在对应 matrix 里补一项。
+    strategy:
+      matrix:
+        arch: [x86_64]
     # 注意：`ubuntu-latest` 在 2026-11 之前仍是 Ubuntu 24.04（GTK 4.14），所以显式用
     # `ubuntu-26.04`。
     runs-on: ubuntu-26.04
@@ -60,13 +65,16 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: dacite-gtk4-linux
+          name: dacite-gtk4-linux-${{ matrix.arch }}
           path: dist/Dacite-*-linux-*.AppImage
 
   # Windows 上用 MSYS2 CLANG64（UCRT）的 GTK4。Rust 的 windows-gnu 默认链接
   # MSVCRT，只有 gnullvm target 才真正使用 UCRT。
   gui-windows:
     name: GUI (GTK4, Windows)
+    strategy:
+      matrix:
+        arch: [x86_64]
     runs-on: windows-latest
     defaults:
       run:
@@ -137,7 +145,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: dacite-gtk4-windows
+          name: dacite-gtk4-windows-${{ matrix.arch }}
           path: |
             dist/Dacite-*-windows-*.zip
             dist/Dacite-*-windows-*-setup.exe
@@ -145,6 +153,9 @@ jobs:
   # macOS 用 Homebrew 的 GTK4 / libadwaita。
   gui-macos:
     name: GUI (GTK4, macOS)
+    strategy:
+      matrix:
+        arch: [aarch64]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -188,7 +199,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: dacite-gtk4-macos
+          name: dacite-gtk4-macos-${{ matrix.arch }}
           path: dist/Dacite-*-macos-*.zip
 
   # 发布：main 的每次推送覆盖 nightly prerelease，v* tag 发正式 Release。
