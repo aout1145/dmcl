@@ -3,9 +3,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use dmcl_install::{default_version_name, install_task, InstallSpec, LoaderKind};
+use dmcl_mcmeta::fabric::FabricLoaderEntry;
+use dmcl_mcmeta::forge::ForgeVersionEntry;
+use dmcl_mcmeta::neoforge::NeoForgeListEntry;
+use dmcl_mcmeta::optifine::OptiFineVersionEntry;
 use dmcl_mcmeta::source::DownloadSource;
 
 use crate::config::Config;
@@ -44,14 +48,34 @@ impl InstallArgs {
     }
 }
 
+/// 校验加载器组合：互斥的加载器不能一起装。
+fn check_loaders(loaders: &[(LoaderKind, Option<&str>)]) -> Result<()> {
+    for (index, (kind, _)) in loaders.iter().enumerate() {
+        if let Some((other, _)) = loaders[index + 1..]
+            .iter()
+            .find(|(other, _)| kind.conflicts_with(*other))
+        {
+            anyhow::bail!(
+                "{} 不能与 {} 同时安装",
+                kind.display_name(),
+                other.display_name()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// `dacite install <mc-version-id> [version-name] [--forge …]`。
 pub(crate) async fn run(args: InstallArgs, config: &Config, root_path: &Path) -> Result<()> {
     let source = config.download_source();
 
+    let requested = args.requested_loaders();
+    check_loaders(&requested)?;
+
     // `dmcl-install` 现在强制要求具体版本：没给就现场查最新。
     let mut loaders: Vec<(LoaderKind, String)> = Vec::new();
-    for (kind, requested) in args.requested_loaders() {
-        let version = match requested {
+    for (kind, version) in requested {
+        let version = match version {
             Some(version) => version.to_string(),
             None => latest_loader(&source, kind, &args.version_id).await?,
         };
@@ -90,43 +114,91 @@ pub(crate) async fn run(args: InstallArgs, config: &Config, root_path: &Path) ->
 }
 
 /// 现场查加载器最新版本（install 没给版本时用）。
-///
-/// 三个 `fetch_*` 都按版本**从新到旧**返回，因此「最新」＝列表第一条；Fabric 额外
-/// 优先稳定版（找不到稳定版才退回最新一条）。
 async fn latest_loader(
     source: &DownloadSource,
     kind: LoaderKind,
     mc_version: &str,
 ) -> Result<String> {
     let version = match kind {
-        LoaderKind::Fabric => {
-            let list = source.fetch_fabric_loaders(mc_version).await?;
-            list.iter()
-                .find(|entry| entry.loader.is_stable())
-                .or_else(|| list.first())
-                .map(|entry| entry.loader.version.clone())
-                .unwrap_or_default()
-        }
-        LoaderKind::Forge => source
-            .fetch_forge_versions(mc_version)
-            .await?
-            .first()
-            .map(dmcl_mcmeta::forge::ForgeVersionEntry::full_name)
-            .unwrap_or_default(),
-        LoaderKind::NeoForge => source
-            .fetch_neoforge_versions(mc_version)
-            .await?
-            .first()
-            .map(|entry| entry.version.clone())
-            .unwrap_or_default(),
-        LoaderKind::OptiFine => source.latest_optifine_version(mc_version).await?,
+        LoaderKind::Fabric => latest_fabric(&source.fetch_fabric_loaders(mc_version).await?),
+        LoaderKind::Forge => latest_forge(&source.fetch_forge_versions(mc_version).await?),
+        LoaderKind::NeoForge => latest_neoforge(&source.fetch_neoforge_versions(mc_version).await?),
+        LoaderKind::OptiFine => latest_optifine(&source.fetch_optifine_versions(mc_version).await?),
     };
-    Ok(version)
+    version.with_context(|| {
+        format!(
+            "Minecraft {mc_version} 没有可用的 {} 版本",
+            kind.display_name()
+        )
+    })
+}
+
+/// 列表按 build 从新到旧；「最新」优先 `recommended`，没有推荐版才取第一条。
+fn latest_forge(entries: &[ForgeVersionEntry]) -> Option<String> {
+    entries
+        .iter()
+        .find(|entry| entry.branch.as_deref() == Some("recommended"))
+        .or_else(|| entries.first())
+        .map(ForgeVersionEntry::full_name)
+}
+
+/// 列表从新到旧；「最新」优先稳定版，只有预览版时才取第一条。
+fn latest_fabric(entries: &[FabricLoaderEntry]) -> Option<String> {
+    entries
+        .iter()
+        .find(|entry| entry.loader.is_stable())
+        .or_else(|| entries.first())
+        .map(|entry| entry.loader.version.clone())
+}
+
+/// 列表从新到旧；NeoForge 不区分稳定 / 预览，直接取第一条。
+fn latest_neoforge(entries: &[NeoForgeListEntry]) -> Option<String> {
+    entries.first().map(|entry| entry.version.clone())
+}
+
+/// 列表稳定版优先、版本从新到旧；「最新」取第一条稳定版，只有预览版时才取第一条。
+fn latest_optifine(entries: &[OptiFineVersionEntry]) -> Option<String> {
+    entries
+        .iter()
+        .find(|entry| !entry.is_preview())
+        .or_else(|| entries.first())
+        .map(OptiFineVersionEntry::version)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dmcl_mcmeta::fabric::FabricLoader;
+
+    fn forge_entry(version: &str, branch: Option<&str>, build: u64) -> ForgeVersionEntry {
+        ForgeVersionEntry {
+            mcversion: "1.20.1".to_string(),
+            version: version.to_string(),
+            branch: branch.map(str::to_string),
+            build,
+            ..Default::default()
+        }
+    }
+
+    fn fabric_entry(version: &str, stable: bool) -> FabricLoaderEntry {
+        FabricLoaderEntry {
+            loader: FabricLoader {
+                version: version.to_string(),
+                stable: Some(stable),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn optifine_entry(kind: &str, patch: &str, filename: &str) -> OptiFineVersionEntry {
+        OptiFineVersionEntry {
+            kind: kind.to_string(),
+            patch: patch.to_string(),
+            filename: filename.to_string(),
+            ..Default::default()
+        }
+    }
 
     #[test]
     fn requested_loaders_follow_a_fixed_order() {
@@ -142,5 +214,100 @@ mod tests {
         assert_eq!(loaders[0].0, LoaderKind::Forge);
         assert_eq!(loaders[1].0, LoaderKind::Fabric);
         assert_eq!(loaders[2].0, LoaderKind::OptiFine);
+    }
+
+    #[test]
+    fn latest_forge_prefers_the_recommended_build() {
+        let entries = [
+            forge_entry("47.3.0", None, 3),
+            forge_entry("47.2.0", Some("recommended"), 2),
+        ];
+        assert_eq!(
+            latest_forge(&entries).as_deref(),
+            Some("1.20.1-47.2.0-recommended")
+        );
+    }
+
+    #[test]
+    fn latest_forge_falls_back_to_the_first_build() {
+        let entries = [
+            forge_entry("47.3.0", None, 3),
+            forge_entry("47.2.0", None, 2),
+        ];
+        assert_eq!(latest_forge(&entries).as_deref(), Some("1.20.1-47.3.0"));
+    }
+
+    #[test]
+    fn latest_fabric_prefers_a_stable_loader() {
+        let entries = [
+            fabric_entry("0.16.0-beta", false),
+            fabric_entry("0.15.11", true),
+        ];
+        assert_eq!(latest_fabric(&entries).as_deref(), Some("0.15.11"));
+    }
+
+    #[test]
+    fn latest_fabric_falls_back_to_a_preview_loader() {
+        let entries = [
+            fabric_entry("0.16.0-beta.2", false),
+            fabric_entry("0.16.0-beta.1", false),
+        ];
+        assert_eq!(latest_fabric(&entries).as_deref(), Some("0.16.0-beta.2"));
+    }
+
+    #[test]
+    fn latest_neoforge_uses_the_first_entry() {
+        let entries = [
+            NeoForgeListEntry {
+                version: "21.1.66".to_string(),
+                ..Default::default()
+            },
+            NeoForgeListEntry {
+                version: "21.1.65".to_string(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(latest_neoforge(&entries).as_deref(), Some("21.1.66"));
+    }
+
+    #[test]
+    fn latest_optifine_prefers_a_stable_build_over_a_newer_preview() {
+        // 取数按稳定版优先排序，更新的预览版会排在旧稳定版之前。
+        let entries = [
+            optifine_entry("HD_U_I1", "pre1", "preview_OptiFine_1.19_HD_U_I1_pre1.jar"),
+            optifine_entry("HD_U", "H9", "OptiFine_1.19_HD_U_H9.jar"),
+        ];
+        assert_eq!(latest_optifine(&entries).as_deref(), Some("HD_U_H9"));
+    }
+
+    #[test]
+    fn latest_optifine_falls_back_to_a_preview() {
+        let entries = [
+            optifine_entry("HD_U_H9", "pre2", "preview_OptiFine_1.19_HD_U_H9_pre2.jar"),
+            optifine_entry("HD_U_H9", "pre1", "preview_OptiFine_1.19_HD_U_H9_pre1.jar"),
+        ];
+        assert_eq!(latest_optifine(&entries).as_deref(), Some("HD_U_H9_pre2"));
+    }
+
+    #[test]
+    fn latest_helpers_return_none_for_empty_lists() {
+        assert!(latest_forge(&[]).is_none());
+        assert!(latest_fabric(&[]).is_none());
+        assert!(latest_neoforge(&[]).is_none());
+        assert!(latest_optifine(&[]).is_none());
+    }
+
+    #[test]
+    fn conflicting_loaders_are_rejected() {
+        let err =
+            check_loaders(&[(LoaderKind::Fabric, None), (LoaderKind::NeoForge, None)]).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("Fabric"), "{message}");
+        assert!(message.contains("NeoForge"), "{message}");
+    }
+
+    #[test]
+    fn forge_may_stack_optifine() {
+        assert!(check_loaders(&[(LoaderKind::Forge, None), (LoaderKind::OptiFine, None)]).is_ok());
     }
 }

@@ -81,6 +81,8 @@ dacite list forge 1.20.1               # 查看某个 Minecraft 版本的 Forge 
 `--forge=47.3.0` 都可用；NeoForge、Fabric、OptiFine 同理（如 `--optifine HD_U_H8`）。
 Minecraft 版本号要写在加载器选项之前：`--forge 1.20.1` 会把 `1.20.1` 当成 Forge 版本，
 随后因缺少 Minecraft 版本号而报错。
+Forge、Fabric、NeoForge 互斥；Fabric、NeoForge 也不能与 OptiFine 同时安装，Forge 可以与
+OptiFine 叠加。
 本地版本名用 `--name` 指定，不再作为位置参数。
 `--minecraft-root=<名字>` 可以在本次运行中切换根目录，不写回全局配置。完整命令和参数用
 `dacite --help` 查看。

@@ -11,40 +11,17 @@ use crate::gui::gtk4::pages::download::common::version_select::{
 
 use super::versions::{fabric_items, forge_items, neoforge_items, optifine_items};
 
-/// 一个加载器下拉的静态定义。
-pub(crate) struct LoaderDef {
-    pub(crate) kind: LoaderKind,
-    /// 冲突组：只要两个选中的行共享任意一个组就冲突；空切片 = 不参与冲突。
-    ///
-    /// Forge / Fabric / NeoForge 同属 `"loader"`；Fabric / NeoForge / OptiFine 同属
-    /// `"optifine"`。因此 Forge 可以与 OptiFine 叠加，而 Fabric / NeoForge 与两者都冲突。
-    pub(crate) mutex_groups: &'static [&'static str],
-}
-
 /// 加载器下拉表（也是页面上的显示顺序）。
-pub(crate) const LOADER_DEFS: &[LoaderDef] = &[
-    LoaderDef {
-        kind: LoaderKind::Forge,
-        mutex_groups: &["loader"],
-    },
-    LoaderDef {
-        kind: LoaderKind::Fabric,
-        mutex_groups: &["loader", "optifine"],
-    },
-    LoaderDef {
-        kind: LoaderKind::NeoForge,
-        mutex_groups: &["loader", "optifine"],
-    },
-    LoaderDef {
-        kind: LoaderKind::OptiFine,
-        mutex_groups: &["optifine"],
-    },
+pub(crate) const LOADER_KINDS: &[LoaderKind] = &[
+    LoaderKind::Forge,
+    LoaderKind::Fabric,
+    LoaderKind::NeoForge,
+    LoaderKind::OptiFine,
 ];
 
 /// 一个加载器下拉 + 它当前的选择。
 pub(crate) struct LoaderSlot {
     pub(crate) kind: LoaderKind,
-    pub(crate) mutex_groups: &'static [&'static str],
     pub(crate) select: Controller<VersionSelect>,
     pub(crate) selection: Option<VersionItem>,
 }

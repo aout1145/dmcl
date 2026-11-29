@@ -7,9 +7,9 @@
 //! * 五个 [`VersionSelect`]：Minecraft、Forge、Fabric、NeoForge、OptiFine。加载器列表随
 //!   所选 MC 版本动态取；「最新 / 推荐」的判定与徽标在 `versions` 子模块里做，组件本身只展示。
 //!
-//! 加载器互斥按**组**配置（`LoaderDef::mutex_groups`）：Forge / Fabric / NeoForge 共享
-//! `"loader"`，Fabric / NeoForge / OptiFine 共享 `"optifine"`。因此 Forge 可以和 OptiFine
-//! 叠加，而 Fabric / NeoForge 与两者都冲突；选中后冲突行会被禁用并提示「与 xx 冲突」，
+//! 加载器互斥规则来自 `dmcl_install::LoaderKind::conflicts_with`：Forge / Fabric /
+//! NeoForge 互斥，Fabric / NeoForge 与 OptiFine 互斥。因此 Forge 可以和 OptiFine 叠加，
+//! 而 Fabric / NeoForge 与两者都冲突；选中后冲突行会被禁用并提示「与 xx 冲突」，
 //! 取消选择后恢复。
 //!
 //! 用户点安装后主动打开任务列表并立即关闭本页（[`Shell::open_tasks`]）；任务结果由
@@ -40,7 +40,7 @@ use crate::gui::gtk4::pages::download::common::version_select::{
 };
 use crate::gui::gtk4::widgets::instance_icon::{save_png, IconKind, InstanceIcon};
 
-use loaders::{loader_init, LoaderSlot, LOADER_DEFS};
+use loaders::{loader_init, LoaderSlot, LOADER_KINDS};
 use message::CustomMsg;
 use versions::mc_fetcher;
 
@@ -81,10 +81,7 @@ impl CustomPage {
                 .find_map(|(other_index, other)| {
                     (other_index != index
                         && other.selection.is_some()
-                        && slot
-                            .mutex_groups
-                            .iter()
-                            .any(|group| other.mutex_groups.contains(group)))
+                        && slot.kind.conflicts_with(other.kind))
                     .then(|| other.kind.display_name().to_string())
                 });
             let _ = slot.select.sender().send(SelectIn::SetConflict(conflict));
@@ -280,16 +277,15 @@ impl SimpleComponent for CustomPage {
 
         // 加载器下拉：按表逐个建，输出带上槽位下标。
         let mut loaders = Vec::new();
-        for (slot, def) in LOADER_DEFS.iter().enumerate() {
+        for (slot, &kind) in LOADER_KINDS.iter().enumerate() {
             let select = VersionSelect::builder()
-                .launch(loader_init(def.kind, source.clone()))
+                .launch(loader_init(kind, source.clone()))
                 .forward(sender.input_sender(), move |out| CustomMsg::LoaderChanged {
                     slot,
                     item: take_selection(out),
                 });
             loaders.push(LoaderSlot {
-                kind: def.kind,
-                mutex_groups: def.mutex_groups,
+                kind,
                 select,
                 selection: None,
             });

@@ -28,7 +28,7 @@ use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
 use crate::gui::gtk4::pages::download::common::version_select::{
     SelectIn, SelectOut, VersionItem, VersionSelect,
 };
-use crate::gui::gtk4::pages::download::custom::loaders::{loader_init, LoaderSlot, LOADER_DEFS};
+use crate::gui::gtk4::pages::download::custom::loaders::{loader_init, LoaderSlot, LOADER_KINDS};
 use crate::gui::gtk4::widgets::category_picker::{
     CategoryPicker, CategoryPickerInit, CategoryPickerMsg, CategoryPickerOut,
 };
@@ -599,18 +599,17 @@ impl SimpleComponent for GeneralPage {
         let source = config.read().download_source();
         let mut loaders = Vec::new();
         if supported {
-            for def in LOADER_DEFS {
+            for &kind in LOADER_KINDS {
                 let select = VersionSelect::builder()
-                    .launch(loader_init(def.kind, source.clone()))
+                    .launch(loader_init(kind, source.clone()))
                     .forward(sender.input_sender(), move |out| {
                         GeneralMsg::LoaderChanged {
-                            slot: loaders_index(def.kind),
+                            slot: loaders_index(kind),
                             item: take_selection(out),
                         }
                     });
                 loaders.push(LoaderSlot {
-                    kind: def.kind,
-                    mutex_groups: def.mutex_groups,
+                    kind,
                     select,
                     selection: None,
                 });
@@ -850,15 +849,12 @@ impl SimpleComponent for GeneralPage {
                     .page_toast(&self.page_toast, &format!("删除实例失败：{err}"));
             }
             GeneralMsg::LoaderChanged { slot, item } => {
-                let groups = self.loaders[slot].mutex_groups;
+                let kind = self.loaders[slot].kind;
                 if item.is_some() {
                     for (index, other) in self.loaders.iter_mut().enumerate() {
                         if index != slot
                             && other.selection.is_some()
-                            && other
-                                .mutex_groups
-                                .iter()
-                                .any(|group| groups.contains(group))
+                            && kind.conflicts_with(other.kind)
                         {
                             other.selection = None;
                             let _ = other.select.sender().send(SelectIn::Deselect);
@@ -922,10 +918,10 @@ fn take_selection(out: SelectOut) -> Option<VersionItem> {
     }
 }
 
-/// 加载器在 [`LOADER_DEFS`] 里的下标。
+/// 加载器在 [`LOADER_KINDS`] 里的下标。
 fn loaders_index(kind: LoaderKind) -> usize {
-    LOADER_DEFS
+    LOADER_KINDS
         .iter()
-        .position(|def| def.kind == kind)
-        .expect("创建的加载器一定来自 LOADER_DEFS")
+        .position(|&candidate| candidate == kind)
+        .expect("创建的加载器一定来自 LOADER_KINDS")
 }

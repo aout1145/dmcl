@@ -53,6 +53,25 @@ impl LoaderKind {
         }
     }
 
+    /// 冲突组：共享任意一组的加载器不能同时安装。
+    ///
+    /// Forge / Fabric / NeoForge 同属 `"loader"`；Fabric / NeoForge 又与 OptiFine 同属
+    /// `"optifine"`。因此 Forge 可以和 OptiFine 叠加，而 Fabric / NeoForge 与其它加载器冲突。
+    pub fn conflict_groups(self) -> &'static [&'static str] {
+        match self {
+            LoaderKind::Forge => &["loader"],
+            LoaderKind::Fabric | LoaderKind::NeoForge => &["loader", "optifine"],
+            LoaderKind::OptiFine => &["optifine"],
+        }
+    }
+
+    /// 两个加载器是否不能同时安装。
+    pub fn conflicts_with(self, other: Self) -> bool {
+        self.conflict_groups()
+            .iter()
+            .any(|group| other.conflict_groups().contains(group))
+    }
+
     /// patch 的 `name` 字段 → 加载器；不是已知加载器时返回 `None`。
     pub fn from_patch_name(name: &str) -> Option<Self> {
         Some(match name.to_ascii_lowercase().as_str() {
@@ -504,6 +523,21 @@ mod tests {
             java,
             jre,
         ))
+    }
+
+    #[test]
+    fn loaders_in_the_same_conflict_group_are_mutually_exclusive() {
+        for (a, b) in [
+            (LoaderKind::Forge, LoaderKind::Fabric),
+            (LoaderKind::Forge, LoaderKind::NeoForge),
+            (LoaderKind::Fabric, LoaderKind::NeoForge),
+            (LoaderKind::Fabric, LoaderKind::OptiFine),
+            (LoaderKind::NeoForge, LoaderKind::OptiFine),
+        ] {
+            assert!(a.conflicts_with(b), "{a} 与 {b} 应冲突");
+            assert!(b.conflicts_with(a), "{b} 与 {a} 应冲突");
+        }
+        assert!(!LoaderKind::Forge.conflicts_with(LoaderKind::OptiFine));
     }
 
     #[test]

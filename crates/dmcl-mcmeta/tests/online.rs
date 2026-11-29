@@ -109,7 +109,7 @@ async fn fabric_loader_list_is_empty_for_unsupported_game_versions() {
 
 #[tokio::test]
 #[ignore = "requires network access"]
-async fn optifine_list_and_latest_can_be_queried() {
+async fn optifine_list_can_be_queried() {
     // 列表与下载都固定走 bmclapi，与构造 DownloadSource 时选的镜像无关。
     let source = DownloadSource::official();
     let versions = source
@@ -121,19 +121,6 @@ async fn optifine_list_and_latest_can_be_queried() {
     assert!(versions.iter().all(|entry| entry
         .download_url()
         .starts_with("https://bmclapi2.bangbang93.com/optifine/")));
-
-    let latest = source
-        .latest_optifine_version("1.19")
-        .await
-        .expect("latest optifine");
-    assert!(!latest.is_empty());
-    assert_eq!(
-        versions
-            .iter()
-            .find(|entry| entry.version() == latest)
-            .map(|entry| entry.is_preview()),
-        Some(false)
-    );
 }
 
 #[tokio::test]

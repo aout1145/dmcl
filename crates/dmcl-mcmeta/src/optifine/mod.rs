@@ -62,17 +62,6 @@ impl OptiFineVersionEntry {
         optifine_download_url(&self.mcversion, &self.kind, &self.patch)
     }
 
-    /// 从已经（或没有）排序的列表里挑最新版本：优先最新稳定版，没有稳定版才取最新预览版。
-    ///
-    /// `entries` 不需要预先排序。
-    pub fn latest(entries: &[Self]) -> Option<&Self> {
-        entries
-            .iter()
-            .filter(|entry| !entry.is_preview())
-            .max_by_key(|entry| entry.sort_key())
-            .or_else(|| entries.iter().max_by_key(|entry| entry.sort_key()))
-    }
-
     /// 主版本；解析不出来时返回 `None`（排序时排在能解析的条目后面）。
     fn major(&self) -> Option<MajorVersion> {
         let version = self.version();
@@ -146,14 +135,6 @@ impl DownloadSource {
         listing.dedup_by(|a, b| a.version() == b.version());
         Ok(listing)
     }
-
-    /// 最新 OptiFine 版本：优先最新稳定版，没有稳定版才取最新预览版。
-    pub async fn latest_optifine_version(&self, mc_version: &str) -> Result<String> {
-        let listing = self.fetch_optifine_versions(mc_version).await?;
-        OptiFineVersionEntry::latest(&listing)
-            .map(OptiFineVersionEntry::version)
-            .ok_or_else(|| anyhow::anyhow!("Minecraft {mc_version} 没有可用的 OptiFine 版本"))
-    }
 }
 
 #[cfg(test)]
@@ -198,7 +179,7 @@ mod tests {
 
     #[test]
     fn versions_sort_stable_first_then_previews() {
-        let mut listing = vec![
+        let mut listing = [
             entry("HD_U", "H8", "OptiFine_1.19_HD_U_H8.jar"),
             entry("HD_U_H8", "pre2", "preview_OptiFine_1.19_HD_U_H8_pre2.jar"),
             entry("HD_U", "H9", "OptiFine_1.19_HD_U_H9.jar"),
@@ -221,26 +202,6 @@ mod tests {
                 "HD_U_H8_pre10",
                 "HD_U_H8_pre2",
             ]
-        );
-        assert_eq!(
-            OptiFineVersionEntry::latest(&listing).map(OptiFineVersionEntry::version),
-            Some("HD_U_H9".to_string())
-        );
-    }
-
-    #[test]
-    fn latest_falls_back_to_preview_without_a_stable_version() {
-        let listing = vec![
-            entry("HD_U_H8", "pre2", "preview_OptiFine_1.19_HD_U_H8_pre2.jar"),
-            entry(
-                "HD_U_H8",
-                "pre10",
-                "preview_OptiFine_1.19_HD_U_H8_pre10.jar",
-            ),
-        ];
-        assert_eq!(
-            OptiFineVersionEntry::latest(&listing).map(OptiFineVersionEntry::version),
-            Some("HD_U_H8_pre10".to_string())
         );
     }
 
