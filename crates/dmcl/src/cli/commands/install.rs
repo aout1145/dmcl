@@ -19,31 +19,26 @@ pub(crate) struct InstallArgs {
     pub version_id: String,
     /// 本地版本目录名；省略时自动取名。
     pub version_name: Option<String>,
-    pub forge: bool,
-    pub neoforge: bool,
-    pub fabric: bool,
-    pub forge_version: Option<String>,
-    pub neoforge_version: Option<String>,
-    pub fabric_version: Option<String>,
-    pub optifine: bool,
-    pub optifine_version: Option<String>,
+    /// 加载器：`None` 表示不装，`Some(None)` 表示用最新版，`Some(Some(_))` 表示指定版本。
+    pub forge: Option<Option<String>>,
+    pub neoforge: Option<Option<String>>,
+    pub fabric: Option<Option<String>>,
+    pub optifine: Option<Option<String>>,
 }
 
 impl InstallArgs {
-    /// 请求了哪些加载器（固定顺序：forge → neoforge → fabric）。
+    /// 请求了哪些加载器（固定顺序：forge → neoforge → fabric → optifine）。
     fn requested_loaders(&self) -> Vec<(LoaderKind, Option<&str>)> {
         let mut loaders = Vec::new();
-        if self.forge {
-            loaders.push((LoaderKind::Forge, self.forge_version.as_deref()));
-        }
-        if self.neoforge {
-            loaders.push((LoaderKind::NeoForge, self.neoforge_version.as_deref()));
-        }
-        if self.fabric {
-            loaders.push((LoaderKind::Fabric, self.fabric_version.as_deref()));
-        }
-        if self.optifine {
-            loaders.push((LoaderKind::OptiFine, self.optifine_version.as_deref()));
+        for (kind, requested) in [
+            (LoaderKind::Forge, &self.forge),
+            (LoaderKind::NeoForge, &self.neoforge),
+            (LoaderKind::Fabric, &self.fabric),
+            (LoaderKind::OptiFine, &self.optifine),
+        ] {
+            if let Some(version) = requested {
+                loaders.push((kind, version.as_deref()));
+            }
         }
         loaders
     }
@@ -138,14 +133,10 @@ mod tests {
         let args = InstallArgs {
             version_id: "1.20.1".into(),
             version_name: None,
-            forge: true,
-            neoforge: false,
-            fabric: true,
-            forge_version: Some("47.2.0".into()),
-            neoforge_version: None,
-            fabric_version: None,
-            optifine: true,
-            optifine_version: Some("HD_U_H8".into()),
+            forge: Some(Some("47.2.0".into())),
+            neoforge: None,
+            fabric: Some(None),
+            optifine: Some(Some("HD_U_H8".into())),
         };
         let loaders = args.requested_loaders();
         assert_eq!(loaders[0].0, LoaderKind::Forge);

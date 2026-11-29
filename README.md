@@ -69,13 +69,13 @@ dacite search-java                     # 扫描本机 Java 并写入全局配置
 dacite login                           # 微软设备代码登录
 dacite install 1.20.1                  # 安装原版
 dacite install 1.20.1 --fabric         # 安装 Fabric
-dacite install 1.20.1 --forge --forge-version 47.3.0 --optifine
+dacite install 1.20.1 --forge=47.3.0 --optifine
 dacite launch 1.20.1                   # 启动
 dacite list                            # 查看已安装版本
 ```
 
-`dacite install 1.20.1 --neoforge` 安装 NeoForge，`--optifine` 单独安装 OptiFine，
-`--fabric-version` / `--neoforge-version` / `--optifine-version` 指定加载器版本。
+加载器选项不写版本时用最新版，写 `=<版本>` 时指定版本：`--forge` / `--forge=47.3.0`，
+NeoForge、Fabric、OptiFine 同理（如 `--optifine=HD_U_H8`）。
 `--minecraft-root=<名字>` 可以在本次运行中切换根目录，不写回全局配置。完整命令和参数用
 `dacite --help` 查看。
 

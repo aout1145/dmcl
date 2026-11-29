@@ -174,30 +174,18 @@ pub enum Commands {
         /// Minecraft 版本号
         #[arg(value_name = "mc-version-id")]
         version_id: String,
-        /// 安装 Forge
-        #[arg(long)]
-        forge: bool,
-        /// 安装 NeoForge
-        #[arg(long)]
-        neoforge: bool,
-        /// 安装 Fabric
-        #[arg(long)]
-        fabric: bool,
-        /// Forge 版本
-        #[arg(long, value_name = "version")]
-        forge_version: Option<String>,
-        /// NeoForge 版本
-        #[arg(long, value_name = "version")]
-        neoforge_version: Option<String>,
-        /// Fabric loader 版本
-        #[arg(long, value_name = "version")]
-        fabric_version: Option<String>,
-        /// 安装 OptiFine
-        #[arg(long)]
-        optifine: bool,
-        /// OptiFine 版本（如 HD_U_H8）
-        #[arg(long, value_name = "version")]
-        optifine_version: Option<String>,
+        /// 安装 Forge，省略版本时用最新版
+        #[arg(long, value_name = "version", require_equals = true)]
+        forge: Option<Option<String>>,
+        /// 安装 NeoForge，省略版本时用最新版
+        #[arg(long, value_name = "version", require_equals = true)]
+        neoforge: Option<Option<String>>,
+        /// 安装 Fabric，省略版本时用最新版
+        #[arg(long, value_name = "version", require_equals = true)]
+        fabric: Option<Option<String>>,
+        /// 安装 OptiFine，省略版本时用最新版
+        #[arg(long, value_name = "version", require_equals = true)]
+        optifine: Option<Option<String>>,
         /// 本地版本名
         #[arg(value_name = "version-name")]
         version_name: Option<String>,
@@ -297,11 +285,7 @@ pub async fn dispatch(
             forge,
             neoforge,
             fabric,
-            forge_version,
-            neoforge_version,
-            fabric_version,
             optifine,
-            optifine_version,
         } => {
             let args = commands::install::InstallArgs {
                 version_id,
@@ -309,11 +293,7 @@ pub async fn dispatch(
                 forge,
                 neoforge,
                 fabric,
-                forge_version,
-                neoforge_version,
-                fabric_version,
                 optifine,
-                optifine_version,
             };
             commands::install::run(args, config, root_path).await
         }
@@ -416,54 +396,53 @@ mod tests {
     }
 
     #[test]
-    fn install_flags_and_versions_parse() {
+    fn install_loaders_take_optional_versions() {
         let cli = Cli::try_parse_from([
             "dacite",
             "install",
             "1.20.1",
             "1.20.1-forge",
-            "--forge",
-            "--forge-version",
-            "47.2.0",
+            "--forge=47.2.0",
         ])
         .unwrap();
         match cli.command {
             Some(Commands::Install {
+                version_name,
                 forge,
-                forge_version,
                 neoforge,
                 ..
             }) => {
-                assert!(forge);
-                assert!(!neoforge);
-                assert_eq!(forge_version.as_deref(), Some("47.2.0"));
+                assert_eq!(version_name.as_deref(), Some("1.20.1-forge"));
+                assert_eq!(forge, Some(Some("47.2.0".to_string())));
+                assert!(neoforge.is_none());
             }
             other => panic!("解析结果不对: {other:?}"),
         }
     }
 
     #[test]
-    fn install_optifine_flags_parse() {
+    fn install_loader_without_value_means_latest() {
         let cli = Cli::try_parse_from([
             "dacite",
             "install",
             "1.19",
             "--forge",
             "--optifine",
-            "--optifine-version",
-            "HD_U_H8",
+            "--fabric=0.15.0",
         ])
         .unwrap();
         match cli.command {
             Some(Commands::Install {
                 forge,
+                neoforge,
+                fabric,
                 optifine,
-                optifine_version,
                 ..
             }) => {
-                assert!(forge);
-                assert!(optifine);
-                assert_eq!(optifine_version.as_deref(), Some("HD_U_H8"));
+                assert_eq!(forge, Some(None));
+                assert_eq!(optifine, Some(None));
+                assert_eq!(fabric, Some(Some("0.15.0".to_string())));
+                assert!(neoforge.is_none());
             }
             other => panic!("解析结果不对: {other:?}"),
         }
