@@ -2,17 +2,16 @@
 # 把 GTK4 版 dacite.exe 和运行时依赖整理成可分发目录，并压缩成 zip。
 #
 # 依赖（MSYS2 CLANG64）：gtk4 / libadwaita 运行时、glib2 的 glib-compile-schemas
-# 与 gio-querymodules、gdk-pixbuf 的 gdk-pixbuf-query-loaders；压缩用 Windows
-# 自带的 PowerShell。
+# 与 gio-querymodules、gdk-pixbuf 的 gdk-pixbuf-query-loaders，以及压缩用的 zip。
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-out="$root/dist/dacite-gtk4-windows"
+out="$root/dist/Dacite"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)"
 zipfile="$root/dist/Dacite-$version-windows-x86_64.zip"
 
-for tool in ldd glib-compile-schemas gdk-pixbuf-query-loaders gio-querymodules cygpath powershell.exe; do
+for tool in ldd glib-compile-schemas gdk-pixbuf-query-loaders gio-querymodules zip; do
   if ! command -v "$tool" >/dev/null; then
     echo "缺少 $tool，请检查 MSYS2 环境" >&2
     exit 1
@@ -91,7 +90,7 @@ if [ -d "$out/lib/gio/modules" ]; then
   ( cd "$out/lib/gio/modules" && gio-querymodules . )
 fi
 
-powershell.exe -NoProfile -Command \
-  "Compress-Archive -LiteralPath '$(cygpath -w "$out")' -DestinationPath '$(cygpath -w "$zipfile")' -Force"
+# 压缩包的顶层目录就是 Dacite，解压后直接是 Dacite/dacite.exe。
+( cd "$root/dist" && zip -qr "$zipfile" Dacite )
 
 echo "已生成 $zipfile"

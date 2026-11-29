@@ -168,6 +168,9 @@ Mojang / Microsoft 所有；这些图片不适用本项目的 GPL 许可，仅�
 EUPL-1.2 发布；logo 中的「Dacite」字样使用 Minecraft 原版 `ascii.png` 的字形。这些材质的
 版权分别归 TFC 作者和 Mojang / Microsoft 所有，不适用本项目的 GPL 许可。
 
+`assets/icon.ico` 是 Windows 可执行文件的图标，由 `assets/icon.svg` 生成，
+见 `packaging/windows/make-icon.py`。
+
 ## 许可
 
 GPL-3.0-or-later。

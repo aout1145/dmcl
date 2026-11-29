@@ -83,6 +83,8 @@ shell-words = "1"
 libc = "0.2"
 notify = "9"
 relm4 = { version = "0.11", features = ["libadwaita", "gnome_50"] }
+# 把图标与版本信息编译进 Windows 可执行文件。
+winresource = "0.1"
 
 [profile.release]
 lto = true

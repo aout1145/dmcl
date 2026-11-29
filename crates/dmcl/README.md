@@ -12,6 +12,7 @@
 ```text
 lib.rs         库入口
 main.rs        可执行文件入口：先同步读配置，再决定走 GUI 还是 tokio + CLI
+build.rs       把图标与版本信息编译进 Windows 可执行文件
 config/        mod.rs 整份文档读写与逐项容错
                account.rs / java.rs / root.rs / launch.rs / download.rs 各配置段
                instance.rs 实例 dmcl.json 的 instance 段（分类）
