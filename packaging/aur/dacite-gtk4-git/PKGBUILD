@@ -17,10 +17,9 @@ replaces=('dmcl-gtk4-git')
 # slim LTO 目标文件），会链接失败；只关掉 C/C++ 侧的 LTO，Rust 自身仍按
 # release profile 做 LTO。
 options=('!lto')
-source=("$pkgname::git+$url.git#branch=main"
-        'io.github.aout1145.DMCL.desktop')
-sha256sums=('SKIP'
-            '6b1f799047bd7c42c1c6e4197d94134279664000a461f7ce2868483497bc1032')
+# 桌面项随源码检出，不必单独下载：-git 包不该为仓库内资源维护哈希。
+source=("$pkgname::git+$url.git#branch=main")
+sha256sums=('SKIP')
 
 # 微软登录的公共客户端 ID，编译期嵌入二进制。不设置也能编译，只是微软登录不可用。
 _client_id='aff5936d-0fdf-42de-bfd3-c1303fc0ff15'
@@ -54,6 +53,6 @@ package() {
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 assets/icon.svg \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.aout1145.DMCL.svg"
-  install -Dm644 "$srcdir/io.github.aout1145.DMCL.desktop" \
+  install -Dm644 "$srcdir/$pkgname/packaging/aur/$pkgname/io.github.aout1145.DMCL.desktop" \
     "$pkgdir/usr/share/applications/io.github.aout1145.DMCL.desktop"
 }
