@@ -100,6 +100,22 @@ for prefix in "$gtk_prefix" "$adw_prefix"; do
   done
 done
 
+# GTK / libadwaita / GLib 的对话框文案来自 gettext；GTK 在 macOS 上按 bundle 的
+# Resources/share/locale 找（gtkquartz.c），所以跟其它 share 数据放在一起。只带中文、
+# 只带运行时会用到的领域，不搬整份语言包。
+mkdir -p "$res/share/locale/zh_CN/LC_MESSAGES"
+for prefix in "$gtk_prefix" "$adw_prefix" "$glib_prefix" "$pixbuf_prefix" "$gsettings_prefix"; do
+  for domain in gtk40 libadwaita glib20 gdk-pixbuf gsettings-desktop-schemas; do
+    src="$prefix/share/locale/zh_CN/LC_MESSAGES/$domain.mo"
+    if [ -f "$src" ]; then
+      cp "$src" "$res/share/locale/zh_CN/LC_MESSAGES/"
+    fi
+  done
+done
+if [ ! -f "$res/share/locale/zh_CN/LC_MESSAGES/gtk40.mo" ]; then
+  echo "没有找到 gtk40.mo，GTK 的界面文案会是英文" >&2
+fi
+
 # gdk-pixbuf loaders / GIO modules（Homebrew 不一定都带，缺了就跳过）。
 pixbuf_loaders="$res/lib/gdk-pixbuf-2.0/2.10.0/loaders"
 if [ -d "$pixbuf_moduledir" ]; then

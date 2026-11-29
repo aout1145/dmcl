@@ -76,6 +76,21 @@ for dir in gtk-4.0 libadwaita-1 themes; do
     cp -a "$msys_root/share/$dir" "$out/share/"
   fi
 done
+
+# GTK / libadwaita / GLib 的对话框文案来自 gettext，三者都按运行时安装前缀找
+# share/locale，所以跟其它 share 数据放在一起就行。整套语言包有 32 MiB，这里只带
+# 中文，并且只带运行时会用到的领域。
+mkdir -p "$out/share/locale/zh_CN/LC_MESSAGES"
+for domain in gtk40 libadwaita glib20 gdk-pixbuf gsettings-desktop-schemas; do
+  src="$msys_root/share/locale/zh_CN/LC_MESSAGES/$domain.mo"
+  if [ -f "$src" ]; then
+    cp "$src" "$out/share/locale/zh_CN/LC_MESSAGES/"
+  fi
+done
+if [ ! -f "$out/share/locale/zh_CN/LC_MESSAGES/gtk40.mo" ]; then
+  echo "没有找到 gtk40.mo，GTK 的界面文案会是英文" >&2
+fi
+
 for dir in gdk-pixbuf-2.0 gio gtk-4.0; do
   if [ -d "$msys_root/lib/$dir" ]; then
     mkdir -p "$out/lib/$dir"
