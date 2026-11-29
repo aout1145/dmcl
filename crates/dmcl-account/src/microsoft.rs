@@ -35,6 +35,10 @@ const TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0
 const SCOPE: &str = "XboxLive.signin offline_access";
 const XBOX_LIVE_URL: &str = "https://user.auth.xboxlive.com/user/authenticate";
 const XSTS_URL: &str = "https://xsts.auth.xboxlive.com/xsts/authorize";
+/// 换 Minecraft 登录用的 XSTS token；这个 RelyingParty 的响应不保证带 `xid`。
+const MINECRAFT_XSTS_RELYING_PARTY: &str = "rp://api.minecraftservices.com/";
+/// 只用来取 XUID（`xid`），这个 RelyingParty 的响应才带。
+const XBOX_LIVE_XSTS_RELYING_PARTY: &str = "http://xboxlive.com";
 const MINECRAFT_LOGIN_URL: &str =
     "https://api.minecraftservices.com/authentication/login_with_xbox";
 const MINECRAFT_PROFILE_URL: &str = "https://api.minecraftservices.com/minecraft/profile";
@@ -528,7 +532,8 @@ async fn authenticate_minecraft(
     msa_access_token: &str,
 ) -> Result<Account> {
     let (xbl_token, uhs) = authenticate_xbox_live(client, msa_access_token).await?;
-    let (xsts_token, xuid) = authorize_xsts(client, &xbl_token).await?;
+    let (xsts_token, _) = authorize_xsts(client, &xbl_token, MINECRAFT_XSTS_RELYING_PARTY).await?;
+    let (_, xuid) = authorize_xsts(client, &xbl_token, XBOX_LIVE_XSTS_RELYING_PARTY).await?;
     let minecraft_token = login_minecraft(client, &uhs, &xsts_token).await?;
     let profile = fetch_profile(client, &minecraft_token).await?;
 
@@ -537,7 +542,7 @@ async fn authenticate_minecraft(
         uuid: profile.id,
         access_token: minecraft_token,
         user_type: "msa".to_string(),
-        xuid,
+        xuid: xuid.unwrap_or_default(),
     })
 }
 
@@ -582,13 +587,17 @@ async fn authenticate_xbox_live(
     Ok((response.token, uhs))
 }
 
-async fn authorize_xsts(client: &reqwest::Client, xbl_token: &str) -> Result<(String, String)> {
+async fn authorize_xsts(
+    client: &reqwest::Client,
+    xbl_token: &str,
+    relying_party: &'static str,
+) -> Result<(String, Option<String>)> {
     let request = XstsRequest {
         properties: XstsProperties {
             sandbox_id: "RETAIL",
             user_tokens: vec![xbl_token.to_string()],
         },
-        relying_party: "rp://api.minecraftservices.com/",
+        relying_party,
         token_type: "JWT",
     };
 
@@ -613,8 +622,7 @@ async fn authorize_xsts(client: &reqwest::Client, xbl_token: &str) -> Result<(St
         .xui
         .into_iter()
         .next()
-        .and_then(|xui| xui.xid)
-        .unwrap_or_default();
+        .and_then(|xui| xui.xid);
     Ok((response.token, xuid))
 }
 
