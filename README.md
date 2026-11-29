@@ -124,7 +124,8 @@ DMCL_MICROSOFT_CLIENT_ID=<client-id> cargo build --release --features gtk4
 
 不设置也能编译，只是登录 Microsoft 账户时会提示缺少应用 ID；离线账户不受影响。CI 会读取
 仓库 secret `DMCL_MICROSOFT_CLIENT_ID`。CI 在 Linux / Windows / macOS 三平台跑默认构建与
-GTK4 构建，GTK4 任务会产出带运行时的包。
+GTK4 构建，GTK4 任务会产出带运行时的包：Linux 是 AppImage，Windows 是 zip 与 Inno Setup
+安装包（`Dacite-<version>-windows-x86_64-setup.exe`），macOS 是 `.app` 打成的 zip。
 
 ## 配置文件
 
