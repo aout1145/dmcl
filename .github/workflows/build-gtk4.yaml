@@ -258,10 +258,8 @@ jobs:
         with:
           tag_name: nightly
           target_commitish: ${{ github.sha }}
-          name: Dacite Nightly
+          name: Nightly
           body: |
-            Dacite 的开发版，随 `main` 的每次推送重新构建，仅供测试。
-
             - 提交：${{ github.sha }}
           prerelease: true
           make_latest: false
