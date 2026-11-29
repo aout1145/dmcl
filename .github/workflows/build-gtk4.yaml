@@ -106,11 +106,41 @@ jobs:
           msystem: CLANG64
           path-type: inherit
           install: >-
+            base-devel
             mingw-w64-clang-x86_64-clang
             mingw-w64-clang-x86_64-pkgconf
             mingw-w64-clang-x86_64-gtk4
             mingw-w64-clang-x86_64-libadwaita
             zip
+
+      # 临时方案：GTK ≤4.24 在 Windows 上把 125%/150%/175% 的系统缩放截断成
+      # 100%，界面明显偏小；4.25.1 才修好（GNOME/gtk!10405）。MSYS2 只打包稳定版，
+      # 所以这里按 MSYS2 的 PKGBUILD 自己编一个 4.25.1。4.26 发布后（预计 2027-03）
+      # 删掉这三步，恢复直接用源里的 gtk4。
+      - name: Cache GTK 4.25.1 package
+        id: gtk4-cache
+        uses: actions/cache@v6
+        with:
+          path: gtk4-pkg/mingw-w64-clang-x86_64-gtk4-4.25.1-1-any.pkg.tar.zst
+          key: gtk4-4.25.1-clang64-1
+
+      - name: Build GTK 4.25.1 (Win32 fractional DPI fix)
+        if: steps.gtk4-cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          # gtk4 4.24.2 的 PKGBUILD；4.25.1 的构建参数相同，只换版本和源码校验和。
+          ref=250d5f562ec1587ec36100cf2c42fa6f1c170c4a
+          mkdir -p gtk4-pkg
+          cd gtk4-pkg
+          base="https://raw.githubusercontent.com/msys2/MINGW-packages/$ref/mingw-w64-gtk4"
+          curl -fsSLO "$base/PKGBUILD"
+          curl -fsSLO "$base/001-fix-font-rendering.patch"
+          sed -i 's/^pkgver=.*/pkgver=4.25.1/' PKGBUILD
+          sed -i "s/^sha256sums=('.*'/sha256sums=('223e0aaa0b483e65660bbddea2b2ffb278868d954b7558cc794cd7a847b3a158'/" PKGBUILD
+          MINGW_ARCH=clang64 makepkg-mingw -s --nocheck --noconfirm
+
+      - name: Install GTK 4.25.1
+        run: pacman -U --noconfirm gtk4-pkg/mingw-w64-clang-x86_64-gtk4-4.25.1-1-any.pkg.tar.zst
 
       - name: Clippy (gtk4)
         run: cargo clippy -p dmcl --features gtk4 --all-targets -- -D warnings
