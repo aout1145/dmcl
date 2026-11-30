@@ -17,7 +17,7 @@ config/        mod.rs 整份文档读写与逐项容错
                account.rs / java.rs / root.rs / launch.rs / download.rs 各配置段
                instance.rs 实例 dmcl.json 的 instance 段（分类）
 cli/           mod.rs 命令定义、本地化与分发；progress.rs 终端进度
-               commands/ install / launch / list / account / java
+               commands/ install / launch / list / account / root / java
 gui/           mod.rs 前端分派；gtk4/ GTK4 + libadwaita 前端（见其 README）
 ```
 
@@ -44,7 +44,7 @@ gui/           mod.rs 前端分派；gtk4/ GTK4 + libadwaita 前端（见其 REA
 ### 根目录与 Java 缓存
 
 应用层取用根目录时才把「名字 → 路径」绝对化，读取与整体保存不会改写路径写法。`minecraft_root`
-只决定启动时默认打开哪个根目录，CLI 的 `--minecraft-root` 只影响本次运行。
+只决定启动时默认打开哪个根目录，CLI 的 `--root` 只影响本次运行。
 
 `java search` 与首选项里的搜索会扫描本机，按路径去重后把路径 / 大版本 / 架构合并进全局
 `javas`；之后启动只读这份缓存。CLI 启动只认配置，不会扫描或下载；GUI 没有可用条目或没有
@@ -55,9 +55,9 @@ gui/           mod.rs 前端分派；gtk4/ GTK4 + libadwaita 前端（见其 REA
 
 CLI 用 `clap` derive 定义命令，命令定义、本地化与分发在 `cli/mod.rs`，各命令实现按子命令
 拆在 `cli/commands/` 下：`install.rs`、`launch.rs`，`list/`（已安装版本与各来源的可用
-版本）、`account/`、`java/`。界面语言为中文，命令名、参数名、配置键保持英文。不带子命令
-时，编译了 `gtk4` 就打开 GUI，否则打印帮助并以非零状态退出；显式的 `dacite gui` 在前端
-不可用时直接报错。
+版本）、`account/`、`root/`、`java/`。界面语言为中文，命令名、参数名、配置键保持英文。
+不带子命令时，编译了 `gtk4` 就打开 GUI，否则打印帮助并以非零状态退出；显式的
+`dacite gui` 在前端不可用时直接报错。
 
 ### GUI
 

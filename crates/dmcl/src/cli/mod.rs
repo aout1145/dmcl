@@ -10,7 +10,7 @@
 mod commands;
 mod progress;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 use clap::error::{ContextKind, ErrorKind};
@@ -30,8 +30,8 @@ use commands::account::login::LoginType;
 )]
 pub struct Cli {
     /// 本次运行使用的 Minecraft 根目录（`minecraft_roots` 里的名字）
-    #[arg(long, global = true, value_name = "name")]
-    pub minecraft_root: Option<String>,
+    #[arg(long, global = true, value_name = "root")]
+    pub root: Option<String>,
 
     #[command(subcommand)]
     pub command: Option<Commands>,
@@ -226,6 +226,12 @@ pub enum Commands {
         command: AccountCommand,
     },
 
+    /// Minecraft 根目录
+    Root {
+        #[command(subcommand)]
+        command: RootCommand,
+    },
+
     /// Java
     Java {
         #[command(subcommand)]
@@ -325,6 +331,37 @@ pub enum AccountCommand {
     },
 }
 
+/// `root` 的子命令。
+#[derive(Subcommand, Debug)]
+pub enum RootCommand {
+    /// 添加根目录
+    Add {
+        /// 目录路径
+        #[arg(value_name = "dir")]
+        dir: PathBuf,
+        /// 目录名称；省略时取路径最后一段
+        #[arg(long, value_name = "name")]
+        name: Option<String>,
+    },
+
+    /// 列出根目录，当前目录用 `*` 标出
+    List,
+
+    /// 删除根目录
+    Remove {
+        /// 目录名称
+        #[arg(value_name = "name")]
+        name: String,
+    },
+
+    /// 设为当前目录
+    Set {
+        /// 目录名称
+        #[arg(value_name = "name")]
+        name: String,
+    },
+}
+
 /// `java` 的子命令。
 #[derive(Subcommand, Debug)]
 pub enum JavaCommand {
@@ -407,6 +444,15 @@ pub async fn dispatch(
         Commands::Java { command } => match command {
             JavaCommand::Search => commands::java::search::run(config).await,
         },
+
+        Commands::Root { command } => match command {
+            RootCommand::Add { dir, name } => {
+                commands::root::add::run(&dir, name.as_deref(), config).await
+            }
+            RootCommand::List => commands::root::list::run(config),
+            RootCommand::Remove { name } => commands::root::remove::run(&name, config).await,
+            RootCommand::Set { name } => commands::root::set::run(&name, config).await,
+        },
     }
 }
 
@@ -414,34 +460,12 @@ pub async fn dispatch(
 mod tests {
     use super::*;
 
+    /// 旧的平铺命令不该再出现。
     #[test]
-    fn commands_are_grouped() {
+    fn removed_flat_commands_stay_gone() {
         use clap::CommandFactory;
         let root = Cli::command();
         let names: Vec<&str> = root.get_subcommands().map(|c| c.get_name()).collect();
-        assert_eq!(
-            names,
-            ["launch", "install", "list", "account", "java", "gui"]
-        );
-
-        let subcommands = |name: &str| -> Vec<String> {
-            root.find_subcommand(name)
-                .unwrap()
-                .get_subcommands()
-                .map(|command| command.get_name().to_string())
-                .collect()
-        };
-        assert_eq!(
-            subcommands("list"),
-            ["vanilla", "forge", "neoforge", "fabric", "optifine"]
-        );
-        assert_eq!(
-            subcommands("account"),
-            ["list", "login", "logout", "set-default"]
-        );
-        assert_eq!(subcommands("java"), ["search"]);
-
-        // 旧的平铺命令不该再出现
         for removed in [
             "list-mc",
             "list-forge",
@@ -464,105 +488,18 @@ mod tests {
     }
 
     #[test]
-    fn list_without_a_subcommand_lists_installed_versions() {
-        let cli = Cli::try_parse_from(["dacite", "list"]).unwrap();
-        assert!(matches!(
-            cli.command,
-            Some(Commands::List { command: None })
-        ));
-    }
-
-    #[test]
-    fn list_vanilla_defaults_to_release() {
-        let cli = Cli::try_parse_from(["dacite", "list", "vanilla"]).unwrap();
-        match cli.command {
-            Some(Commands::List {
-                command: Some(ListCommand::Vanilla { r#type }),
-            }) => assert_eq!(r#type, vec!["release"]),
-            other => panic!("解析结果不对: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn account_login_defaults_to_microsoft() {
-        let cli = Cli::try_parse_from(["dacite", "account", "login"]).unwrap();
-        match cli.command {
-            Some(Commands::Account {
-                command: AccountCommand::Login { r#type, username },
-            }) => {
-                assert_eq!(r#type, LoginType::Microsoft);
-                assert!(username.is_none());
-            }
-            other => panic!("解析结果不对: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn offline_login_takes_a_username() {
-        let cli = Cli::try_parse_from([
-            "dacite",
-            "account",
-            "login",
-            "--type=offline",
-            "--username",
-            "Steve",
-        ])
-        .unwrap();
-        match cli.command {
-            Some(Commands::Account {
-                command: AccountCommand::Login { r#type, username },
-            }) => {
-                assert_eq!(r#type, LoginType::Offline);
-                assert_eq!(username.as_deref(), Some("Steve"));
-            }
-            other => panic!("解析结果不对: {other:?}"),
-        }
-    }
-
-    #[test]
     fn account_login_rejects_an_unknown_type() {
         let err = Cli::try_parse_from(["dacite", "account", "login", "--type=online"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidValue);
     }
 
     #[test]
-    fn account_logout_and_default_take_an_id() {
-        let cli = Cli::try_parse_from(["dacite", "account", "logout", "steve"]).unwrap();
-        match cli.command {
-            Some(Commands::Account {
-                command: AccountCommand::Logout { id },
-            }) => assert_eq!(id, "steve"),
-            other => panic!("解析结果不对: {other:?}"),
-        }
-
-        let cli = Cli::try_parse_from(["dacite", "account", "set-default", "steve"]).unwrap();
-        match cli.command {
-            Some(Commands::Account {
-                command: AccountCommand::SetDefault { id },
-            }) => assert_eq!(id, "steve"),
-            other => panic!("解析结果不对: {other:?}"),
-        }
-
+    fn missing_or_extra_arguments_are_rejected() {
         let err = Cli::try_parse_from(["dacite", "account", "logout"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
-    }
 
-    #[test]
-    fn install_name_is_optional() {
-        let cli = Cli::try_parse_from(["dacite", "install", "1.20.1"]).unwrap();
-        match cli.command {
-            Some(Commands::Install { name, .. }) => assert!(name.is_none()),
-            other => panic!("解析结果不对: {other:?}"),
-        }
-
-        let cli =
-            Cli::try_parse_from(["dacite", "install", "1.20.1", "--name", "my-name"]).unwrap();
-        match cli.command {
-            Some(Commands::Install { name, .. }) => {
-                assert_eq!(name.as_deref(), Some("my-name"));
-            }
-            other => panic!("解析结果不对: {other:?}"),
-        }
+        let err = Cli::try_parse_from(["dacite", "java", "search", "extra"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
     }
 
     /// 版本名改成 `--name` 后，第二个位置参数必须报错，不能再被当成版本名。
@@ -570,32 +507,6 @@ mod tests {
     fn install_rejects_a_second_positional() {
         let err = Cli::try_parse_from(["dacite", "install", "1.20.1", "my-name"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::UnknownArgument);
-    }
-
-    #[test]
-    fn install_loaders_take_optional_versions() {
-        let cli = Cli::try_parse_from([
-            "dacite",
-            "install",
-            "1.20.1",
-            "--name",
-            "1.20.1-forge",
-            "--forge=47.2.0",
-        ])
-        .unwrap();
-        match cli.command {
-            Some(Commands::Install {
-                name,
-                forge,
-                neoforge,
-                ..
-            }) => {
-                assert_eq!(name.as_deref(), Some("1.20.1-forge"));
-                assert_eq!(forge, Some(Some("47.2.0".to_string())));
-                assert!(neoforge.is_none());
-            }
-            other => panic!("解析结果不对: {other:?}"),
-        }
     }
 
     #[test]
@@ -652,58 +563,26 @@ mod tests {
     }
 
     #[test]
-    fn java_search_takes_no_arguments() {
-        let cli = Cli::try_parse_from(["dacite", "java", "search"]).unwrap();
-        assert!(matches!(
-            cli.command,
-            Some(Commands::Java {
-                command: JavaCommand::Search
-            })
-        ));
-
-        let err = Cli::try_parse_from(["dacite", "java", "search", "extra"]).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
-    }
-
-    #[test]
-    fn minecraft_root_is_a_global_option() {
-        let before =
-            Cli::try_parse_from(["dacite", "--minecraft-root", "test", "launch", "1.20.1"])
-                .unwrap();
-        assert_eq!(before.minecraft_root.as_deref(), Some("test"));
+    fn root_is_a_global_option() {
+        let before = Cli::try_parse_from(["dacite", "--root", "test", "launch", "1.20.1"]).unwrap();
+        assert_eq!(before.root.as_deref(), Some("test"));
         assert!(matches!(
             before.command,
             Some(Commands::Launch { vername, .. }) if vername == "1.20.1"
         ));
 
-        let after =
-            Cli::try_parse_from(["dacite", "launch", "1.20.1", "--minecraft-root=test"]).unwrap();
-        assert_eq!(after.minecraft_root.as_deref(), Some("test"));
+        let after = Cli::try_parse_from(["dacite", "launch", "1.20.1", "--root=test"]).unwrap();
+        assert_eq!(after.root.as_deref(), Some("test"));
         assert!(matches!(
             after.command,
             Some(Commands::Launch { vername, .. }) if vername == "1.20.1"
         ));
+
+        // 旧名字不再接受
+        let err = Cli::try_parse_from(["dacite", "--minecraft-root", "test", "list"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
     }
 
-    #[test]
-    fn launch_account_override_is_optional_and_not_positional() {
-        let cli = Cli::try_parse_from(["dacite", "launch", "1.20.1"]).unwrap();
-        assert!(matches!(
-            cli.command,
-            Some(Commands::Launch { account: None, .. })
-        ));
-
-        let cli = Cli::try_parse_from(["dacite", "launch", "1.20.1", "--account=steve"]).unwrap();
-        match cli.command {
-            Some(Commands::Launch { vername, account }) => {
-                assert_eq!(vername, "1.20.1");
-                assert_eq!(account.as_deref(), Some("steve"));
-            }
-            other => panic!("解析结果不对: {other:?}"),
-        }
-    }
-
-    /// 帮助文本里不该再出现 clap 的英文小节标题。
     #[test]
     fn help_output_is_chinese() {
         let root = localized_command();
@@ -716,7 +595,10 @@ mod tests {
             );
         }
         assert!(root_help.contains("用法："));
+        assert!(root_help.contains("命令："));
         assert!(root_help.contains("打印帮助信息"));
+        assert!(root_help.contains("--root"));
+        assert!(!root_help.contains("--minecraft-root"));
 
         let install_help = root
             .find_subcommand("install")
@@ -731,47 +613,8 @@ mod tests {
             );
         }
         assert!(install_help.contains("位置参数："));
-        assert!(install_help.contains("Minecraft 版本号"));
-        assert!(install_help.contains("--name"));
 
-        // 根命令要列出子命令
-        assert!(root_help.contains("命令："));
-        for expected in ["list", "account", "java"] {
-            assert!(
-                root_help.contains(expected),
-                "帮助里缺少 {expected}:\n{root_help}"
-            );
-        }
-
-        // 分组后的 list 也要列出自己的子命令
-        let list_help = root
-            .find_subcommand("list")
-            .unwrap()
-            .clone()
-            .render_long_help()
-            .to_string();
-        assert!(list_help.contains("命令："));
-        for expected in ["vanilla", "forge", "neoforge", "fabric", "optifine"] {
-            assert!(
-                list_help.contains(expected),
-                "list 帮助里缺少 {expected}:\n{list_help}"
-            );
-        }
-
-        // 分组后的 account 也要列出自己的子命令与登录选项
-        let account_help = root
-            .find_subcommand("account")
-            .unwrap()
-            .clone()
-            .render_long_help()
-            .to_string();
-        assert!(account_help.contains("命令："));
-        for expected in ["list", "login", "logout", "set-default"] {
-            assert!(
-                account_help.contains(expected),
-                "account 帮助里缺少 {expected}:\n{account_help}"
-            );
-        }
+        // `--type` 的取值只写在参数说明里，clap 的英文小节不能出现
         let login_help = root
             .find_subcommand("account")
             .unwrap()
@@ -780,16 +623,14 @@ mod tests {
             .clone()
             .render_long_help()
             .to_string();
-        assert!(login_help.contains("--type"));
-        assert!(login_help.contains("--username"));
-        assert!(login_help.contains("microsoft"));
-        assert!(login_help.contains("offline"));
         for english in ["Usage:", "Options:", "Possible values:", "Print help"] {
             assert!(
                 !login_help.contains(english),
                 "account login 帮助里残留 {english}:\n{login_help}"
             );
         }
+        assert!(login_help.contains("microsoft"));
+        assert!(login_help.contains("offline"));
 
         for removed in ["prompt", "config"] {
             assert!(

@@ -23,12 +23,12 @@ fn real_main() -> anyhow::Result<()> {
     let parsed = Cli::parse_localized();
     // 启动时同步读一次配置：GUI 必须在建窗口 / GLib 主循环之前拿到它。
     let loaded = Config::load_sync(None);
-    let root_name = match parsed.minecraft_root.as_deref() {
+    let root_name = match parsed.root.as_deref() {
         Some(name) => {
             loaded
                 .config
                 .root_path(name)
-                .map_err(|err| anyhow::anyhow!("参数 --minecraft-root={name} 无效：{err:#}"))?;
+                .map_err(|err| anyhow::anyhow!("参数 --root={name} 无效：{err:#}"))?;
             name.to_string()
         }
         None => loaded.config.default_root_name()?.to_string(),

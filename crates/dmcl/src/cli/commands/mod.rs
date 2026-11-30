@@ -8,6 +8,7 @@ pub(crate) mod install;
 pub(crate) mod java;
 pub(crate) mod launch;
 pub(crate) mod list;
+pub(crate) mod root;
 
 use dialoguer::console::Term;
 use dialoguer::Confirm;
