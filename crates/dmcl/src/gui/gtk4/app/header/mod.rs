@@ -24,7 +24,7 @@ use root_row::{RootRow, RootRowOut};
 pub(crate) const CSS: &str = "\
 headerbar.dmcl-header tabbar tabbox { padding-top: 0; padding-bottom: 0; }
 headerbar.dmcl-header tabbar .box { padding: 0; }
-headerbar.dmcl-header .dmcl-task-badge { min-width: 16px; min-height: 16px; padding: 0 3px; border-radius: 9999px; background-color: @accent_bg_color; color: @accent_fg_color; font-size: 0.72em; font-weight: 700; }
+headerbar.dmcl-header .dmcl-task-badge { min-width: 16px; min-height: 16px; padding: 0 3px; border-radius: 9999px; background-color: var(--accent-bg-color); color: var(--accent-fg-color); font-size: 0.72em; font-weight: 700; }
 .dmcl-root-row { padding-left: 4px; padding-right: 4px; }";
 
 /// 标题栏发给 root 的消息：需要页面宿主 / 任务对话框配合的动作。

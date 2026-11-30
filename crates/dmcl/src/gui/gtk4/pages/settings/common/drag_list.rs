@@ -12,8 +12,8 @@ use relm4::gtk::prelude::*;
 /// 拖动时源行淡化，落点行上方或下方显示提示线。
 pub(crate) const CSS: &str = "\
 .dmcl-drag-source { opacity: 0.45; }
-.dmcl-drop-before { box-shadow: inset 0 2px 0 0 @accent_bg_color; }
-.dmcl-drop-after { box-shadow: inset 0 -2px 0 0 @accent_bg_color; }";
+.dmcl-drop-before { box-shadow: inset 0 2px 0 0 var(--accent-bg-color); }
+.dmcl-drop-after { box-shadow: inset 0 -2px 0 0 var(--accent-bg-color); }";
 
 /// 一次拖动落点：把 `from` 放到 `target` 前或后。
 #[derive(Debug, Clone, PartialEq, Eq)]

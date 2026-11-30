@@ -23,7 +23,7 @@ use super::common::JavaProbeCache;
 use super::game::{GameOptionsInit, GameOptionsMsg, GameOptionsPage, GlobalGameOptionsTarget};
 use account::AccountMsg;
 pub(crate) use account::AccountPage;
-pub(crate) use appearance::{apply_theme, CSS as APPEARANCE_CSS};
+pub(crate) use appearance::{apply_accent, apply_theme, CSS as APPEARANCE_CSS};
 use appearance::{AppearanceMsg, AppearancePage};
 use directory::DirectoryMsg;
 pub(crate) use directory::DirectoryPage;
