@@ -11,12 +11,23 @@
 
 use dmcl::cli::{self, Cli, Commands};
 use dmcl::config::{Config, LoadedConfig};
+use dmcl_task::Cancelled;
 
 fn main() {
     if let Err(err) = real_main() {
+        if is_cancelled(&err) {
+            eprintln!("已取消。");
+            std::process::exit(130);
+        }
         eprintln!("错误：{err:#}");
         std::process::exit(1);
     }
+}
+
+/// 错误链里是否有任务取消。
+fn is_cancelled(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|cause| cause.downcast_ref::<Cancelled>().is_some())
 }
 
 fn real_main() -> anyhow::Result<()> {
@@ -45,5 +56,17 @@ fn real_main() -> anyhow::Result<()> {
             let runtime = tokio::runtime::Runtime::new()?;
             runtime.block_on(cli::dispatch(command, &mut config, error, &root_path))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_is_recognized_through_context() {
+        let err = anyhow::Error::new(Cancelled).context("任务「下载」失败");
+        assert!(is_cancelled(&err));
+        assert!(!is_cancelled(&anyhow::anyhow!("其他错误")));
     }
 }

@@ -5,9 +5,12 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 
-use dmcl_install::{default_version_name, install_task, InstallSpec, LoaderKind};
+use dmcl_install::{
+    default_version_name, install_task, validate_version_name, InstallSpec, LoaderKind,
+};
 use dmcl_mcmeta::fabric::FabricLoaderEntry;
 use dmcl_mcmeta::forge::ForgeVersionEntry;
+use dmcl_mcmeta::layout::version_dir;
 use dmcl_mcmeta::neoforge::NeoForgeListEntry;
 use dmcl_mcmeta::optifine::OptiFineVersionEntry;
 use dmcl_mcmeta::source::DownloadSource;
@@ -15,6 +18,7 @@ use dmcl_mcmeta::source::DownloadSource;
 use crate::config::Config;
 
 use super::handle_event;
+use crate::cli::cancel::cancel_on_ctrl_c;
 use crate::cli::progress::ProgressPrinter;
 
 /// `install` 命令的参数。
@@ -23,6 +27,8 @@ pub(crate) struct InstallArgs {
     pub version_id: String,
     /// 本地版本目录名；省略时自动取名。
     pub name: Option<String>,
+    /// 版本目录已存在时先删除再安装。
+    pub force: bool,
     /// 加载器：`None` 表示不装，`Some(None)` 表示用最新版，`Some(Some(_))` 表示指定版本。
     pub forge: Option<Option<String>>,
     pub neoforge: Option<Option<String>>,
@@ -98,19 +104,42 @@ pub(crate) async fn run(args: InstallArgs, config: &Config, root_path: &Path) ->
     }
     println!("安装为 {version_name}");
 
+    // 先把选项准备好，配置有问题时不要提前删掉已有版本。
+    let options = Arc::new(config.install_options(source, root_path)?);
+    if args.force {
+        remove_existing_version(root_path, &version_name).await?;
+    }
+
     let mut spec = InstallSpec::new(args.version_id.clone(), version_name);
     for (kind, version) in &loaders {
         spec = spec.with_loader(*kind, version.clone());
     }
 
-    let options = Arc::new(config.install_options(source, root_path)?);
     let mut printer = ProgressPrinter::new();
-    let result = install_task(options, spec)
+    let graph = install_task(options, spec);
+    cancel_on_ctrl_c(graph.cancel_handle(), printer.cancelled_flag());
+    let result = graph
         .run(|event| handle_event(&mut printer, event))
         .await
         .map(|_| ());
     printer.finish();
     result
+}
+
+/// `--force`：删除已存在的版本目录；不存在时什么也不做。
+///
+/// 先校验名称，避免 `versions/../…` 之类的名字把删除动作带到根目录外面。
+async fn remove_existing_version(root_path: &Path, version_name: &str) -> Result<()> {
+    validate_version_name(version_name)?;
+    let dir = version_dir(root_path, version_name);
+    match tokio::fs::remove_dir_all(&dir).await {
+        Ok(()) => {
+            println!("已删除原有版本目录：{}", dir.display());
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("无法删除版本目录 {}", dir.display())),
+    }
 }
 
 /// 现场查加载器最新版本（install 没给版本时用）。
@@ -205,6 +234,7 @@ mod tests {
         let args = InstallArgs {
             version_id: "1.20.1".into(),
             name: None,
+            force: false,
             forge: Some(Some("47.2.0".into())),
             neoforge: None,
             fabric: Some(None),
@@ -214,6 +244,27 @@ mod tests {
         assert_eq!(loaders[0].0, LoaderKind::Forge);
         assert_eq!(loaders[1].0, LoaderKind::Fabric);
         assert_eq!(loaders[2].0, LoaderKind::OptiFine);
+    }
+
+    #[tokio::test]
+    async fn force_only_removes_a_valid_version_directory() {
+        let root = crate::config::temp_dir("install-force");
+        let _ = tokio::fs::remove_dir_all(&root).await;
+        let dir = version_dir(&root, "1.20.1");
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        tokio::fs::write(dir.join("old.txt"), b"old").await.unwrap();
+
+        remove_existing_version(&root, "1.20.1").await.unwrap();
+        assert!(!dir.exists());
+
+        // 已经不存在时再删一次仍然成功
+        remove_existing_version(&root, "1.20.1").await.unwrap();
+
+        // 非法名称在碰磁盘前就被拒绝
+        assert!(remove_existing_version(&root, "../逃逸").await.is_err());
+        assert!(root.exists());
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
     }
 
     #[test]

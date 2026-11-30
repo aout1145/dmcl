@@ -7,6 +7,7 @@
 //! —— 业务逻辑都在 `dmcl-*` 里。命令定义、本地化与分发留在本模块；
 //! 各命令的实现按文件拆在 `commands` 子模块下。
 
+mod cancel;
 mod commands;
 mod progress;
 
@@ -187,6 +188,9 @@ pub enum Commands {
         /// 本地版本名；省略时自动取名
         #[arg(long, value_name = "name")]
         name: Option<String>,
+        /// 版本目录已存在时先删除再安装
+        #[arg(long)]
+        force: bool,
         /// 安装 Forge，省略版本时用最新版
         #[arg(
             long,
@@ -438,6 +442,7 @@ pub async fn dispatch(
         Commands::Install {
             version_id,
             name,
+            force,
             forge,
             neoforge,
             fabric,
@@ -446,6 +451,7 @@ pub async fn dispatch(
             let args = commands::install::InstallArgs {
                 version_id,
                 name,
+                force,
                 forge,
                 neoforge,
                 fabric,

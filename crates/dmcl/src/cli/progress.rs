@@ -1,6 +1,8 @@
 //! 把任务事件流渲染成终端进度。
 
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use dialoguer::console::{Style, Term};
 use dmcl_task::{human_bytes, StepDef, TaskEvent, TaskRef};
@@ -31,6 +33,8 @@ pub struct ProgressPrinter {
     live: Option<String>,
     downloaded: u64,
     total: u64,
+    /// 用户按了 Ctrl-C：取消引发的批量失败不再逐条打印。
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Default for ProgressPrinter {
@@ -54,7 +58,13 @@ impl ProgressPrinter {
             live: None,
             downloaded: 0,
             total: 0,
+            cancelled: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// 与 Ctrl-C 监听共享的标志：置位后不再逐条打印取消造成的失败。
+    pub fn cancelled_flag(&self) -> Arc<AtomicBool> {
+        self.cancelled.clone()
     }
 
     /// 直接交给 `TaskGraph::run`。
@@ -91,7 +101,9 @@ impl ProgressPrinter {
                 counts.running = counts.running.saturating_sub(1);
                 counts.completed += 1;
                 counts.failed += 1;
-                lines.push((format!("{}: 失败", task.name()), false));
+                if !self.is_cancelled() {
+                    lines.push((format!("{}: 失败", task.name()), false));
+                }
             }
             TaskEvent::TaskSkipped { task } => {
                 let counts = self.counts_mut(&task);
@@ -130,8 +142,10 @@ impl ProgressPrinter {
                 lines.push((format!("{} 完成", self.name), false));
             }
             TaskEvent::GraphFailed => {
-                lines.extend(self.step_lines().into_iter().map(|line| (line, false)));
-                lines.push((format!("{} 失败", self.name), false));
+                if !self.is_cancelled() {
+                    lines.extend(self.step_lines().into_iter().map(|line| (line, false)));
+                    lines.push((format!("{} 失败", self.name), false));
+                }
             }
         }
 
@@ -155,6 +169,10 @@ impl ProgressPrinter {
 
     pub fn is_interactive(&self) -> bool {
         self.interactive
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
     }
 
     fn step_lines(&self) -> Vec<String> {

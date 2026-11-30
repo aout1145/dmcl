@@ -16,7 +16,7 @@ build.rs       把图标与版本信息编译进 Windows 可执行文件
 config/        mod.rs 整份文档读写与逐项容错
                account.rs / java.rs / root.rs / launch.rs / download.rs / gtk4.rs 各配置段
                instance.rs 实例 dmcl.json 的 instance 段（分类）
-cli/           mod.rs 命令定义、本地化与分发；progress.rs 终端进度
+cli/           mod.rs 命令定义、本地化与分发；progress.rs 终端进度；cancel.rs Ctrl-C 取消
                commands/ install / launch / list / account / root / java
 gui/           mod.rs 前端分派；gtk4/ GTK4 + libadwaita 前端（见其 README）
 ```
@@ -59,6 +59,11 @@ CLI 用 `clap` derive 定义命令，命令定义、本地化与分发在 `cli/m
 版本）、`account/`、`root/`、`java/`。界面语言为中文，命令名、参数名、配置键保持英文。
 不带子命令时，编译了 `gtk4` 就打开 GUI，否则打印帮助并以非零状态退出；显式的
 `dacite gui` 在前端不可用时直接报错。
+
+`install` 与 `launch` 的任务图会把 Ctrl-C 转成取消：第一次取消并执行已登记的回滚（安装会
+删掉本次新建的版本目录），再按一次直接退出；取消时退出码为 130。`install --force` 在安装前
+删除同名的版本目录，用来重装或清理回滚失败留下的半成品。`launch` 启动游戏进程后不再等待它
+退出，游戏继续继承当前终端的 stdout / stderr。
 
 ### GUI
 

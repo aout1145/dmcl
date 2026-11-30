@@ -11,6 +11,7 @@ use dmcl_game::VersionRef;
 use dmcl_java::JavaResolver;
 
 use super::handle_event;
+use crate::cli::cancel::cancel_on_ctrl_c;
 use crate::cli::progress::ProgressPrinter;
 use crate::config::{resolve_from_config, Config, JavaChoice, JavaConfigs};
 
@@ -72,15 +73,15 @@ pub(crate) async fn run(
     let files = Arc::new(config.game_files_options(config.download_source()));
 
     let mut printer = ProgressPrinter::new();
-    let session = dmcl_launch::launch_chain(chain, game, game_dir, process, files, None)
+    let graph = dmcl_launch::launch_chain(chain, game, game_dir, process, files, None);
+    cancel_on_ctrl_c(graph.cancel_handle(), printer.cancelled_flag());
+    let result = graph
         .run(|event| handle_event(&mut printer, event))
-        .await?;
+        .await
+        .map(|_| ());
     printer.finish();
-
-    let mut session =
-        Arc::try_unwrap(session).map_err(|_| anyhow::anyhow!("游戏会话句柄仍被其他地方共享"))?;
-    session.monitor.wait().await?;
-    Ok(())
+    // 游戏已是独立子进程，stdout / stderr 继续继承当前终端；CLI 不再等它退出。
+    result
 }
 
 #[cfg(test)]
