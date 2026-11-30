@@ -7,6 +7,7 @@ use dialoguer::console::Style;
 use dmcl_java::{default_java_roots, find_java};
 
 use super::summary;
+use crate::cli::commands::print_item;
 use crate::config::{configs_from_details, invalid_java_names, merge_javas, Config, JavaConfigs};
 
 /// `dacite java search [--dry-run] [--prune]`。
@@ -41,9 +42,8 @@ pub(crate) async fn run(config: &mut Config, dry_run: bool, prune: bool) -> Resu
     if config.javas.is_empty() {
         println!("还没有配置任何 Java。");
     } else {
-        println!("已配置的 Java：");
         for (name, java) in &config.javas {
-            println!("{name} {}", Style::new().dim().apply_to(summary(java)));
+            print_item(false, name, &summary(java));
         }
     }
     Ok(())
@@ -76,7 +76,7 @@ fn print_preview(
         println!("将新增 {} 个 Java：", added.len());
         for name in added {
             if let Some(java) = projected.get(name) {
-                println!("  {name} {}", Style::new().dim().apply_to(summary(java)));
+                println!("  {name}  {}", Style::new().dim().apply_to(summary(java)));
             }
         }
     }
@@ -84,7 +84,7 @@ fn print_preview(
         println!("将移除 {} 个失效条目：", removed.len());
         for name in removed {
             if let Some(java) = original.get(name) {
-                println!("  {name} {}", Style::new().dim().apply_to(summary(java)));
+                println!("  {name}  {}", Style::new().dim().apply_to(summary(java)));
             }
         }
     }

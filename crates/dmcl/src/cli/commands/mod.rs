@@ -10,11 +10,23 @@ pub(crate) mod launch;
 pub(crate) mod list;
 pub(crate) mod root;
 
-use dialoguer::console::Term;
+use dialoguer::console::{Style, Term};
 use dialoguer::Confirm;
 use dmcl_task::TaskEvent;
 
 use crate::cli::progress::ProgressPrinter;
+
+/// 统一列表行：可选 `* ` 标记、主名称、淡色说明。
+///
+/// 没有被选中的行不再用空格占位，名称直接从行首开始。
+pub(crate) fn print_item(marked: bool, name: &str, details: &str) {
+    let prefix = if marked { "* " } else { "" };
+    if details.is_empty() {
+        println!("{prefix}{name}");
+    } else {
+        println!("{prefix}{name}  {}", Style::new().dim().apply_to(details));
+    }
+}
 
 /// 渲染一条任务事件；遇到**警告**就询问用户，让它决定继续还是中止。
 pub(crate) fn handle_event(printer: &mut ProgressPrinter, event: TaskEvent) {

@@ -1,9 +1,9 @@
 //! `java list` —— 列出已配置的 Java，启动使用的条目用 `*` 标出。
 
 use anyhow::Result;
-use dialoguer::console::Style;
 
 use super::summary;
+use crate::cli::commands::print_item;
 use crate::config::{Config, JavaChoice};
 
 /// `dacite java list`。
@@ -14,14 +14,11 @@ pub(crate) fn run(config: &Config) -> Result<()> {
     }
 
     for (name, java) in &config.javas {
-        let marker = match &config.launch.java {
-            JavaChoice::Named(selected) if selected == name => '*',
-            _ => ' ',
-        };
-        println!(
-            "{marker} {name} {}",
-            Style::new().dim().apply_to(summary(java))
+        let selected = matches!(
+            &config.launch.java,
+            JavaChoice::Named(selected) if selected == name
         );
+        print_item(selected, name, &summary(java));
     }
 
     if let JavaChoice::Named(name) = &config.download.java {

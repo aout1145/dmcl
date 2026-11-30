@@ -2,22 +2,25 @@
 
 use anyhow::Result;
 
+use crate::cli::commands::print_item;
 use crate::config::Config;
 
 /// `dacite list optifine`。
 pub(crate) async fn run(config: &Config, verid: &str) -> Result<()> {
     let source = config.download_source();
-    // fetch 已按稳定版 / 预览版与版本号从新到旧排序
-    for entry in source.fetch_optifine_versions(verid).await? {
-        println!(
-            "{}{}",
-            entry.version(),
-            if entry.is_preview() {
-                " (预览版)"
-            } else {
-                ""
-            }
-        );
+    // fetch 按稳定 / 预览与版本号从新到旧排序，反过来让新版本落在底部
+    for entry in source
+        .fetch_optifine_versions(verid)
+        .await?
+        .into_iter()
+        .rev()
+    {
+        let label = if entry.is_preview() {
+            "预览版"
+        } else {
+            "稳定版"
+        };
+        print_item(false, &entry.version(), label);
     }
     Ok(())
 }

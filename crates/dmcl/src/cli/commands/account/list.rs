@@ -1,8 +1,8 @@
 //! `account list` —— 列出全部账户，默认账户用 `*` 标出。
 
 use anyhow::Result;
-use dialoguer::console::Style;
 
+use crate::cli::commands::print_item;
 use crate::config::{AccountConfig, Config};
 
 /// `dacite account list`。
@@ -12,26 +12,27 @@ pub(crate) fn run(config: &Config) -> Result<()> {
         return Ok(());
     }
     for (id, account) in &config.accounts {
-        let marker = if config.launch.account.as_deref() == Some(id.as_str()) {
-            '*'
-        } else {
-            ' '
-        };
-        println!(
-            "{marker} {id} {}",
-            Style::new().dim().apply_to(summary(account))
-        );
+        let selected = config.launch.account.as_deref() == Some(id.as_str());
+        let (username, details) = summary(account, id);
+        print_item(selected, username, &details);
     }
     Ok(())
 }
 
-/// 账户类型与玩家名，和 `list` 里版本名后面的说明同一风格。
-fn summary(account: &AccountConfig) -> String {
+/// 主名称用玩家名；账户键与玩家名不同的时候才写进淡色说明。
+///
+/// `set-default` / `logout` 用的是账户键，重名账户必须能看出要传哪个。
+fn summary<'a>(account: &'a AccountConfig, id: &str) -> (&'a str, String) {
     let (kind, username) = match account {
         AccountConfig::Offline { username } => ("离线", username),
         AccountConfig::Microsoft { username, .. } => ("微软", username),
     };
-    format!("{kind} {username}")
+    let details = if id == username {
+        kind.to_string()
+    } else {
+        format!("{kind} {id}")
+    };
+    (username, details)
 }
 
 #[cfg(test)]
@@ -39,16 +40,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn summary_lists_the_type_and_username() {
+    fn summary_lists_the_type_and_the_key_only_when_it_differs() {
         let offline = AccountConfig::Offline {
             username: "Steve".to_string(),
         };
-        assert_eq!(summary(&offline), "离线 Steve");
-
         let microsoft = AccountConfig::Microsoft {
             username: "Alex".to_string(),
             uuid: "069a79f444e94726a5befca90e38aaf5".to_string(),
         };
-        assert_eq!(summary(&microsoft), "微软 Alex");
+
+        assert_eq!(summary(&offline, "Steve"), ("Steve", "离线".to_string()));
+        assert_eq!(
+            summary(&offline, "Steve-2"),
+            ("Steve", "离线 Steve-2".to_string())
+        );
+        assert_eq!(summary(&microsoft, "Alex"), ("Alex", "微软".to_string()));
     }
 }

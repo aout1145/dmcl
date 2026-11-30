@@ -3,8 +3,9 @@
 use std::path::Path;
 
 use anyhow::Result;
-use dialoguer::console::Style;
 use dmcl_game::{detect_version, DetectedVersion, VersionRef};
+
+use crate::cli::commands::print_item;
 
 /// `dacite list`。
 pub(crate) async fn run(root_path: &Path) -> Result<()> {
@@ -13,22 +14,28 @@ pub(crate) async fn run(root_path: &Path) -> Result<()> {
         println!("还没有安装任何版本。");
         return Ok(());
     }
-    println!("已安装的版本：");
     for version in versions {
         let detected = detect_version(&VersionRef::new(root_path, &version.name)).await;
-        match detected.ok().and_then(|detected| summary(&detected)) {
-            Some(summary) => println!("{} {}", version.name, Style::new().dim().apply_to(summary)),
-            None => println!("{}", version.name),
+        match detected
+            .ok()
+            .and_then(|detected| summary(&detected, &version.name))
+        {
+            Some(summary) => print_item(false, &version.name, &summary),
+            None => print_item(false, &version.name, ""),
         }
     }
     Ok(())
 }
 
 /// 把识别结果压成名称后面的一段说明；没有任何信息时返回 `None`。
-fn summary(detected: &DetectedVersion) -> Option<String> {
+///
+/// Minecraft 版本与版本名相同（常见于原版实例）时不再重复显示。
+fn summary(detected: &DetectedVersion, name: &str) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(minecraft) = &detected.minecraft {
-        parts.push(minecraft.clone());
+        if minecraft != name {
+            parts.push(minecraft.clone());
+        }
     }
     for loader in &detected.loaders {
         let name = loader.kind.display_name();
@@ -60,7 +67,25 @@ mod tests {
             loaders: vec![loader(DetectedLoaderKind::Forge, Some("x.xx"))],
         };
 
-        assert_eq!(summary(&detected).as_deref(), Some("1.12.2, Forge x.xx"));
+        assert_eq!(
+            summary(&detected, "自定义名称").as_deref(),
+            Some("1.12.2, Forge x.xx")
+        );
+    }
+
+    #[test]
+    fn summary_skips_a_minecraft_version_that_matches_the_name() {
+        let detected = DetectedVersion {
+            minecraft: Some("1.12.2".to_string()),
+            kind: None,
+            loaders: Vec::new(),
+        };
+
+        assert_eq!(summary(&detected, "1.12.2"), None);
+        assert_eq!(
+            summary(&detected, "1.12.2-forge").as_deref(),
+            Some("1.12.2")
+        );
     }
 
     #[test]
@@ -75,9 +100,9 @@ mod tests {
         };
 
         assert_eq!(
-            summary(&detected).as_deref(),
+            summary(&detected, "自定义名称").as_deref(),
             Some("Fabric 0.15.0, NeoForge")
         );
-        assert_eq!(summary(&DetectedVersion::default()), None);
+        assert_eq!(summary(&DetectedVersion::default(), "任意"), None);
     }
 }
