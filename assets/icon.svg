@@ -21,7 +21,7 @@
       <stop offset="1" stop-color="#0b1220" stop-opacity=".24"/>
     </linearGradient>
   </defs>
-  <g id="dacite-mark">
+  <g id="dacite-mark" transform="translate(512 512) scale(1.2) translate(-512 -512)">
     <path d="M512.00,108.39 L872.00,293.80 L872.00,730.20 L512.00,915.61 L152.00,730.20 L152.00,293.80 Z" fill="#6c7b5f"/>
     <g clip-path="url(#dacite-leftClip)">
       <path d="M152.00,293.80 L512.00,479.21 L512.00,915.61 L152.00,730.20 Z" fill="#7b8276"/>

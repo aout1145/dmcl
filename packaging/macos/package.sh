@@ -43,13 +43,22 @@ cp "$root/LICENSE" "$res/LICENSE"
 sed "s/@VERSION@/$version/g" "$here/Info.plist" > "$contents/Info.plist"
 
 # 应用图标：从 assets/icon.svg 生成 AppIcon.icns（项目里只保留这一份 logo）。
+# icon.svg 按 Linux / Windows 的观感做成近乎满版，而 macOS 要求主体缩在画布的
+# 824/1024 安全区内，所以渲染 .icns 时把内容缩回 0.84，避免在 Dock 里比别的应用大。
 iconset="$root/target/AppIcon.iconset"
+icon_svg="$root/target/AppIcon.svg"
 rm -rf "$iconset"
 mkdir -p "$iconset"
+{
+  printf '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">\n'
+  printf '<g transform="translate(512 512) scale(0.84) translate(-512 -512)">\n'
+  sed '1,/<svg[^>]*>/d; /<\/svg>/d' "$root/assets/icon.svg"
+  printf '</g>\n</svg>\n'
+} > "$icon_svg"
 for size in 16 32 128 256 512; do
-  rsvg-convert -w "$size" -h "$size" "$root/assets/icon.svg" \
+  rsvg-convert -w "$size" -h "$size" "$icon_svg" \
     -o "$iconset/icon_${size}x${size}.png"
-  rsvg-convert -w "$((size * 2))" -h "$((size * 2))" "$root/assets/icon.svg" \
+  rsvg-convert -w "$((size * 2))" -h "$((size * 2))" "$icon_svg" \
     -o "$iconset/icon_${size}x${size}@2x.png"
 done
 iconutil -c icns "$iconset" -o "$res/AppIcon.icns"
