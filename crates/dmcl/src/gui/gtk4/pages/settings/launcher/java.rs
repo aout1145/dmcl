@@ -14,7 +14,8 @@ use relm4::gtk::gio;
 use relm4::prelude::*;
 
 use crate::config::{
-    configs_from_details, merge_javas, same_java_path, unique_java_name, Config, JavaConfig,
+    configs_from_details, invalid_java_names, merge_javas, same_java_path, unique_java_name,
+    Config, JavaConfig,
 };
 use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
 use crate::gui::gtk4::pages::settings::common::{
@@ -60,8 +61,16 @@ pub(super) enum JavaMsg {
     },
     /// 后台扫描本机 Java。
     Search,
-    /// 扫描结束。
-    SearchDone(Result<Vec<JavaDetails>, String>),
+    /// 扫描结束：新发现的 Java 与探测失败的现有条目。
+    SearchDone(Result<SearchOutcome, String>),
+}
+
+/// 一次搜索的结果。
+#[derive(Debug)]
+pub(super) struct SearchOutcome {
+    found: Vec<JavaDetails>,
+    /// 路径无法执行或版本不可用的现有条目名。
+    invalid: Vec<String>,
 }
 
 pub(super) struct JavaPage {
@@ -319,9 +328,12 @@ impl JavaPage {
         self.search_row.set_sensitive(false);
         self.search_row.set_title(SEARCHING_TITLE);
 
+        let javas = self.config.read().javas.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         relm4::spawn(async move {
-            let _ = tx.send(find_java(&default_java_roots()).await);
+            let found = find_java(&default_java_roots()).await;
+            let invalid = invalid_java_names(&javas).await;
+            let _ = tx.send(SearchOutcome { found, invalid });
         });
 
         let sender = sender.clone();
@@ -331,21 +343,16 @@ impl JavaPage {
         });
     }
 
-    /// 合并扫描结果并提示新增数量。
-    fn finish_search(&mut self, result: Result<Vec<JavaDetails>, String>) {
-        let found = match result {
-            Ok(found) => found,
+    /// 合并扫描结果，删除探测失败的条目，并提示各计数。
+    fn finish_search(&mut self, result: Result<SearchOutcome, String>) {
+        let SearchOutcome { found, invalid } = match result {
+            Ok(outcome) => outcome,
             Err(err) => {
                 self.shell
                     .page_toast(&self.page_toast, &format!("搜索 Java 失败：{err}"));
                 return;
             }
         };
-        if found.is_empty() {
-            self.shell
-                .page_toast(&self.page_toast, "没有找到已安装的 Java。");
-            return;
-        }
 
         // 搜索已经执行过这些 Java，直接记进缓存，列表不用再探测一遍。
         for details in &found {
@@ -356,15 +363,26 @@ impl JavaPage {
         let count = found.len();
         let found = configs_from_details(found);
         let added = Rc::new(Cell::new(0));
+        let removed = Rc::new(Cell::new(0));
         let added_in_update = Rc::clone(&added);
+        let removed_in_update = Rc::clone(&removed);
         self.update_config(move |config| {
             added_in_update.set(merge_javas(&mut config.javas, &found));
+            removed_in_update.set(config.remove_javas(&invalid));
             Ok(())
         });
         self.reload();
 
         let added = added.get();
-        let text = format!("找到 {count} 个 Java，新增 {added} 个。");
+        let removed = removed.get();
+        let text = match (count, removed) {
+            (0, 0) => "没有找到已安装的 Java。".to_string(),
+            (0, removed) => format!("没有找到已安装的 Java，移除 {removed} 个失效条目。"),
+            (count, 0) => format!("找到 {count} 个 Java，新增 {added} 个。"),
+            (count, removed) => {
+                format!("找到 {count} 个 Java，新增 {added} 个，移除 {removed} 个失效条目。")
+            }
+        };
         self.shell.page_toast(&self.page_toast, &text);
     }
 

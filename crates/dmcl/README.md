@@ -47,9 +47,10 @@ gui/           mod.rs 前端分派；gtk4/ GTK4 + libadwaita 前端（见其 REA
 只决定启动时默认打开哪个根目录，CLI 的 `--root` 只影响本次运行。
 
 `java search` 与首选项里的搜索会扫描本机，按路径去重后把路径 / 大版本 / 架构合并进全局
-`javas`；之后启动只读这份缓存。CLI 启动只认配置，不会扫描或下载；GUI 没有可用条目或没有
-匹配版本时会先扫描本机，仍没有则下载 Mojang JRE 并写回配置。安装器 processor 使用的 Java
-与启动 Java 分开，由 `download.java` 决定。
+`javas`；之后启动只读这份缓存。搜索时 GUI 会探测现有条目并直接删除无法执行或版本不可用的，
+CLI 需要 `--prune` 才删除，`--dry-run` 只打印将要新增与移除的条目。CLI 启动只认配置，不会扫描
+或下载；GUI 没有可用条目或没有匹配版本时会先扫描本机，仍没有则下载 Mojang JRE 并写回配置。
+安装器 processor 使用的 Java 与启动 Java 分开，由 `download.java` 决定。
 
 ### CLI
 

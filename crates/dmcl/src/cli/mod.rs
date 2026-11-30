@@ -174,6 +174,9 @@ pub enum Commands {
         /// 本次启动使用的账户 id；省略时用配置里的默认账户
         #[arg(long, value_name = "id")]
         account: Option<String>,
+        /// 本次启动使用的 Java 名称；省略时用配置里的选择
+        #[arg(long, value_name = "name")]
+        java: Option<String>,
     },
 
     /// 安装游戏
@@ -365,8 +368,35 @@ pub enum RootCommand {
 /// `java` 的子命令。
 #[derive(Subcommand, Debug)]
 pub enum JavaCommand {
+    /// 列出已配置的 Java，启动使用的条目用 `*` 标出
+    List,
+
+    /// 添加 Java，省略名称时按探测结果生成
+    Add {
+        /// java 可执行文件路径
+        #[arg(value_name = "path")]
+        path: PathBuf,
+        /// 配置名称
+        #[arg(long, value_name = "name")]
+        name: Option<String>,
+    },
+
+    /// 删除 Java
+    Remove {
+        /// 配置名称
+        #[arg(value_name = "name")]
+        name: String,
+    },
+
     /// 搜索本机 java（常见安装目录与 JAVA_HOME）并写入配置
-    Search,
+    Search {
+        /// 只打印将新增或移除的条目，不写入配置
+        #[arg(long)]
+        dry_run: bool,
+        /// 删除无法执行或版本不可用的条目
+        #[arg(long)]
+        prune: bool,
+    },
 }
 
 /// 执行一个命令。
@@ -390,8 +420,19 @@ pub async fn dispatch(
         // GUI 必须在主线程启动（见 `main.rs`），不该走这条 tokio 路径。
         Commands::Gui { .. } => Err(anyhow!("gui 前端必须在主线程启动")),
 
-        Commands::Launch { vername, account } => {
-            commands::launch::run(&vername, account.as_deref(), config, root_path).await
+        Commands::Launch {
+            vername,
+            account,
+            java,
+        } => {
+            commands::launch::run(
+                &vername,
+                account.as_deref(),
+                java.as_deref(),
+                config,
+                root_path,
+            )
+            .await
         }
 
         Commands::Install {
@@ -442,7 +483,14 @@ pub async fn dispatch(
         },
 
         Commands::Java { command } => match command {
-            JavaCommand::Search => commands::java::search::run(config).await,
+            JavaCommand::List => commands::java::list::run(config),
+            JavaCommand::Add { path, name } => {
+                commands::java::add::run(&path, name.as_deref(), config).await
+            }
+            JavaCommand::Remove { name } => commands::java::remove::run(&name, config).await,
+            JavaCommand::Search { dry_run, prune } => {
+                commands::java::search::run(config, dry_run, prune).await
+            }
         },
 
         Commands::Root { command } => match command {

@@ -274,6 +274,24 @@ impl Config {
         if !self.javas.contains_key(name) {
             return Err(anyhow!("Java 不存在：{name}"));
         }
+        self.drop_java(name);
+        Ok(())
+    }
+
+    /// 删除指定名字的 Java，返回实际删掉的个数；已经不在表里的名字忽略。
+    pub fn remove_javas(&mut self, names: &[String]) -> usize {
+        let mut removed = 0;
+        for name in names {
+            if self.javas.contains_key(name) {
+                self.drop_java(name);
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    /// 从表里摘下条目；调用者负责确认名字存在。
+    fn drop_java(&mut self, name: &str) {
         self.javas.shift_remove(name);
         let named = JavaChoice::Named(name.to_string());
         if self.launch.java == named {
@@ -282,8 +300,21 @@ impl Config {
         if self.download.java == named {
             self.download.java = JavaChoice::Auto;
         }
-        Ok(())
     }
+}
+
+/// 探测现有条目，返回无法执行或版本不可用的名称，保持配置顺序。
+pub(crate) async fn invalid_java_names(javas: &JavaConfigs) -> Vec<String> {
+    let mut invalid = Vec::new();
+    for (name, java) in javas {
+        let usable = JavaDetails::probe(&java.path)
+            .await
+            .is_ok_and(|details| details.is_usable());
+        if !usable {
+            invalid.push(name.clone());
+        }
+    }
+    invalid
 }
 
 /// 配置项名字：`{type}-{os}-{arch}-{version}-{hash}`。
@@ -631,6 +662,26 @@ mod tests {
         assert_eq!(config.launch.java, JavaChoice::Auto);
         assert_eq!(config.download.java, JavaChoice::Auto);
         assert!(config.remove_java("jdk").is_err());
+    }
+
+    #[test]
+    fn removing_several_javas_skips_names_that_are_already_gone() {
+        let mut config = Config::default();
+        config.add_java("a", entry("/a", 17)).unwrap();
+        config.add_java("b", entry("/b", 21)).unwrap();
+        config.add_java("c", entry("/c", 8)).unwrap();
+        config.launch.java = JavaChoice::Named("b".to_string());
+        config.download.java = JavaChoice::Named("b".to_string());
+
+        let names = ["a".to_string(), "gone".to_string(), "b".to_string()];
+        assert_eq!(config.remove_javas(&names), 2);
+        assert_eq!(
+            config.javas.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["c"]
+        );
+        assert!(config.launch.java.is_auto());
+        assert!(config.download.java.is_auto());
+        assert_eq!(config.remove_javas(&names), 0);
     }
 
     #[test]
