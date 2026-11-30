@@ -1,8 +1,7 @@
 //! 标题栏：一行里排「Minecraft 目录」+ 标签页栏 + 任务 / 主菜单 + 窗口按钮。
 //!
-//! 任务按钮、根目录菜单和主菜单里的设置入口通过 [`HeaderOut`] 交给 root；外观切换在
-//! [`theme`]，点击「关于」打开 [`about`] 里的对话框。主菜单行带 GTK 助记符，应用级加速键
-//! 由根组件注册。
+//! 任务按钮、根目录菜单和主菜单里的设置入口通过 [`HeaderOut`] 交给 root；点击「关于」打开
+//! [`about`] 里的对话框。主菜单行带 GTK 助记符，应用级加速键由根组件注册。
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -15,11 +14,8 @@ use relm4::prelude::*;
 
 mod about;
 mod root_row;
-mod theme;
 
 use root_row::{RootRow, RootRowOut};
-use theme::ThemeSwitcher;
-pub(crate) use theme::CSS as THEME_CSS;
 
 /// 标题栏的样式补丁（全局 CSS）：
 /// * 收紧标签栏竖向内边距，让标题栏保持 libadwaita 正常的 47px 高度；
@@ -60,8 +56,6 @@ pub(crate) struct Header {
     window: adw::ApplicationWindow,
     /// 当前运行中的任务数（任务按钮角标）。
     running: usize,
-    /// 主菜单里的外观切换器。
-    _theme: Controller<ThemeSwitcher>,
     /// 根目录菜单里的行。
     roots: FactoryVecDeque<RootRow>,
     /// 菜单行当前对应的配置内容；配置变化时用来判断要不要重建。
@@ -166,8 +160,8 @@ impl SimpleComponent for Header {
                     },
                 },
 
-                // GNOME 应用常见的主菜单：GtkPopoverMenu 由 GMenu 驱动，外观圆形色板
-                // 作为 custom child 插进第一段；菜单项交给应用级 action。
+                // GNOME 应用常见的主菜单：GtkPopoverMenu 由 GMenu 驱动，菜单项交给
+                // 应用级 action。
                 #[name(menu_button)]
                 gtk::MenuButton {
                     set_icon_name: "open-menu-symbolic",
@@ -195,8 +189,6 @@ impl SimpleComponent for Header {
         // 标签按内容取最小宽度、从左边依次排开（类似 Chrome），而不是平分标签栏的整条宽度。
         tab_bar.set_expand_tabs(false);
 
-        let theme = ThemeSwitcher::builder().launch(()).detach();
-        let theme_widget = theme.widget().clone();
         let mut root_rows: FactoryVecDeque<RootRow> = FactoryVecDeque::builder()
             .launch(gtk::Box::new(gtk::Orientation::Vertical, 4))
             .forward(sender.input_sender(), HeaderMsg::RootAction);
@@ -207,7 +199,6 @@ impl SimpleComponent for Header {
         let mut model = Header {
             window,
             running: 0,
-            _theme: theme,
             roots: root_rows,
             configured_roots: roots,
             root_menu_button: None,
@@ -220,10 +211,9 @@ impl SimpleComponent for Header {
         model.root_menu_button = Some(widgets.root_menu_button.clone());
 
         // 主菜单用 GNOME 应用常见的 GtkPopoverMenu + GMenu：普通项由 GTK 生成标准
-        // GtkModelButton，外观色板作为 custom child 替换第一段里的占位项。
+        // GtkModelButton。
         let menu = primary_menu();
         let menu_popover = gtk::PopoverMenu::from_model(Some(&menu));
-        menu_popover.add_child(&theme_widget, "theme");
         widgets.menu_button.set_popover(Some(&menu_popover));
 
         ComponentParts { model, widgets }
@@ -280,18 +270,12 @@ impl Header {
     }
 }
 
-/// 主菜单的 GMenu 结构：外观色板占位项 / 首选项 / 关于。
+/// 主菜单的 GMenu 结构：首选项 / 关于。
 ///
 /// `accel` 是 GtkPopoverMenu 读取的菜单元数据；GTK 会把它渲染成菜单右侧的纯文本
 /// 快捷键提示。真正的键盘绑定仍由根组件注册到 `app.*` action 上。
 fn primary_menu() -> gtk::gio::Menu {
     let menu = gtk::gio::Menu::new();
-
-    let theme = gtk::gio::Menu::new();
-    let theme_item = gtk::gio::MenuItem::new(None, None);
-    theme_item.set_attribute_value("custom", Some(&"theme".to_variant()));
-    theme.append_item(&theme_item);
-    menu.append_section(None, &theme);
 
     let options = gtk::gio::Menu::new();
     options.append_item(&menu_item(

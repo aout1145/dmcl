@@ -12,7 +12,7 @@ config_warning.rs 配置修复结果弹窗
 page_host.rs      一次性 / 常驻页面的宿主
 shell.rs          通用任务与提示服务
 toast.rs          应用级与页面级提示
-header/           标题栏、根目录菜单、外观切换、关于
+header/           标题栏、根目录菜单、关于
 setup/            首次启动设置向导
 tasks/            任务对话框与任务卡片
 ```

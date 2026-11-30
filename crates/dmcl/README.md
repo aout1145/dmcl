@@ -14,7 +14,7 @@ lib.rs         库入口
 main.rs        可执行文件入口：先同步读配置，再决定走 GUI 还是 tokio + CLI
 build.rs       把图标与版本信息编译进 Windows 可执行文件
 config/        mod.rs 整份文档读写与逐项容错
-               account.rs / java.rs / root.rs / launch.rs / download.rs 各配置段
+               account.rs / java.rs / root.rs / launch.rs / download.rs / gtk4.rs 各配置段
                instance.rs 实例 dmcl.json 的 instance 段（分类）
 cli/           mod.rs 命令定义、本地化与分发；progress.rs 终端进度
                commands/ install / launch / list / account / root / java
@@ -33,7 +33,7 @@ gui/           mod.rs 前端分派；gtk4/ GTK4 + libadwaita 前端（见其 REA
 ### 全局配置与实例覆盖
 
 全局配置包含 `launch` / `accounts` / `javas` / `minecraft_roots` / `minecraft_root` /
-`download`。保存时先写临时文件再改名覆盖；配置加载按项容错，坏掉或不认识的项回退默认值并
+`download` / `gtk4`。保存时先写临时文件再改名覆盖；配置加载按项容错，坏掉或不认识的项回退默认值并
 汇总成 `ConfigError`，CLI 当错误处理，GUI 备份原文件、写回修复结果并提示用户。微软凭据
 存在系统钥匙串，配置里只写玩家名与 uuid。
 

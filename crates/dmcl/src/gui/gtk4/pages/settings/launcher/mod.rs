@@ -1,10 +1,11 @@
 //! 首选项：GNOME 设置式的左右分栏。
 //!
 //! 左侧是分类列表，右侧显示当前分类；页面嵌在标签页里，没有自己的窗口标题栏，所以
-//! 分栏保持常驻、不做折叠。「Minecraft 目录」「账户」「全局游戏选项」「Java 管理」和
+//! 分栏保持常驻、不做折叠。「Minecraft 目录」「账户」「全局游戏选项」「Java 管理」「外观」和
 //! 「下载」各自对应一个分类页。
 
 mod account;
+mod appearance;
 mod directory;
 mod download;
 mod java;
@@ -22,6 +23,8 @@ use super::common::JavaProbeCache;
 use super::game::{GameOptionsInit, GameOptionsMsg, GameOptionsPage, GlobalGameOptionsTarget};
 use account::AccountMsg;
 pub(crate) use account::AccountPage;
+pub(crate) use appearance::{apply_theme, CSS as APPEARANCE_CSS};
+use appearance::{AppearanceMsg, AppearancePage};
 use directory::DirectoryMsg;
 pub(crate) use directory::DirectoryPage;
 use download::{DownloadMsg, DownloadPage, DownloadPageInit};
@@ -43,6 +46,8 @@ pub(crate) struct PreferencesPage {
     java: Controller<JavaPage>,
     /// 「全局游戏选项」分类。
     game: Controller<GameOptionsPage>,
+    /// 「外观」分类。
+    appearance: Controller<AppearancePage>,
     /// 「下载」分类。
     download: Controller<DownloadPage>,
 }
@@ -132,6 +137,14 @@ impl SimpleComponent for PreferencesPage {
                             set_selection_mode: gtk::SelectionMode::Single,
 
                             append = &adw::ActionRow {
+                                set_title: "外观",
+                                set_activatable: true,
+                                add_prefix = &gtk::Image {
+                                    set_icon_name: Some("applications-graphics-symbolic"),
+                                },
+                            },
+
+                            append = &adw::ActionRow {
                                 set_title: "下载",
                                 set_activatable: true,
                                 add_prefix = &gtk::Image {
@@ -188,6 +201,7 @@ impl SimpleComponent for PreferencesPage {
                 required_java_major: None,
             })
             .detach();
+        let appearance = AppearancePage::builder().launch(shell.clone()).detach();
         let download = DownloadPage::builder()
             .launch(DownloadPageInit { shell, cache })
             .detach();
@@ -199,6 +213,7 @@ impl SimpleComponent for PreferencesPage {
         content_stack.add_named(account.widget(), Some("account"));
         content_stack.add_named(java.widget(), Some("java"));
         content_stack.add_named(game.widget(), Some("game"));
+        content_stack.add_named(appearance.widget(), Some("appearance"));
         content_stack.add_named(download.widget(), Some("download"));
 
         let widgets = view_output!();
@@ -234,7 +249,8 @@ impl SimpleComponent for PreferencesPage {
             &widgets.download_list,
             2,
             |index| match index {
-                0 => Some("download"),
+                0 => Some("appearance"),
+                1 => Some("download"),
                 _ => None,
             },
             Rc::clone(&lists),
@@ -251,6 +267,7 @@ impl SimpleComponent for PreferencesPage {
             account,
             java,
             game,
+            appearance,
             download,
         };
         ComponentParts { model, widgets }
@@ -263,6 +280,7 @@ impl SimpleComponent for PreferencesPage {
                 let _ = self.account.sender().send(AccountMsg::ConfigChanged);
                 let _ = self.java.sender().send(JavaMsg::ConfigChanged);
                 let _ = self.game.sender().send(GameOptionsMsg::Reload);
+                let _ = self.appearance.sender().send(AppearanceMsg::ConfigChanged);
                 let _ = self.download.sender().send(DownloadMsg::ConfigChanged);
             }
         }

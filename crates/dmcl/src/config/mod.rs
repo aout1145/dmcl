@@ -9,7 +9,7 @@
 //! 文件的存在（见各自的 `*Options`）。
 //!
 //! 全局配置分为 `launch` / `accounts` / `javas` / `minecraft_roots` / `minecraft_root` /
-//! `download` 六部分；每个实例还可以在
+//! `download` / `gtk4` 七部分；每个实例还可以在
 //! `<minecraft_root>/versions/<version_name>/dmcl.json` 里写 `launch` 覆盖层和 `instance`
 //! 元数据（目前是分类 `instance.category`）。
 //!
@@ -29,7 +29,8 @@
 //!     "官方启动器": "…"
 //!   },
 //!   "minecraft_root": "当前目录",
-//!   "download": { "max_connections": 64, "skip_music": false, "java": "autoselect", … }
+//!   "download": { "max_connections": 64, "skip_music": false, "java": "autoselect", … },
+//!   "gtk4": { "theme": "system" }
 //! }
 //! ```
 //!
@@ -40,6 +41,7 @@
 
 mod account;
 mod download;
+mod gtk4;
 mod instance;
 mod java;
 mod launch;
@@ -48,6 +50,7 @@ mod root;
 pub use account::AccountConfig;
 pub(crate) use account::{unique_account_name, KeyringTokenStore};
 pub use download::DownloadConfig;
+pub use gtk4::{Gtk4Config, Gtk4Theme};
 pub use instance::{
     clear_instance_category, instance_config_path, read_instance_category,
     read_instance_category_sync, write_instance_category, write_instance_launch,
@@ -88,6 +91,7 @@ pub struct Config {
     pub minecraft_roots: IndexMap<String, PathBuf>,
     pub minecraft_root: String,
     pub download: DownloadConfig,
+    pub gtk4: Gtk4Config,
 }
 
 impl Default for Config {
@@ -99,6 +103,7 @@ impl Default for Config {
             minecraft_roots: root::default_roots(),
             minecraft_root: root::CURRENT_ROOT_NAME.to_string(),
             download: DownloadConfig::default(),
+            gtk4: Gtk4Config::default(),
         }
     }
 }
@@ -266,6 +271,10 @@ impl Config {
                         &document["download"],
                         &mut warnings,
                     );
+                }
+                "gtk4" => {
+                    document["gtk4"] =
+                        parse_section::<Gtk4Config>("gtk4", body, &document["gtk4"], &mut warnings);
                 }
                 "accounts" => {
                     let table = account::parse_accounts(body, &mut warnings);
@@ -650,6 +659,18 @@ mod tests {
         assert_eq!(config.minecraft_root, "test");
         assert_eq!(config.download.mirror, MirrorPolicy::MirrorFirst);
         assert!(config.download.skip_music);
+    }
+
+    #[test]
+    fn gtk4_theme_reads_known_values_and_rejects_unknown_ones() {
+        let (config, warnings) = Config::parse(r#"{"gtk4": {"theme": "dark"}}"#);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.gtk4.theme, Gtk4Theme::Dark);
+
+        let (config, warnings) = Config::parse(r#"{"gtk4": {"theme": "sepia"}}"#);
+        assert_eq!(config.gtk4.theme, Gtk4Theme::System);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains("gtk4.theme"));
     }
 
     #[test]

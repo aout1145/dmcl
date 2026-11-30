@@ -3,7 +3,7 @@
 `pages/settings` —— 主菜单里的「首选项」与主页每个实例的「实例设置」。两者都是仿 GNOME
 设置的左右分栏：左侧分类列表，右侧显示当前分类的内容。
 
-首选项包含「Minecraft 目录」「账户」「Java 管理」「全局游戏选项」和「下载」。
+首选项包含「Minecraft 目录」「账户」「Java 管理」「全局游戏选项」「外观」和「下载」。
 实例设置的侧栏分两组：「实例」「启动选项」与「模组管理」「资源包管理」「存档管理」；「实例」
 管理图标、名称、分类、加载器和删除，「启动选项」复用全局游戏选项的表单，每个字段既可以
 继承全局值，也可以单独覆盖。
@@ -23,6 +23,7 @@ common/java_cache.rs       Java 探测结果缓存
 common/java_display.rs     Java 标题 / 供应商 / 架构的展示文案
 launcher/mod.rs            分栏、分组侧栏、右栏切换
 launcher/account.rs        账户分类
+launcher/appearance.rs     外观分类
 launcher/directory.rs      Minecraft 目录分类
 launcher/download.rs       下载分类
 launcher/java.rs           Java 分类
@@ -63,6 +64,8 @@ instance/loaders.rs        从 dmcl-patches 读取当前加载器
 - **下载**：镜像策略、并发、分块、重试和安装器 Java 都直接对应 `download` 段；改动先留在
   页面内，防抖后整段写回共享配置。安装器 Java 与游戏设置共用展开式选择行，只影响安装流程的
   processor，不影响启动。
+- **外观**：三色样张选择跟随系统 / 浅色 / 深色，写进 `gtk4.theme`；选定后立即应用，启动时
+  在构建窗口前按配置恢复，避免先画一帧系统样式。
 - **全局游戏选项**：`GameOptionsPage` 是可复用表单，只通过 `GameOptionsTarget` 读取当前
   生效的启动配置、提交字段级改动；全局 target 写入共享配置。控件改动立即更新模型，防抖后
   只提交本次改动的字段。表单按 `GameOptionGroup` 拆在 `game/page/` 下，每组持有自己的
