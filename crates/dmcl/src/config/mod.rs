@@ -30,7 +30,8 @@
 //!   },
 //!   "minecraft_root": "当前目录",
 //!   "download": { "max_connections": 64, "skip_music": false, "java": "autoselect", … },
-//!   "gtk4": { "theme": "system" }
+//!   "gtk4": { "theme": "system", "window_width": 960, "window_height": 640,
+//!             "window_maximized": false }
 //! }
 //! ```
 //!
@@ -671,6 +672,22 @@ mod tests {
         assert_eq!(config.gtk4.theme, Gtk4Theme::System);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].message.contains("gtk4.theme"));
+    }
+
+    #[test]
+    fn gtk4_window_state_reads_and_rejects_invalid_sizes() {
+        let (config, warnings) = Config::parse(
+            r#"{"gtk4": {"window_width": 1280, "window_height": 800, "window_maximized": true}}"#,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.gtk4.window_width, 1280);
+        assert_eq!(config.gtk4.window_height, 800);
+        assert!(config.gtk4.window_maximized);
+
+        let (config, warnings) = Config::parse(r#"{"gtk4": {"window_width": -1}}"#);
+        assert_eq!(config.gtk4.window_width, 960);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains("gtk4.window_width"));
     }
 
     #[test]

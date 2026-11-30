@@ -118,8 +118,6 @@ impl SimpleComponent for AppModel {
         adw::ApplicationWindow {
             set_application: Some(&relm4::main_adw_application()),
             set_title: Some("Dacite — Minecraft Launcher"),
-            set_default_width: 960,
-            set_default_height: 640,
 
             // 交给任务组件判断：没任务直接放行，有任务先确认。游戏进程是独立的，
             // 关闭窗口不会结束正在运行的游戏。
@@ -194,6 +192,25 @@ impl SimpleComponent for AppModel {
 
         let tab_view_widget = &tab_view;
         let widgets = view_output!();
+
+        // 恢复上次关闭时的窗口状态；default size 会随用户拖动窗口自动更新。
+        let (window_width, window_height, window_maximized) = {
+            let config = config.read();
+            (
+                config.gtk4.window_width,
+                config.gtk4.window_height,
+                config.gtk4.window_maximized,
+            )
+        };
+        if window_width > 0 && window_height > 0 {
+            root.set_default_size(
+                window_width.min(i32::MAX as u32) as i32,
+                window_height.min(i32::MAX as u32) as i32,
+            );
+        }
+        if window_maximized {
+            root.maximize();
+        }
 
         // 配置加载有问题时，等主窗口显示后写回修复后的配置，并弹窗说明结果。
         if let Some(error) = error {
@@ -327,7 +344,7 @@ impl SimpleComponent for AppModel {
             AppMsg::Tasks(TaskCenterOut::RunningCount(count)) => {
                 let _ = self.header.sender().send(HeaderMsg::SetRunningCount(count));
             }
-            AppMsg::Tasks(TaskCenterOut::Quit) => self.window.destroy(),
+            AppMsg::Tasks(TaskCenterOut::Quit) => self.save_window_state_and_quit(),
             AppMsg::TabClosed(page) => {
                 // 一次性页面：关闭即销毁。
                 self.page_host.close(&page);
@@ -350,6 +367,29 @@ impl SimpleComponent for AppModel {
 }
 
 impl AppModel {
+    /// 保存窗口宽高与最大化状态，写入完成后才销毁窗口。
+    fn save_window_state_and_quit(&self) {
+        let (width, height) = self.window.default_size();
+        let maximized = self.window.is_maximized();
+        let window = self.window.clone();
+        let saving = config_store::store().update_async(move |config| {
+            // 0 表示 GTK 还没确定尺寸（例如窗口从未映射），保留上次的值。
+            if width > 0 {
+                config.gtk4.window_width = width as u32;
+            }
+            if height > 0 {
+                config.gtk4.window_height = height as u32;
+            }
+            config.gtk4.window_maximized = maximized;
+        });
+        relm4::spawn_local(async move {
+            if let Err(err) = saving.await {
+                eprintln!("无法保存窗口状态：{err:#}");
+            }
+            window.destroy();
+        });
+    }
+
     /// 打开或聚焦某个 root 的主页标签。
     fn open_home(&mut self, name: &str) {
         let Some(home) = self.homes.iter_mut().find(|home| home.name == name) else {
