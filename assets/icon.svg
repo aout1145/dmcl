@@ -656,8 +656,8 @@
       </g>
       <path d="M512.00,108.39 L872.00,293.80 L512.00,479.21 L152.00,293.80 Z" fill="#ffffff" opacity=".04"/>
     </g>
-    <path d="M152.00,293.80 L512.00,479.21 L872.00,293.80" fill="none" stroke="#121821" stroke-opacity=".38" stroke-width="4"/>
-    <path d="M512.00,479.21 L512.00,915.61" fill="none" stroke="#121821" stroke-opacity=".32" stroke-width="4"/>
+    <path d="M152.00,293.80 L512.00,479.21 L872.00,293.80" fill="none" stroke="#141a23" stroke-opacity=".92" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M512.00,479.21 L512.00,915.61" fill="none" stroke="#141a23" stroke-opacity=".92" stroke-width="7" stroke-linecap="round"/>
     <path d="M512.00,111.39 L154.00,293.80" fill="none" stroke="#ffffff" stroke-opacity=".16" stroke-width="3"/>
     <path d="M512.00,108.39 L872.00,293.80 L872.00,730.20 L512.00,915.61 L152.00,730.20 L152.00,293.80 Z" fill="none" stroke="#141a23" stroke-opacity=".92" stroke-width="7" stroke-linejoin="round"/>
   </g>
