@@ -303,6 +303,7 @@ impl SimpleComponent for DownloadPage {
 
         let java_expander = adw::ExpanderRow::builder()
             .title("安装器 Java")
+            .use_markup(false)
             .show_enable_switch(false)
             .build();
         let mut java_list =

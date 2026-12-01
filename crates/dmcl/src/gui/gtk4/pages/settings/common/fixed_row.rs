@@ -62,6 +62,7 @@ impl FixedRowBuilder {
     pub(crate) fn build(self) -> FixedRow {
         let row = adw::ActionRow::builder()
             .title(&self.title)
+            .use_markup(false)
             .activatable(true)
             .build();
         if let Some(suffix) = &self.suffix {

@@ -33,6 +33,7 @@ impl QuickPlayGroup {
         let syncing = Rc::new(Cell::new(false));
         let expander = adw::ExpanderRow::builder()
             .title("快速游玩")
+            .use_markup(false)
             .show_enable_switch(false)
             .build();
         let inherit = FixedRow::builder("使用全局配置").build();

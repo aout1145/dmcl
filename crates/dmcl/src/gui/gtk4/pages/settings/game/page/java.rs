@@ -37,6 +37,7 @@ impl JavaGroup {
     ) -> Self {
         let expander = adw::ExpanderRow::builder()
             .title("Java")
+            .use_markup(false)
             .show_enable_switch(false)
             .build();
         let inherit = FixedRow::builder("使用全局配置").build();

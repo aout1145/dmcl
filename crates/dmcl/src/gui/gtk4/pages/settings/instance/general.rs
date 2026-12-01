@@ -419,6 +419,8 @@ impl SimpleComponent for GeneralPage {
                 adw::ActionRow {
                     set_title: "名称",
                     set_activatable: false,
+                    // 实例名由用户输入，不能按 Pango 标记解析。
+                    set_use_markup: false,
                     #[watch]
                     set_subtitle: &model.name,
                     add_suffix = &gtk::Button {
@@ -508,6 +510,8 @@ impl SimpleComponent for GeneralPage {
                 adw::ActionRow {
                     set_title: "Minecraft 版本",
                     set_activatable: false,
+                    // 版本 id 来自实例 JSON，按纯文本显示。
+                    set_use_markup: false,
                     #[watch]
                     set_subtitle: model.mc_version.as_deref().unwrap_or(""),
                 },
@@ -515,6 +519,7 @@ impl SimpleComponent for GeneralPage {
                 #[name(apply_row)]
                 adw::ActionRow {
                     set_title: "应用加载器更改",
+                    set_use_markup: false,
                     #[watch]
                     set_subtitle: &model.loader_hint(),
                     add_suffix = &gtk::Button {
@@ -536,6 +541,7 @@ impl SimpleComponent for GeneralPage {
                 adw::ActionRow {
                     set_title: "无法调整加载器",
                     set_activatable: false,
+                    set_use_markup: false,
                     #[watch]
                     set_subtitle: model.loader_reason.as_deref().unwrap_or(""),
                 },

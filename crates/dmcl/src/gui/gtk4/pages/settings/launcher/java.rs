@@ -1095,6 +1095,8 @@ impl FactoryComponent for JavaRow {
 
     view! {
         adw::ActionRow {
+            // Java 名和路径由用户输入，不能按 Pango 标记解析。
+            set_use_markup: false,
             #[watch]
             set_title: &self.title,
             set_subtitle: &self.subtitle,

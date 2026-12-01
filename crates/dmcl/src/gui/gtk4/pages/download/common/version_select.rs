@@ -561,6 +561,8 @@ impl SimpleComponent for VersionSelect {
         adw::ExpanderRow {
             add_css_class: "dmcl-version-select",
             set_title: &model.title,
+            // 版本文案来自远端列表，不能按 Pango 标记解析。
+            set_use_markup: false,
             #[watch]
             set_sensitive: model.is_enabled(),
             #[watch]

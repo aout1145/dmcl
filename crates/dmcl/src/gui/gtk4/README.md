@@ -38,6 +38,10 @@
   方块 / 加载器素材或实例目录的 `logo.png`，按原比例完整显示，不裁成圆形。
 - **样式**：优先 Adw 的标准 class；需要自定义 CSS 时用 class + display 级 provider，
   class 带 `dmcl-` 命名空间。各模块自带 CSS，由 `run` 统一挂上。
+- **纯文本**：用户输入、文件路径和外部元数据一律按纯文本显示。`AdwActionRow` /
+  `AdwExpanderRow` 的 `use-markup` 默认为开，动态 title / subtitle 必须设
+  `set_use_markup(false)`；`AdwStatusPage` 的 description 始终按 Pango 标记解析，动态内容
+  要先 `markup_escape_text`。
 - 用到新的 Adw 控件时，把 relm4 的 `gnome_4x` feature 抬到对应版本。
 
 ## 状态驱动：状态放模型，界面用 `view!` 刷新

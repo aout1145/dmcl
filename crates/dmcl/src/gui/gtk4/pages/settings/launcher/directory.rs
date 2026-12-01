@@ -729,6 +729,8 @@ impl FactoryComponent for RootRow {
 
     view! {
         adw::ActionRow {
+            // 目录名和路径由用户输入，不能按 Pango 标记解析。
+            set_use_markup: false,
             set_title: &self.name,
             set_subtitle: &self.path.display().to_string(),
 

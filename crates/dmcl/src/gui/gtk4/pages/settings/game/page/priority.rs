@@ -22,6 +22,7 @@ impl PriorityGroup {
     pub(super) fn new(allow_inherit: bool, sender: &ComponentSender<GameOptionsPage>) -> Self {
         let expander = adw::ExpanderRow::builder()
             .title("进程优先级")
+            .use_markup(false)
             .show_enable_switch(false)
             .build();
         let inherit = FixedRow::builder("使用全局配置").build();

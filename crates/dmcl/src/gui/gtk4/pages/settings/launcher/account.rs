@@ -558,6 +558,8 @@ impl FactoryComponent for AccountRow {
 
     view! {
         adw::ActionRow {
+            // 账户名由用户输入，不能按 Pango 标记解析。
+            set_use_markup: false,
             set_title: &self.username,
             set_subtitle: self.type_label,
             set_subtitle_lines: 1,

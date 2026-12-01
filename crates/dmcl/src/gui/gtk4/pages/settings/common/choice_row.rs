@@ -66,6 +66,8 @@ impl FactoryComponent for ChoiceRow {
 
     view! {
         adw::ActionRow {
+            // 账户名、Java 名和路径都是纯文本，不能按 Pango 标记解析。
+            set_use_markup: false,
             #[watch]
             set_title: &self.title,
             #[watch]

@@ -22,6 +22,7 @@ impl GameIntegrityGroup {
     pub(super) fn new(allow_inherit: bool, sender: &ComponentSender<GameOptionsPage>) -> Self {
         let expander = adw::ExpanderRow::builder()
             .title("游戏完整性")
+            .use_markup(false)
             .show_enable_switch(false)
             .build();
         let inherit = FixedRow::builder("使用全局配置").build();

@@ -66,6 +66,8 @@ impl FactoryComponent for CategoryChoice {
     view! {
         adw::ActionRow {
             add_css_class: "dmcl-category-choice",
+            // 分类由用户输入，`&`、`<` 等字符按纯文本显示。
+            set_use_markup: false,
             #[watch]
             set_title: &self.category,
             set_activatable: true,
@@ -155,6 +157,7 @@ impl SimpleComponent for CategoryPicker {
     view! {
         adw::ExpanderRow {
             set_title: "分类",
+            set_use_markup: false,
             #[watch]
             set_subtitle: model.subtitle(),
             set_show_enable_switch: false,
