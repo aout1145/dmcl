@@ -1,12 +1,14 @@
 //! 单个实例的设置页：左侧分两组分类，右侧按分类显示实例信息或游戏设置。
 //!
 //! 「实例」分类编辑图标、名称、分类、加载器并删除实例；「启动」复用全局游戏设置
-//! 表单。页面是关闭即销毁的一次性标签页；实例文件的变化不走全局配置仓库，各子页面自己
-//! 写盘。同一实例由根组件按 `(root, 实例名)` 去重，这个模块只负责页面本身。
+//! 表单；「模组管理」只读列出游戏目录里的模组。页面是关闭即销毁的一次性标签页；实例文件
+//! 的变化不走全局配置仓库，各子页面自己写盘。同一实例由根组件按 `(root, 实例名)` 去重，
+//! 这个模块只负责页面本身。
 
 mod files;
 mod general;
 mod loaders;
+mod mods;
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -24,6 +26,9 @@ use crate::gui::gtk4::pages::settings::JavaProbeCache;
 
 use super::game::{GameOptionsInit, GameOptionsMsg, GameOptionsPage, InstanceGameOptionsTarget};
 use general::{GeneralInit, GeneralOut, GeneralPage};
+use mods::{ModsInit, ModsMsg, ModsPage};
+
+pub(crate) use mods::CSS as MODS_CSS;
 
 /// 实例设置页发给根组件的动作。
 #[derive(Debug)]
@@ -48,6 +53,7 @@ pub(crate) struct InstancePage {
     target: Rc<InstanceGameOptionsTarget>,
     general: Controller<GeneralPage>,
     game: Controller<GameOptionsPage>,
+    mods: Controller<ModsPage>,
 }
 
 #[relm4::component(pub(crate))]
@@ -102,15 +108,14 @@ impl SimpleComponent for InstancePage {
                             set_margin_end: 12,
                         },
 
+                        #[name(tools_list)]
                         gtk::ListBox {
                             add_css_class: "navigation-sidebar",
                             set_selection_mode: gtk::SelectionMode::Single,
 
                             append = &adw::ActionRow {
                                 set_title: "模组管理",
-                                set_subtitle: "尚未实现",
-                                set_activatable: false,
-                                set_sensitive: false,
+                                set_activatable: true,
                                 add_prefix = &gtk::Image {
                                     set_icon_name: Some("application-x-addon-symbolic"),
                                 },
@@ -201,6 +206,15 @@ impl SimpleComponent for InstancePage {
         let general_widget = general.widget().clone();
         general_widget.set_vexpand(true);
 
+        let mods = ModsPage::builder()
+            .launch(ModsInit {
+                root_path: root_path.clone(),
+                name: name.clone(),
+            })
+            .detach();
+        let mods_widget = mods.widget().clone();
+        mods_widget.set_vexpand(true);
+
         tab.set_title(&instance_tab_title(&name));
 
         // 版本 JSON 可能带 `inheritsFrom`，用和启动流程相同的解析结果取 Java 要求。
@@ -225,6 +239,7 @@ impl SimpleComponent for InstancePage {
             target,
             general,
             game,
+            mods,
         };
 
         let widgets = view_output!();
@@ -234,8 +249,12 @@ impl SimpleComponent for InstancePage {
         widgets
             .content_stack
             .add_named(model.game.widget(), Some("game"));
+        widgets
+            .content_stack
+            .add_named(model.mods.widget(), Some("mods"));
         {
             let stack = widgets.content_stack.clone();
+            let tools = widgets.tools_list.clone();
             widgets.instance_list.connect_row_selected(move |_, row| {
                 let Some(row) = row else {
                     return;
@@ -245,7 +264,25 @@ impl SimpleComponent for InstancePage {
                     1 => "game",
                     _ => return,
                 };
+                tools.unselect_all();
                 stack.set_visible_child_name(page);
+            });
+        }
+        {
+            let stack = widgets.content_stack.clone();
+            let main = widgets.instance_list.clone();
+            let mods = model.mods.sender().clone();
+            widgets.tools_list.connect_row_selected(move |_, row| {
+                let Some(row) = row else {
+                    return;
+                };
+                if row.index() != 0 {
+                    return;
+                }
+                main.unselect_all();
+                stack.set_visible_child_name("mods");
+                // 版本隔离可能在别的分类里改过，进入时重新算目录并扫描。
+                let _ = mods.send(ModsMsg::Reload);
             });
         }
         // 默认停在「实例」。
@@ -261,10 +298,12 @@ impl SimpleComponent for InstancePage {
         match message {
             InstanceMsg::ConfigChanged => {
                 let _ = self.game.sender().send(GameOptionsMsg::Reload);
+                let _ = self.mods.sender().send(ModsMsg::Reload);
             }
             InstanceMsg::General(GeneralOut::Renamed { old, new }) => {
                 self.target.rename(&new);
                 self.tab.set_title(&instance_tab_title(&new));
+                let _ = self.mods.sender().send(ModsMsg::Renamed(new.clone()));
                 let _ = sender.output(InstanceOut::Renamed { old, new });
             }
             InstanceMsg::General(GeneralOut::Deleted { name }) => {

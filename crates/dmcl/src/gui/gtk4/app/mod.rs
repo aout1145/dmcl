@@ -39,7 +39,7 @@ use crate::gui::gtk4::pages::download::custom::CustomPage;
 use crate::gui::gtk4::pages::home::{HomeMsg, HomeOut, HomePage};
 use crate::gui::gtk4::pages::settings::{
     apply_accent, apply_theme, InstanceMsg, InstanceOut, InstancePage, PreferencesMsg,
-    PreferencesPage, APPEARANCE_CSS,
+    PreferencesPage, APPEARANCE_CSS, MODS_CSS,
 };
 use header::{Header, HeaderMsg, HeaderOut};
 use page_host::{PageHost, PageSlot};
@@ -595,6 +595,7 @@ pub(crate) fn run(loaded: LoadedConfig, startup_root: String) -> anyhow::Result<
     for css in [
         header::CSS,
         APPEARANCE_CSS,
+        MODS_CSS,
         crate::gui::gtk4::pages::home::CSS,
         crate::gui::gtk4::pages::settings::CSS,
         common::CSS,

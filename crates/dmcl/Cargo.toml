@@ -27,6 +27,7 @@ gtk4 = [
     "dep:notify",
     "dep:zip",
     "dep:dmcl-crash-analysis",
+    "dep:dmcl-content",
 ]
 
 [dependencies]
@@ -58,6 +59,7 @@ sysinfo = { workspace = true, optional = true }
 notify = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
 dmcl-crash-analysis = { workspace = true, optional = true }
+dmcl-content = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
