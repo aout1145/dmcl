@@ -6,11 +6,11 @@
 
 ## 概览
 
-一个 cargo workspace，按职责拆成十个 crate：**通用任务**（`dmcl-task`）、
+一个 cargo workspace，按职责拆成十一个 crate：**通用任务**（`dmcl-task`）、
 **Minecraft 元数据**（`dmcl-mcmeta`）、**下载**（`dmcl-download`）、
 **版本文件物化**（`dmcl-game`）、**Java 运行时**（`dmcl-java`）、
 **安装**（`dmcl-install`）、**账户**（`dmcl-account`）、**启动**（`dmcl-launch`）、
-**崩溃分析**（`dmcl-crash-analysis`），以及**应用层**（`dmcl`）。
+**崩溃分析**（`dmcl-crash-analysis`）、**内容管理**（`dmcl-content`），以及**应用层**（`dmcl`）。
 
 ```text
 dmcl-rs/
@@ -25,6 +25,7 @@ dmcl-rs/
     ├── dmcl-account/          # 账户快照、离线账户、微软登录
     ├── dmcl-launch/           # Java 选择、命令行生成、启动
     ├── dmcl-crash-analysis/   # 从游戏日志分析异常退出的可能原因
+    ├── dmcl-content/          # 模组的扫描与元数据解析
     └── dmcl/                  # 应用：config + cli + gui（GTK4）
 ```
 
@@ -44,6 +45,7 @@ dmcl-account ───► 无业务 crate 依赖
 dmcl-install ───► dmcl-game / dmcl-java / dmcl-mcmeta / dmcl-download / dmcl-task
 dmcl-launch ────► dmcl-account / dmcl-game / dmcl-java / dmcl-mcmeta / dmcl-task
 dmcl-crash-analysis ──► 无业务 crate 依赖
+dmcl-content ─────────► 无业务 crate 依赖
 
 dmcl ───────────► 全部
 ```
@@ -54,6 +56,7 @@ dmcl ───────────► 全部
 - `dmcl-java` 负责 Java 探测 / 选择与 JRE 安装，不认识游戏文件；
 - `dmcl-account` 负责账户快照、离线账户与微软登录，不认识启动链、任务系统或配置文件；
 - `dmcl-crash-analysis` 只做日志文本分析，不读文件、不认识启动链，调用方把日志拼好传进来；
+- `dmcl-content` 只扫描 / 解析游戏目录里的模组，不读配置、不下载、不写盘；
 - `dmcl-install` 与 `dmcl-launch` 是**平级能力**：都通过 `dmcl-game` 使用同一套规划 /
   完整性 / natives，通过 `dmcl-java` 使用同一套 Java 解析；`dmcl-launch` **不依赖**
   `dmcl-install`，只通过 `dmcl-account` 取用账户；
@@ -77,6 +80,7 @@ dmcl ───────────► 全部
 | `dmcl-account`  | `RefreshTokenStore`（凭据存取）、`DeviceCodePresenter`（登录提示展示）                |
 | `dmcl-launch`   | `LaunchChainOptions`（账户登录源、`VersionRef`、`JavaResolver`、JVM 兼容性、文件完整性、内存偏好）、`GameLaunchOptions`、`ProcessOptions`、`GameFilesOptions` |
 | `dmcl-crash-analysis` | 日志文本、`Exit`（退出码 / 信号）                                                 |
+| `dmcl-content`  | `game_dir`（游戏目录）                                                               |
 | `dmcl`          | `dmcl.json`（唯一读写配置的地方）                                                     |
 
 这样每个业务 crate 都能被 GUI / TUI / 测试用自定义选项直接调用。
@@ -96,6 +100,7 @@ dmcl ───────────► 全部
 | `dmcl-account` | 账户快照、离线账户、微软设备代码登录与静默刷新 | [crates/dmcl-account/README.md](crates/dmcl-account/README.md) |
 | `dmcl-launch` | Java 选择、命令行生成、启动与监控 | [crates/dmcl-launch/README.md](crates/dmcl-launch/README.md) |
 | `dmcl-crash-analysis` | 从游戏日志判断崩溃原因，给出结论与建议 | [crates/dmcl-crash-analysis/README.md](crates/dmcl-crash-analysis/README.md) |
+| `dmcl-content` | 模组的扫描与元数据解析 | [crates/dmcl-content/README.md](crates/dmcl-content/README.md) |
 | `dmcl` | 配置、CLI 与 GTK4 前端 | [crates/dmcl/README.md](crates/dmcl/README.md) |
 
 GTK4 前端文档按目录拆分，入口是
