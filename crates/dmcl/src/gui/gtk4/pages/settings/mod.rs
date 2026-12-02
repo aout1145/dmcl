@@ -13,6 +13,6 @@ mod launcher;
 pub(crate) use common::{JavaProbeCache, CSS};
 pub(crate) use instance::{InstanceMsg, InstanceOut, InstancePage, MODS_CSS};
 pub(crate) use launcher::{
-    apply_accent, apply_theme, AccountPage, DirectoryPage, PreferencesMsg, PreferencesPage,
-    APPEARANCE_CSS,
+    apply_accent, apply_font_scale, apply_theme, AccountPage, DirectoryPage, PreferencesMsg,
+    PreferencesPage, APPEARANCE_CSS,
 };

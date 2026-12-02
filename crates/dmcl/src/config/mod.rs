@@ -30,8 +30,9 @@
 //!   },
 //!   "minecraft_root": "当前目录",
 //!   "download": { "max_connections": 64, "skip_music": false, "java": "autoselect", … },
-//!   "gtk4": { "theme": "system", "accent": "system", "renderer": "auto",
-//!             "window_width": 960, "window_height": 640, "window_maximized": false }
+//!   "gtk4": { "theme": "system", "accent": "system", "font_scale": 100,
+//!             "renderer": "auto", "window_width": 960, "window_height": 640,
+//!             "window_maximized": false }
 //! }
 //! ```
 //!
@@ -51,7 +52,7 @@ mod root;
 pub use account::AccountConfig;
 pub(crate) use account::{unique_account_name, KeyringTokenStore};
 pub use download::DownloadConfig;
-pub use gtk4::{Gtk4Accent, Gtk4Config, Gtk4Renderer, Gtk4Theme};
+pub use gtk4::{Gtk4Accent, Gtk4Config, Gtk4Renderer, Gtk4Theme, FONT_SCALE_MAX, FONT_SCALE_MIN};
 pub use instance::{
     clear_instance_category, instance_config_path, read_instance_category,
     read_instance_category_sync, write_instance_category, write_instance_launch,
@@ -684,6 +685,24 @@ mod tests {
         assert_eq!(config.gtk4.accent, Gtk4Accent::FollowSystem);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].message.contains("gtk4.accent"));
+    }
+
+    #[test]
+    fn gtk4_font_scale_accepts_range_and_rejects_out_of_range() {
+        for value in [FONT_SCALE_MIN, 100, FONT_SCALE_MAX] {
+            let (config, warnings) =
+                Config::parse(&format!(r#"{{"gtk4": {{"font_scale": {value}}}}}"#));
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(config.gtk4.font_scale, value);
+        }
+
+        for value in [FONT_SCALE_MIN - 1, FONT_SCALE_MAX + 1] {
+            let (config, warnings) =
+                Config::parse(&format!(r#"{{"gtk4": {{"font_scale": {value}}}}}"#));
+            assert_eq!(config.gtk4.font_scale, 100);
+            assert_eq!(warnings.len(), 1);
+            assert!(warnings[0].message.contains("gtk4.font_scale"));
+        }
     }
 
     #[test]

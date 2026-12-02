@@ -1,4 +1,4 @@
-//! 首选项里的「外观」分类：界面颜色样式与强调色。
+//! 首选项里的「外观」分类：界面颜色样式、强调色与字体大小。
 
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
@@ -8,7 +8,7 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::config::{Gtk4Accent, Gtk4Renderer, Gtk4Theme};
+use crate::config::{Gtk4Accent, Gtk4Renderer, Gtk4Theme, FONT_SCALE_MAX, FONT_SCALE_MIN};
 use crate::gui::gtk4::app::{config_store, Shell};
 
 /// 外观分类的样式：主题三色样张与强调色样张。
@@ -90,6 +90,37 @@ fn accent_css(accent: Gtk4Accent) -> String {
     format!(":root {{ --accent-bg-color: {color}; }}")
 }
 
+thread_local! {
+    /// 应用级字体缩放。100% 时清空，交给系统和主题决定字号。
+    static FONT_PROVIDER: OnceCell<gtk::CssProvider> = const { OnceCell::new() };
+}
+
+/// 应用配置里的字体缩放百分比。
+///
+/// 用 `em` 相对系统字号缩放，而不是写死 pt：这样 100% 能跟随系统字体和
+/// 桌面环境的文字缩放，跨平台也保持同样的相对效果。
+pub(crate) fn apply_font_scale(percent: u32) {
+    FONT_PROVIDER.with(|cell| {
+        let provider = cell.get_or_init(|| {
+            let provider = gtk::CssProvider::new();
+            gtk::style_context_add_provider_for_display(
+                &gtk::gdk::Display::default().expect("GTK 已初始化"),
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            provider
+        });
+        provider.load_from_string(&font_css(percent));
+    });
+}
+
+fn font_css(percent: u32) -> String {
+    if percent == 100 {
+        return String::new();
+    }
+    format!(":root {{ font-size: {}em; }}", f64::from(percent) / 100.0)
+}
+
 /// 「外观」分类收到的消息。
 #[derive(Debug)]
 pub(crate) enum AppearanceMsg {
@@ -97,6 +128,8 @@ pub(crate) enum AppearanceMsg {
     Theme(Gtk4Theme),
     /// 用户选了另一种强调色。
     Accent(Gtk4Accent),
+    /// 用户调整了字体缩放比例。
+    FontScale(u32),
     /// 用户选了另一种渲染器。
     Renderer(Gtk4Renderer),
     /// 页面显示出来了：读取 GTK 实际生效的渲染器。
@@ -109,6 +142,7 @@ pub(crate) struct AppearancePage {
     shell: Rc<Shell>,
     theme: Gtk4Theme,
     accent: Gtk4Accent,
+    font_scale: u32,
     renderer: Gtk4Renderer,
     /// 启动时读到的渲染器；用来判断「已回落」说的是本次启动实际生效的选择。
     initial_renderer: Gtk4Renderer,
@@ -116,6 +150,7 @@ pub(crate) struct AppearancePage {
     active_renderer: Option<String>,
     /// 同步控件时临时屏蔽信号。
     syncing: Rc<Cell<bool>>,
+    font_scale_row: adw::SpinRow,
     renderer_row: adw::ComboRow,
 }
 
@@ -186,6 +221,16 @@ impl AppearancePage {
             .set_selected(renderer_index(self.renderer));
         self.syncing.set(false);
         self.renderer_row.set_subtitle(&self.renderer_subtitle());
+    }
+
+    fn sync_font_scale_row(&self) {
+        let value = f64::from(self.font_scale);
+        if self.font_scale_row.value() == value {
+            return;
+        }
+        self.syncing.set(true);
+        self.font_scale_row.set_value(value);
+        self.syncing.set(false);
     }
 }
 
@@ -465,6 +510,14 @@ impl SimpleComponent for AppearancePage {
             },
 
             adw::PreferencesGroup {
+                set_title: "文字",
+                set_description: Some("调整界面文字大小。图标和间距不随字体缩放。"),
+
+                #[local_ref]
+                font_scale_row -> adw::SpinRow {},
+            },
+
+            adw::PreferencesGroup {
                 set_title: "渲染",
                 set_description: Some("选择界面使用的渲染方式。重启 Dacite 后生效。"),
 
@@ -480,11 +533,45 @@ impl SimpleComponent for AppearancePage {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let config = config_store::store().config();
-        let (theme, accent, renderer) = {
+        let (theme, accent, font_scale, renderer) = {
             let config = config.read();
-            (config.gtk4.theme, config.gtk4.accent, config.gtk4.renderer)
+            (
+                config.gtk4.theme,
+                config.gtk4.accent,
+                config.gtk4.font_scale,
+                config.gtk4.renderer,
+            )
         };
         let syncing = Rc::new(Cell::new(false));
+
+        let font_scale_row = adw::SpinRow::builder()
+            .title("字体大小")
+            .subtitle("百分比；100% 跟随系统文字大小")
+            .adjustment(&gtk::Adjustment::new(
+                f64::from(font_scale),
+                f64::from(FONT_SCALE_MIN),
+                f64::from(FONT_SCALE_MAX),
+                5.0,
+                10.0,
+                0.0,
+            ))
+            .climb_rate(1.0)
+            .digits(0)
+            .numeric(true)
+            .value(f64::from(font_scale))
+            .build();
+        font_scale_row.connect_value_notify({
+            let syncing = Rc::clone(&syncing);
+            let sender = sender.clone();
+            move |row| {
+                if syncing.get() {
+                    return;
+                }
+                let _ = sender
+                    .input_sender()
+                    .send(AppearanceMsg::FontScale(row.value().round() as u32));
+            }
+        });
 
         let renderer_row = adw::ComboRow::builder()
             .title("渲染器")
@@ -521,10 +608,12 @@ impl SimpleComponent for AppearancePage {
             shell,
             theme,
             accent,
+            font_scale,
             renderer,
             initial_renderer: renderer,
             active_renderer: None,
             syncing,
+            font_scale_row: font_scale_row.clone(),
             renderer_row: renderer_row.clone(),
         };
         let widgets = view_output!();
@@ -592,6 +681,18 @@ impl SimpleComponent for AppearancePage {
                     move |err| shell.global_toast(&format!("无法保存外观设置：{err:#}")),
                 );
             }
+            AppearanceMsg::FontScale(font_scale) => {
+                if self.font_scale == font_scale {
+                    return;
+                }
+                self.font_scale = font_scale;
+                apply_font_scale(font_scale);
+                let shell = self.shell.clone();
+                config_store::store().update(
+                    move |config| config.gtk4.font_scale = font_scale,
+                    move |err| shell.global_toast(&format!("无法保存外观设置：{err:#}")),
+                );
+            }
             AppearanceMsg::Renderer(renderer) => {
                 if self.renderer == renderer {
                     return;
@@ -629,6 +730,12 @@ impl SimpleComponent for AppearancePage {
                 if self.accent != accent {
                     self.accent = accent;
                     apply_accent(accent);
+                }
+                let font_scale = config.gtk4.font_scale;
+                if self.font_scale != font_scale {
+                    self.font_scale = font_scale;
+                    apply_font_scale(font_scale);
+                    self.sync_font_scale_row();
                 }
                 let renderer = config.gtk4.renderer;
                 if self.renderer != renderer {

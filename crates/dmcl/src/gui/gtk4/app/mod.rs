@@ -39,8 +39,8 @@ use crate::gui::gtk4::pages::download::common;
 use crate::gui::gtk4::pages::download::custom::CustomPage;
 use crate::gui::gtk4::pages::home::{HomeMsg, HomeOut, HomePage};
 use crate::gui::gtk4::pages::settings::{
-    apply_accent, apply_theme, InstanceMsg, InstanceOut, InstancePage, PreferencesMsg,
-    PreferencesPage, APPEARANCE_CSS, MODS_CSS,
+    apply_accent, apply_font_scale, apply_theme, InstanceMsg, InstanceOut, InstancePage,
+    PreferencesMsg, PreferencesPage, APPEARANCE_CSS, MODS_CSS,
 };
 use header::{Header, HeaderMsg, HeaderOut};
 use page_host::{PageHost, PageSlot};
@@ -590,10 +590,18 @@ pub(crate) fn run(loaded: LoadedConfig, startup_root: String) -> anyhow::Result<
     }
     let app = RelmApp::new("io.github.aout1145.DMCL").with_args(args);
     // 在构建窗口之前落到 libadwaita，避免先用系统样式画一帧再切换。
-    let theme = config_store::store().config().read().gtk4.theme;
-    let accent = config_store::store().config().read().gtk4.accent;
+    let (theme, accent, font_scale) = {
+        let config = config_store::store().config();
+        let config = config.read();
+        (
+            config.gtk4.theme,
+            config.gtk4.accent,
+            config.gtk4.font_scale,
+        )
+    };
     apply_theme(theme);
     apply_accent(accent);
+    apply_font_scale(font_scale);
     // 各模块自带自己的全局 CSS，这里统一挂上。
     for css in [
         header::CSS,

@@ -2,6 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// 字体缩放百分比的下限。
+pub const FONT_SCALE_MIN: u32 = 80;
+/// 字体缩放百分比的上限。
+pub const FONT_SCALE_MAX: u32 = 150;
+
 /// `gtk4.*` 段。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -10,6 +15,9 @@ pub struct Gtk4Config {
     pub theme: Gtk4Theme,
     /// 界面强调色。
     pub accent: Gtk4Accent,
+    /// 界面文字缩放百分比；100 表示跟随系统字号。
+    #[serde(deserialize_with = "deserialize_font_scale")]
+    pub font_scale: u32,
     /// 界面渲染器。
     pub renderer: Gtk4Renderer,
     /// 上次关闭时的窗口宽度。
@@ -25,6 +33,7 @@ impl Default for Gtk4Config {
         Self {
             theme: Gtk4Theme::System,
             accent: Gtk4Accent::FollowSystem,
+            font_scale: 100,
             renderer: Gtk4Renderer::Auto,
             window_width: 960,
             window_height: 640,
@@ -91,4 +100,18 @@ pub enum Gtk4Renderer {
     Vulkan,
     /// 软件渲染（Cairo）。
     Cairo,
+}
+
+fn deserialize_font_scale<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = u32::deserialize(deserializer)?;
+    if (FONT_SCALE_MIN..=FONT_SCALE_MAX).contains(&value) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "字体缩放比例必须在 {FONT_SCALE_MIN}% 到 {FONT_SCALE_MAX}% 之间"
+        )))
+    }
 }
