@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Config, ConfigWarning, LaunchConfig};
+use super::{Config, ConfigWarning, ConfigWarningAction, LaunchConfig};
 
 /// 系统钥匙串里区分 dmcl 凭据的服务名；用户名是配置里的账户键。
 const KEYRING_SERVICE: &str = "dmcl";
@@ -181,8 +181,11 @@ pub(super) fn validate_selection(
         if !accounts.contains_key(&name) {
             launch.account = None;
             warnings.push(ConfigWarning {
-                message: format!("配置项「launch.account」指向的账户不存在：{name}，已改为 null"),
-                detail: "请编辑配置选择已有账户".to_string(),
+                action: ConfigWarningAction::Repaired {
+                    key: "launch.account".to_string(),
+                    message: format!("指向的账户不存在：{name}，已改为未选择"),
+                },
+                reason: "请编辑配置选择已有账户".to_string(),
             });
         }
     }
@@ -338,7 +341,9 @@ mod tests {
         assert!(!config.accounts.contains_key("bad_type"));
         for key in ["accounts.missing_name", "accounts.bad_type"] {
             assert!(
-                warnings.iter().any(|warning| warning.message.contains(key)),
+                warnings
+                    .iter()
+                    .any(|warning| warning.key().is_some_and(|name| name.contains(key))),
                 "缺少 {key} 的警告: {warnings:?}"
             );
         }
@@ -351,7 +356,9 @@ mod tests {
         assert!(config.accounts.is_empty());
         assert_eq!(config.launch.account, None);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].message.contains("launch.account"));
+        assert!(warnings[0]
+            .key()
+            .is_some_and(|key| key.contains("launch.account")));
     }
 
     #[test]

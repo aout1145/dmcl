@@ -81,6 +81,7 @@ use dmcl_mcmeta::source::DownloadSource;
 use indexmap::IndexMap;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// 整份全局配置文档。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,18 +129,53 @@ pub struct ConfigError {
     pub warnings: Vec<ConfigWarning>,
 }
 
-/// 一条配置警告：主文字说处理结果，`detail` 小字说错误类型 / 细节。
+/// 一条配置警告：只描述出问题的位置、处理方式和原因，具体文案由前端拼接。
+///
+/// GUI 会把 `action` 渲染成「使用默认值 / 已忽略」之类的修复结果；CLI 在发现
+/// 警告后会中止执行，因此只说问题本身，不声称已经修复。
 #[derive(Debug, Clone)]
 pub struct ConfigWarning {
-    /// 主文字，例如「配置项「launch.window_width」使用默认值 854」。
-    pub message: String,
-    /// 小字，例如「值不合法：invalid value: integer `-1`, expected u32」。
-    pub detail: String,
+    pub action: ConfigWarningAction,
+    /// 底层错误原因，例如 `invalid value: integer `-1`, expected u32`。
+    pub reason: String,
 }
 
-impl std::fmt::Display for ConfigWarning {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}（{}）", self.message, self.detail)
+/// 配置警告的位置与处理方式。
+#[derive(Debug, Clone)]
+pub enum ConfigWarningAction {
+    /// 整份配置回退默认值。
+    WholeConfigDefault,
+    /// 实例配置不可用，回退到全局 `launch`。
+    InstanceFallback,
+    /// 配置段回退默认值。
+    SectionDefault { section: String },
+    /// 配置段已忽略。
+    SectionIgnored { section: String },
+    /// 配置项回退默认值。
+    FieldDefault { key: String, value: Value },
+    /// 配置项回退到全局值（实例配置）。
+    FieldGlobal { key: String, value: Value },
+    /// 不认识的配置项，已忽略。
+    FieldIgnored { key: String },
+    /// 无法解析的配置项，已忽略。
+    FieldInvalid { key: String },
+    /// 其它已修复的问题；`message` 是紧跟配置项名称的说明。
+    Repaired { key: String, message: String },
+}
+
+impl ConfigWarning {
+    /// 出问题的配置项 / 配置段；整份配置或实例级回退时为 `None`。
+    pub fn key(&self) -> Option<&str> {
+        match &self.action {
+            ConfigWarningAction::WholeConfigDefault | ConfigWarningAction::InstanceFallback => None,
+            ConfigWarningAction::SectionDefault { section }
+            | ConfigWarningAction::SectionIgnored { section } => Some(section),
+            ConfigWarningAction::FieldDefault { key, .. }
+            | ConfigWarningAction::FieldGlobal { key, .. }
+            | ConfigWarningAction::FieldIgnored { key }
+            | ConfigWarningAction::FieldInvalid { key }
+            | ConfigWarningAction::Repaired { key, .. } => Some(key),
+        }
     }
 }
 
@@ -157,10 +193,10 @@ impl std::fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 /// 「整份配置回退默认值」类的警告（读文件 / JSON 语法 / 顶层结构 / 整体校验）。
-fn whole_default_warning(detail: String) -> ConfigWarning {
+fn whole_default_warning(reason: String) -> ConfigWarning {
     ConfigWarning {
-        message: "整份配置使用默认值".to_string(),
-        detail,
+        action: ConfigWarningAction::WholeConfigDefault,
+        reason,
     }
 }
 
@@ -243,8 +279,8 @@ impl Config {
             // 默认值总能序列化成对象；真出意外就整体退回默认
             _ => {
                 warnings.push(ConfigWarning {
-                    message: "整份配置使用内置默认值".to_string(),
-                    detail: "无法展开默认配置".to_string(),
+                    action: ConfigWarningAction::WholeConfigDefault,
+                    reason: "无法展开默认配置".to_string(),
                 });
                 return (default, warnings);
             }
@@ -297,8 +333,10 @@ impl Config {
                 }
                 _ => {
                     warnings.push(ConfigWarning {
-                        message: format!("配置段「{section}」已忽略"),
-                        detail: "未知配置段".to_string(),
+                        action: ConfigWarningAction::SectionIgnored {
+                            section: section.clone(),
+                        },
+                        reason: "未知配置段".to_string(),
                     });
                 }
             }
@@ -487,8 +525,10 @@ where
 {
     let serde_json::Value::Object(entries) = body else {
         warnings.push(ConfigWarning {
-            message: format!("配置段「{section}」使用默认值"),
-            detail: "该段不是 JSON 对象".to_string(),
+            action: ConfigWarningAction::SectionDefault {
+                section: section.to_string(),
+            },
+            reason: "该段不是 JSON 对象".to_string(),
         });
         return fallback.clone();
     };
@@ -500,8 +540,10 @@ where
     for (field, raw) in entries {
         if !defaults.contains_key(&field) {
             warnings.push(ConfigWarning {
-                message: format!("配置项「{section}.{field}」已忽略"),
-                detail: "未知配置项".to_string(),
+                action: ConfigWarningAction::FieldIgnored {
+                    key: format!("{section}.{field}"),
+                },
+                reason: "未知配置项".to_string(),
             });
             continue;
         }
@@ -513,14 +555,20 @@ where
                 Ok(serde_json::Value::Object(object)) => current = object,
                 _ => {
                     warnings.push(ConfigWarning {
-                        message: format!("配置项「{section}.{field}」使用默认值 {fallback_value}"),
-                        detail: "值不合法：无法写回配置".to_string(),
+                        action: ConfigWarningAction::FieldDefault {
+                            key: format!("{section}.{field}"),
+                            value: fallback_value,
+                        },
+                        reason: "无法写回配置".to_string(),
                     });
                 }
             },
             Err(err) => warnings.push(ConfigWarning {
-                message: format!("配置项「{section}.{field}」使用默认值 {fallback_value}"),
-                detail: format!("值不合法：{err}"),
+                action: ConfigWarningAction::FieldDefault {
+                    key: format!("{section}.{field}"),
+                    value: fallback_value,
+                },
+                reason: err.to_string(),
             }),
         }
     }
@@ -540,8 +588,10 @@ where
 {
     let serde_json::Value::Object(entries) = body else {
         warnings.push(ConfigWarning {
-            message: format!("配置段「{section}」使用默认值"),
-            detail: "该段不是 JSON 对象".to_string(),
+            action: ConfigWarningAction::SectionDefault {
+                section: section.to_string(),
+            },
+            reason: "该段不是 JSON 对象".to_string(),
         });
         return fallback;
     };
@@ -552,8 +602,10 @@ where
                 table.insert(name, value);
             }
             Err(err) => warnings.push(ConfigWarning {
-                message: format!("配置项「{section}.{name}」已忽略"),
-                detail: format!("值不合法：{err}"),
+                action: ConfigWarningAction::FieldInvalid {
+                    key: format!("{section}.{name}"),
+                },
+                reason: err.to_string(),
             }),
         }
     }
@@ -672,7 +724,9 @@ mod tests {
         let (config, warnings) = Config::parse(r#"{"gtk4": {"theme": "sepia"}}"#);
         assert_eq!(config.gtk4.theme, Gtk4Theme::System);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].message.contains("gtk4.theme"));
+        assert!(warnings[0]
+            .key()
+            .is_some_and(|key| key.contains("gtk4.theme")));
     }
 
     #[test]
@@ -684,7 +738,9 @@ mod tests {
         let (config, warnings) = Config::parse(r#"{"gtk4": {"accent": "sepia"}}"#);
         assert_eq!(config.gtk4.accent, Gtk4Accent::FollowSystem);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].message.contains("gtk4.accent"));
+        assert!(warnings[0]
+            .key()
+            .is_some_and(|key| key.contains("gtk4.accent")));
     }
 
     #[test]
@@ -701,7 +757,9 @@ mod tests {
                 Config::parse(&format!(r#"{{"gtk4": {{"font_scale": {value}}}}}"#));
             assert_eq!(config.gtk4.font_scale, 100);
             assert_eq!(warnings.len(), 1);
-            assert!(warnings[0].message.contains("gtk4.font_scale"));
+            assert!(warnings[0]
+                .key()
+                .is_some_and(|key| key.contains("gtk4.font_scale")));
         }
     }
 
@@ -722,7 +780,9 @@ mod tests {
         let (config, warnings) = Config::parse(r#"{"gtk4": {"renderer": "d3d12"}}"#);
         assert_eq!(config.gtk4.renderer, Gtk4Renderer::Auto);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].message.contains("gtk4.renderer"));
+        assert!(warnings[0]
+            .key()
+            .is_some_and(|key| key.contains("gtk4.renderer")));
     }
 
     #[test]
@@ -738,7 +798,9 @@ mod tests {
         let (config, warnings) = Config::parse(r#"{"gtk4": {"window_width": -1}}"#);
         assert_eq!(config.gtk4.window_width, 960);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].message.contains("gtk4.window_width"));
+        assert!(warnings[0]
+            .key()
+            .is_some_and(|key| key.contains("gtk4.window_width")));
     }
 
     #[test]
@@ -763,15 +825,15 @@ mod tests {
         assert_eq!(config.launch.window_height, 720);
         assert_eq!(config.download.max_connections, 8);
         assert_eq!(warnings.len(), 2);
+        assert!(warnings.iter().any(|warning| warning
+            .key()
+            .is_some_and(|key| key.contains("launch.window_width"))));
+        assert!(warnings.iter().any(|warning| warning
+            .key()
+            .is_some_and(|key| key.contains("launch.max_memory"))));
         assert!(warnings
             .iter()
-            .any(|warning| warning.message.contains("launch.window_width")));
-        assert!(warnings
-            .iter()
-            .any(|warning| warning.message.contains("launch.max_memory")));
-        assert!(warnings
-            .iter()
-            .all(|warning| warning.detail.contains("值不合法")));
+            .all(|warning| warning.reason.contains("invalid value")));
     }
 
     #[test]
@@ -794,17 +856,21 @@ mod tests {
         assert!(!config.download.skip_music);
         assert_eq!(warnings.len(), 4);
         assert!(warnings.iter().any(|warning| {
-            warning.message.contains("account") && warning.detail.contains("未知配置段")
+            warning.key() == Some("account") && warning.reason == "未知配置段"
         }));
-        assert!(warnings
-            .iter()
-            .any(|warning| warning.message.contains("launch.java_configs")));
-        assert!(warnings
-            .iter()
-            .any(|warning| warning.message.contains("launch.minecraft_root_path")));
-        assert!(warnings
-            .iter()
-            .any(|warning| warning.message.contains("download.i_dont_need_music")));
+        assert!(warnings.iter().any(|warning| warning
+            .key()
+            .is_some_and(|key| key.contains("launch.java_configs"))));
+        assert!(warnings.iter().any(|warning| {
+            warning
+                .key()
+                .is_some_and(|key| key.contains("launch.minecraft_root_path"))
+        }));
+        assert!(warnings.iter().any(|warning| {
+            warning
+                .key()
+                .is_some_and(|key| key.contains("download.i_dont_need_music"))
+        }));
     }
 
     #[test]
@@ -936,8 +1002,10 @@ mod tests {
         let error = loaded.error.as_ref().expect("应当有警告");
         assert_eq!(error.path, path);
         assert_eq!(error.warnings.len(), 1);
-        assert!(error.warnings[0].message.contains("launch.window_width"));
-        assert!(error.warnings[0].detail.contains("值不合法"));
+        assert!(error.warnings[0]
+            .key()
+            .is_some_and(|key| key.contains("launch.window_width")));
+        assert!(error.warnings[0].reason.contains("invalid value"));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

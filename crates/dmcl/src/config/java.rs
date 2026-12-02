@@ -17,7 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 
-use super::{Config, ConfigWarning, LaunchConfig};
+use super::{Config, ConfigWarning, ConfigWarningAction, LaunchConfig};
 
 /// 表示「自动选择」的哨兵字符串。
 pub const JAVA_AUTOSELECT: &str = "autoselect";
@@ -124,8 +124,11 @@ fn validate_choice(
     let name = name.clone();
     *choice = JavaChoice::Auto;
     Some(ConfigWarning {
-        message: format!("配置项「{field}」指向的 Java 不存在：{name}，已改为 autoselect"),
-        detail: "请编辑配置选择已有 Java".to_string(),
+        action: ConfigWarningAction::Repaired {
+            key: field.to_string(),
+            message: format!("指向的 Java 不存在：{name}，已改为自动选择"),
+        },
+        reason: "请编辑配置选择已有 Java".to_string(),
     })
 }
 
@@ -548,7 +551,9 @@ mod tests {
         assert!(!config.javas.contains_key("bad"));
         for key in ["javas.old", "javas.bad"] {
             assert!(
-                warnings.iter().any(|warning| warning.message.contains(key)),
+                warnings
+                    .iter()
+                    .any(|warning| warning.key().is_some_and(|name| name.contains(key))),
                 "缺少 {key} 的警告: {warnings:?}"
             );
         }
@@ -559,13 +564,15 @@ mod tests {
         let (config, warnings) = Config::parse(r#"{"launch": {"java": "nope"}}"#);
         assert!(config.launch.java.is_auto());
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].message.contains("launch.java"));
+        assert!(warnings[0]
+            .key()
+            .is_some_and(|key| key.contains("launch.java")));
 
         let (config, warnings) = Config::parse(r#"{"download": {"java": "nope"}}"#);
         assert!(config.download.java.is_auto());
-        assert!(warnings
-            .iter()
-            .any(|warning| warning.message.contains("download.java")));
+        assert!(warnings.iter().any(|warning| warning
+            .key()
+            .is_some_and(|key| key.contains("download.java"))));
     }
 
     #[tokio::test]

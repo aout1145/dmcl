@@ -17,7 +17,7 @@ use anyhow::{anyhow, Context, Result};
 use clap::error::{ContextKind, ErrorKind};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
-use crate::config::{Config, ConfigError};
+use crate::config::{Config, ConfigError, ConfigWarning, ConfigWarningAction};
 
 use commands::account::login::LoginType;
 
@@ -113,6 +113,30 @@ fn translate_error(err: &clap::Error) -> Option<String> {
         )),
         ErrorKind::MissingSubcommand => Some("缺少子命令".to_string()),
         _ => None,
+    }
+}
+
+/// CLI 的警告主文案。
+///
+/// CLI 在发现配置警告后会中止执行，因此这里只描述问题，不说「已使用默认值」
+/// 之类的修复结果。
+pub(crate) fn warning_message(warning: &ConfigWarning) -> String {
+    match &warning.action {
+        ConfigWarningAction::WholeConfigDefault => "整份配置无法使用".to_string(),
+        ConfigWarningAction::InstanceFallback => "实例配置无法使用".to_string(),
+        ConfigWarningAction::SectionDefault { section } => {
+            format!("配置段「{section}」不合法")
+        }
+        ConfigWarningAction::SectionIgnored { section } => {
+            format!("不认识的配置段「{section}」")
+        }
+        ConfigWarningAction::FieldDefault { key, .. }
+        | ConfigWarningAction::FieldGlobal { key, .. } => {
+            format!("配置项「{key}」不合法")
+        }
+        ConfigWarningAction::FieldIgnored { key } => format!("不认识的配置项「{key}」"),
+        ConfigWarningAction::FieldInvalid { key } => format!("配置项「{key}」不合法"),
+        ConfigWarningAction::Repaired { key, .. } => format!("配置项「{key}」不可用"),
     }
 }
 
@@ -415,7 +439,7 @@ pub async fn dispatch(
 ) -> Result<()> {
     if let Some(error) = error {
         for warning in &error.warnings {
-            eprintln!("错误：{warning}");
+            eprintln!("错误：{}：{}", warning_message(warning), warning.reason);
         }
         return Err(error.into());
     }
@@ -539,6 +563,22 @@ mod tests {
                 "不该还有命令 {removed}: {names:?}"
             );
         }
+    }
+
+    #[test]
+    fn warning_text_does_not_claim_a_repair_was_applied() {
+        let warning = ConfigWarning {
+            action: ConfigWarningAction::FieldDefault {
+                key: "launch.window_width".to_string(),
+                value: serde_json::json!(854),
+            },
+            reason: "invalid value: integer `-1`, expected u32".to_string(),
+        };
+
+        assert_eq!(
+            warning_message(&warning),
+            "配置项「launch.window_width」不合法"
+        );
     }
 
     #[test]

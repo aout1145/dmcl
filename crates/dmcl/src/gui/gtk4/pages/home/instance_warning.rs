@@ -7,6 +7,7 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 
 use crate::config::ConfigError;
+use crate::gui::gtk4::app::config_warning::warning_message;
 
 /// 在启动链开始前弹一个模态确认框。
 ///
@@ -25,12 +26,12 @@ where
     let list = gtk::Box::new(gtk::Orientation::Vertical, 10);
     for warning in &error.warnings {
         let item = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let message = gtk::Label::new(Some(&warning.message));
+        let message = gtk::Label::new(Some(&warning_message(warning)));
         message.set_xalign(0.0);
         message.set_wrap(true);
         message.set_max_width_chars(48);
         message.add_css_class("heading");
-        let detail = gtk::Label::new(Some(&warning.detail));
+        let detail = gtk::Label::new(Some(&warning.reason));
         detail.set_xalign(0.0);
         detail.set_wrap(true);
         detail.set_max_width_chars(52);

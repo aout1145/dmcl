@@ -10,7 +10,7 @@
 //! 这里没有实例业务逻辑。
 
 pub(crate) mod config_store;
-mod config_warning;
+pub(crate) mod config_warning;
 mod header;
 pub(crate) mod page_host;
 mod renderer;

@@ -10,7 +10,7 @@ use dmcl_mcmeta::layout::absolute;
 use indexmap::IndexMap;
 use serde_json::Value;
 
-use super::{Config, ConfigWarning};
+use super::{Config, ConfigWarning, ConfigWarningAction};
 
 /// 内置根目录「当前目录」的名字。
 pub(super) const CURRENT_ROOT_NAME: &str = "当前目录";
@@ -44,8 +44,10 @@ pub(super) fn parse_roots(
 ) -> IndexMap<String, PathBuf> {
     let Value::Object(entries) = body else {
         warnings.push(ConfigWarning {
-            message: "配置段「minecraft_roots」使用默认值".to_string(),
-            detail: "该段不是 JSON 对象".to_string(),
+            action: ConfigWarningAction::SectionDefault {
+                section: "minecraft_roots".to_string(),
+            },
+            reason: "该段不是 JSON 对象".to_string(),
         });
         return default_roots();
     };
@@ -56,8 +58,10 @@ pub(super) fn parse_roots(
                 roots.insert(name, path);
             }
             Err(err) => warnings.push(ConfigWarning {
-                message: format!("配置项「minecraft_roots.{name}」已忽略"),
-                detail: format!("值不合法：{err}"),
+                action: ConfigWarningAction::FieldInvalid {
+                    key: format!("minecraft_roots.{name}"),
+                },
+                reason: err.to_string(),
             }),
         }
     }
@@ -74,8 +78,11 @@ pub(super) fn parse_root_name(
         body
     } else {
         warnings.push(ConfigWarning {
-            message: format!("配置项「minecraft_root」使用默认值 {fallback}"),
-            detail: "值不合法：需要字符串".to_string(),
+            action: ConfigWarningAction::FieldDefault {
+                key: "minecraft_root".to_string(),
+                value: fallback.clone(),
+            },
+            reason: "需要字符串".to_string(),
         });
         fallback
     }
@@ -240,8 +247,11 @@ impl Config {
         if self.minecraft_roots.is_empty() {
             self.minecraft_roots = default_roots();
             warnings.push(ConfigWarning {
-                message: "配置项「minecraft_roots」为空，已加入默认根目录".to_string(),
-                detail: format!(
+                action: ConfigWarningAction::Repaired {
+                    key: "minecraft_roots".to_string(),
+                    message: "为空，已加入默认根目录".to_string(),
+                },
+                reason: format!(
                     "默认根目录为 {CURRENT_ROOT_NAME} -> .minecraft、\
                      {OFFICIAL_ROOT_NAME} -> {}",
                     official_launcher_root().display()
@@ -260,11 +270,14 @@ impl Config {
                     .unwrap_or_default()
             };
             warnings.push(ConfigWarning {
-                message: format!(
-                    "配置项「minecraft_root」指向的根目录不存在：{}，改用「{fallback}」",
-                    self.minecraft_root
-                ),
-                detail: "请编辑配置选择已有根目录".to_string(),
+                action: ConfigWarningAction::Repaired {
+                    key: "minecraft_root".to_string(),
+                    message: format!(
+                        "指向的根目录不存在：{}，已改用「{fallback}」",
+                        self.minecraft_root
+                    ),
+                },
+                reason: "请编辑配置选择已有根目录".to_string(),
             });
             self.minecraft_root = fallback;
         }
@@ -324,9 +337,9 @@ mod tests {
         assert!(config.root_path("good").is_ok());
         assert!(config.root_path("bad").is_err());
         assert!(!config.minecraft_roots.contains_key(CURRENT_ROOT_NAME));
-        assert!(warnings
-            .iter()
-            .any(|warning| warning.message.contains("minecraft_roots.bad")));
+        assert!(warnings.iter().any(|warning| warning
+            .key()
+            .is_some_and(|key| key.contains("minecraft_roots.bad"))));
     }
 
     #[test]
@@ -340,7 +353,9 @@ mod tests {
         assert_eq!(config.minecraft_root, "a");
         assert_eq!(config.root_path("a").unwrap(), absolute("/a"));
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].message.contains("minecraft_root"));
+        assert!(warnings[0]
+            .key()
+            .is_some_and(|key| key.contains("minecraft_root")));
     }
 
     #[test]
@@ -522,7 +537,9 @@ mod tests {
         );
         assert_eq!(config.minecraft_root, CURRENT_ROOT_NAME);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].message.contains("minecraft_roots"));
+        assert!(warnings[0]
+            .key()
+            .is_some_and(|key| key.contains("minecraft_roots")));
     }
 
     #[test]

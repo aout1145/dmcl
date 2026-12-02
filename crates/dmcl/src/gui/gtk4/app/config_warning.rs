@@ -7,7 +7,9 @@ use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 
-use crate::config::{ConfigError, ConfigWarning};
+use serde_json::Value;
+
+use crate::config::{ConfigError, ConfigWarning, ConfigWarningAction};
 use crate::gui::gtk4::app::config_store;
 
 /// 配置警告卡片的全局样式。
@@ -43,6 +45,35 @@ fn show_result(parent: &gtk::Window, warnings: &[ConfigWarning], repaired: bool)
     dialog.present(Some(parent));
 }
 
+/// GUI 的警告主文案：GUI 会继续使用修复后的配置，所以这里说明处理结果。
+pub(crate) fn warning_message(warning: &ConfigWarning) -> String {
+    match &warning.action {
+        ConfigWarningAction::WholeConfigDefault => "整份配置使用默认值".to_string(),
+        ConfigWarningAction::InstanceFallback => "实例配置使用全局 launch".to_string(),
+        ConfigWarningAction::SectionDefault { section } => {
+            format!("配置段「{section}」使用默认值")
+        }
+        ConfigWarningAction::SectionIgnored { section } => format!("配置段「{section}」已忽略"),
+        ConfigWarningAction::FieldDefault { key, value } => {
+            format!("配置项「{key}」使用默认值 {}", value_text(value))
+        }
+        ConfigWarningAction::FieldGlobal { key, value } => {
+            format!("配置项「{key}」使用全局值 {}", value_text(value))
+        }
+        ConfigWarningAction::FieldIgnored { key } => format!("配置项「{key}」已忽略"),
+        ConfigWarningAction::FieldInvalid { key } => format!("配置项「{key}」不合法，已忽略"),
+        ConfigWarningAction::Repaired { key, message } => format!("配置项「{key}」{message}"),
+    }
+}
+
+/// JSON 值在文案里的显示：字符串不带引号，其余保持 JSON 形式。
+fn value_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
 fn warning_cards(warnings: &[ConfigWarning]) -> gtk::ScrolledWindow {
     relm4::view! {
         cards = gtk::Box {
@@ -52,6 +83,7 @@ fn warning_cards(warnings: &[ConfigWarning]) -> gtk::ScrolledWindow {
     }
 
     for warning in warnings {
+        let message = warning_message(warning);
         relm4::view! {
             card = gtk::Box {
                 set_orientation: gtk::Orientation::Vertical,
@@ -59,7 +91,7 @@ fn warning_cards(warnings: &[ConfigWarning]) -> gtk::ScrolledWindow {
                 add_css_class: "dmcl-config-warning-card",
 
                 gtk::Label {
-                    set_label: &warning.message,
+                    set_label: &message,
                     set_xalign: 0.0,
                     set_wrap: true,
                     set_max_width_chars: 48,
@@ -67,7 +99,7 @@ fn warning_cards(warnings: &[ConfigWarning]) -> gtk::ScrolledWindow {
                 },
 
                 gtk::Label {
-                    set_label: &warning.detail,
+                    set_label: &warning.reason,
                     set_xalign: 0.0,
                     set_wrap: true,
                     set_max_width_chars: 52,
@@ -89,4 +121,44 @@ fn warning_cards(warnings: &[ConfigWarning]) -> gtk::ScrolledWindow {
         },
     }
     scroll
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn field_defaults_are_composed_in_the_gui() {
+        let warning = ConfigWarning {
+            action: ConfigWarningAction::FieldDefault {
+                key: "launch.window_width".to_string(),
+                value: json!(854),
+            },
+            reason: "invalid value: integer `-1`, expected u32".to_string(),
+        };
+
+        assert_eq!(
+            warning_message(&warning),
+            "配置项「launch.window_width」使用默认值 854"
+        );
+        assert_eq!(warning.reason, "invalid value: integer `-1`, expected u32");
+    }
+
+    #[test]
+    fn string_values_are_shown_without_json_quotes() {
+        let warning = ConfigWarning {
+            action: ConfigWarningAction::FieldDefault {
+                key: "gtk4.renderer".to_string(),
+                value: json!("auto"),
+            },
+            reason: "unknown variant".to_string(),
+        };
+
+        assert_eq!(
+            warning_message(&warning),
+            "配置项「gtk4.renderer」使用默认值 auto"
+        );
+    }
 }

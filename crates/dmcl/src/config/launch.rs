@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     account, instance::instance_config_path, java, AccountConfig, Config, ConfigError,
-    ConfigWarning, JavaChoice, JavaConfigs,
+    ConfigWarning, ConfigWarningAction, JavaChoice, JavaConfigs,
 };
 
 /// 快速游玩的目标类型。
@@ -174,14 +174,14 @@ impl Config {
         }
     }
 
-    fn instance_read_failure(&self, path: PathBuf, detail: String) -> LoadedInstanceConfig {
+    fn instance_read_failure(&self, path: PathBuf, reason: String) -> LoadedInstanceConfig {
         LoadedInstanceConfig {
             launch: self.launch.clone(),
             error: Some(ConfigError {
                 path,
                 warnings: vec![ConfigWarning {
-                    message: "实例配置使用全局 launch".to_string(),
-                    detail,
+                    action: ConfigWarningAction::InstanceFallback,
+                    reason,
                 }],
             }),
         }
@@ -195,16 +195,16 @@ impl Config {
             Ok(value) => value,
             Err(err) => {
                 warnings.push(ConfigWarning {
-                    message: "实例配置使用全局 launch".to_string(),
-                    detail: format!("无法解析实例配置 JSON：{err}"),
+                    action: ConfigWarningAction::InstanceFallback,
+                    reason: format!("无法解析实例配置 JSON：{err}"),
                 });
                 return instance_result(launch, path, warnings);
             }
         };
         let serde_json::Value::Object(sections) = value else {
             warnings.push(ConfigWarning {
-                message: "实例配置使用全局 launch".to_string(),
-                detail: "实例配置的顶层不是 JSON 对象".to_string(),
+                action: ConfigWarningAction::InstanceFallback,
+                reason: "实例配置的顶层不是 JSON 对象".to_string(),
             });
             return instance_result(launch, path, warnings);
         };
@@ -216,16 +216,20 @@ impl Config {
                 "instance" => continue,
                 _ => {
                     warnings.push(ConfigWarning {
-                        message: format!("配置项「{section}」已忽略"),
-                        detail: "实例配置只支持 launch / instance".to_string(),
+                        action: ConfigWarningAction::SectionIgnored {
+                            section: section.clone(),
+                        },
+                        reason: "实例配置只支持 launch / instance".to_string(),
                     });
                     continue;
                 }
             }
             let serde_json::Value::Object(entries) = body else {
                 warnings.push(ConfigWarning {
-                    message: "配置项「launch」使用全局值".to_string(),
-                    detail: "该段不是 JSON 对象".to_string(),
+                    action: ConfigWarningAction::SectionDefault {
+                        section: "launch".to_string(),
+                    },
+                    reason: "该段不是 JSON 对象".to_string(),
                 });
                 continue;
             };
@@ -235,16 +239,20 @@ impl Config {
                     Ok(serde_json::Value::Object(object)) => object,
                     _ => {
                         warnings.push(ConfigWarning {
-                            message: "配置项「launch」使用全局值".to_string(),
-                            detail: "无法展开全局 launch".to_string(),
+                            action: ConfigWarningAction::SectionDefault {
+                                section: "launch".to_string(),
+                            },
+                            reason: "无法展开全局 launch".to_string(),
                         });
                         break;
                     }
                 };
                 if !candidate.contains_key(&field) {
                     warnings.push(ConfigWarning {
-                        message: format!("配置项「launch.{field}」已忽略"),
-                        detail: "未知配置项".to_string(),
+                        action: ConfigWarningAction::FieldIgnored {
+                            key: format!("launch.{field}"),
+                        },
+                        reason: "未知配置项".to_string(),
                     });
                     continue;
                 }
@@ -253,8 +261,11 @@ impl Config {
                 match serde_json::from_value::<LaunchConfig>(serde_json::Value::Object(candidate)) {
                     Ok(value) => launch = value,
                     Err(err) => warnings.push(ConfigWarning {
-                        message: format!("配置项「launch.{field}」使用全局值 {fallback}"),
-                        detail: format!("值不合法：{err}"),
+                        action: ConfigWarningAction::FieldGlobal {
+                            key: format!("launch.{field}"),
+                            value: fallback,
+                        },
+                        reason: err.to_string(),
                     }),
                 }
             }
@@ -513,18 +524,16 @@ mod tests {
         assert_eq!(loaded.launch.max_memory, Some(3000));
         assert_eq!(loaded.launch.window_width, 1200);
         let error = loaded.error.as_ref().expect("应当有警告");
+        assert!(error.warnings.iter().any(|warning| warning
+            .key()
+            .is_some_and(|key| key.contains("launch.max_memory"))));
+        assert!(error.warnings.iter().any(|warning| warning
+            .key()
+            .is_some_and(|key| key.contains("launch.unknown"))));
         assert!(error
             .warnings
             .iter()
-            .any(|warning| warning.message.contains("launch.max_memory")));
-        assert!(error
-            .warnings
-            .iter()
-            .any(|warning| warning.message.contains("launch.unknown")));
-        assert!(error
-            .warnings
-            .iter()
-            .any(|warning| warning.message.contains("download")));
+            .any(|warning| warning.key().is_some_and(|key| key.contains("download"))));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
