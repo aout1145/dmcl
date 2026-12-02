@@ -292,7 +292,7 @@ impl SimpleComponent for AppearancePage {
 
             adw::PreferencesGroup {
                 set_title: "强调色",
-                set_description: Some("「跟随系统」使用桌面环境设置的强调色。"),
+                set_description: Some("选择界面使用的强调色。"),
 
                 adw::PreferencesRow {
                     set_activatable: false,
