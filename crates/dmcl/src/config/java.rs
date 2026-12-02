@@ -26,7 +26,7 @@ pub const JAVA_AUTOSELECT: &str = "autoselect";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JavaConfig {
-    /// java 可执行文件。
+    /// java / javaw 可执行文件所在的目录。
     pub path: PathBuf,
     /// 大版本号（`1.8` ⇒ 8，`17.0.2` ⇒ 17）。
     pub major: u32,
@@ -38,7 +38,7 @@ impl JavaConfig {
     /// 转成 `dmcl-launch` 只认识的运行时信息。
     pub(crate) fn option(&self) -> JavaOption {
         JavaOption {
-            path: self.path.clone(),
+            path: dmcl_java::executable(&self.path),
             major: self.major,
             arch: self.arch,
         }
@@ -149,14 +149,15 @@ pub(super) fn validate_download_selection(
         .collect()
 }
 
-/// 手动指定 Java 时，路径必须仍然存在；选择阶段只检查文件，不执行 Java。
+/// 手动指定 Java 时，目录里的可执行文件必须仍然存在；选择阶段只检查文件，不执行 Java。
 pub(crate) fn ensure_java_path(name: &str, java: &JavaConfig) -> Result<()> {
-    if java.path.is_file() {
+    let executable = dmcl_java::executable(&java.path);
+    if executable.is_file() {
         Ok(())
     } else {
         Err(anyhow!(
             "Java 配置项「{name}」的可执行文件不存在：{}，请重新搜索 Java",
-            java.path.display()
+            executable.display()
         ))
     }
 }
@@ -167,7 +168,14 @@ pub fn configs_from_details(details: Vec<JavaDetails>) -> JavaConfigs {
     for details in details {
         let name = unique_java_name(&configs, &details);
         let JavaOption { path, major, arch } = details.option;
-        configs.insert(name, JavaConfig { path, major, arch });
+        configs.insert(
+            name,
+            JavaConfig {
+                path: dmcl_java::java_dir(&path),
+                major,
+                arch,
+            },
+        );
     }
     configs
 }
@@ -319,7 +327,7 @@ pub(crate) async fn invalid_java_names(javas: &JavaConfigs) -> Vec<String> {
 
 /// 配置项名字：`{type}-{os}-{arch}-{version}-{hash}`。
 ///
-/// `hash` 是规范化可执行文件路径的 SHA-1 前 4 字节，用来区分同版本、同平台但安装
+/// `hash` 是规范化目录路径的 SHA-1 前 4 字节，用来区分同版本、同平台但安装
 /// 在不同路径的 Java。
 fn config_name(java: &JavaDetails) -> String {
     format!(
@@ -328,7 +336,7 @@ fn config_name(java: &JavaDetails) -> String {
         Os::current().mc_name(),
         java.option.arch.name(),
         java.version_str,
-        path_hash(&java.option.path)
+        path_hash(&dmcl_java::java_dir(&java.option.path))
     )
 }
 
@@ -355,7 +363,7 @@ fn named_java(name: &str, configs: &JavaConfigs) -> Result<JavaOption> {
 pub(crate) fn configured_java(required_major: u32, configs: &JavaConfigs) -> Option<JavaOption> {
     let options: Vec<JavaOption> = configs
         .values()
-        .filter(|java| java.path.is_file())
+        .filter(|java| dmcl_java::executable(&java.path).is_file())
         .map(JavaConfig::option)
         .collect();
     auto_select_java(required_major, &options)
@@ -446,7 +454,8 @@ mod tests {
 
     fn file_entry(dir: &Path, name: &str, major: u32) -> JavaConfig {
         let path = dir.join(name);
-        std::fs::write(&path, b"").unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join(dmcl_java::JAVA_EXECUTABLE), b"").unwrap();
         JavaConfig {
             path,
             major,
@@ -491,8 +500,8 @@ mod tests {
     fn javas_keep_the_file_order() {
         let text = r#"{
             "javas": {
-                "b": { "path": "/b/java", "major": 21, "arch": "aarch64" },
-                "a": { "path": "/a/java", "major": 17, "arch": "x86_64" }
+                "b": { "path": "/b", "major": 21, "arch": "aarch64" },
+                "a": { "path": "/a", "major": 17, "arch": "x86_64" }
             }
         }"#;
         let (config, warnings) = Config::parse(text);
@@ -516,7 +525,7 @@ mod tests {
         assert_eq!(
             reloaded.javas.get("b"),
             Some(&JavaConfig {
-                path: PathBuf::from("/b/java"),
+                path: PathBuf::from("/b"),
                 major: 21,
                 arch: Arch::Aarch64,
             })
@@ -571,11 +580,11 @@ mod tests {
 
         assert_eq!(
             JavaResolver::resolve(&resolver, 17).await.unwrap().path,
-            dir.join("seventeen")
+            dir.join("seventeen").join(dmcl_java::JAVA_EXECUTABLE)
         );
         assert_eq!(
             JavaResolver::resolve(&resolver, 8).await.unwrap().path,
-            dir.join("eight")
+            dir.join("eight").join(dmcl_java::JAVA_EXECUTABLE)
         );
 
         std::fs::remove_dir_all(dir).unwrap();
@@ -605,7 +614,7 @@ mod tests {
         // 显式指定就不按版本要求改选，即使 8 低于要求。
         assert_eq!(
             JavaResolver::resolve(&resolver, 17).await.unwrap().path,
-            dir.join("eight")
+            dir.join("eight").join(dmcl_java::JAVA_EXECUTABLE)
         );
 
         std::fs::remove_dir_all(dir).unwrap();
@@ -687,23 +696,23 @@ mod tests {
     #[test]
     fn merge_keeps_manual_names_and_deduplicates_by_path() {
         let mut javas = JavaConfigs::from([
-            ("manual".to_string(), entry("/manual/java", 17)),
-            ("same".to_string(), entry("/old/java", 11)),
+            ("manual".to_string(), entry("/manual", 17)),
+            ("same".to_string(), entry("/old", 11)),
         ]);
 
         let found = JavaConfigs::from([
-            ("jdk17-hash".to_string(), entry("/jdk17/bin/java", 21)),
-            ("manual-hash".to_string(), entry("/manual/java", 21)),
-            ("manual".to_string(), entry("/manual/java", 21)),
-            ("same".to_string(), entry("/new/java", 17)),
+            ("jdk17-hash".to_string(), entry("/jdk17/bin", 21)),
+            ("manual-hash".to_string(), entry("/manual", 21)),
+            ("manual".to_string(), entry("/manual", 21)),
+            ("same".to_string(), entry("/new", 17)),
         ]);
 
         assert_eq!(merge_javas(&mut javas, &found), 1);
         assert_eq!(javas.len(), 3);
         assert!(!javas.contains_key("manual-hash"));
-        assert_eq!(javas.get("manual"), Some(&entry("/manual/java", 21)));
-        assert_eq!(javas.get("same"), Some(&entry("/new/java", 17)));
-        assert_eq!(javas.get("jdk17-hash"), Some(&entry("/jdk17/bin/java", 21)));
+        assert_eq!(javas.get("manual"), Some(&entry("/manual", 21)));
+        assert_eq!(javas.get("same"), Some(&entry("/new", 17)));
+        assert_eq!(javas.get("jdk17-hash"), Some(&entry("/jdk17/bin", 21)));
     }
 
     #[test]

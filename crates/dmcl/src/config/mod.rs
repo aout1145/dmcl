@@ -19,7 +19,7 @@
 //!   "accounts": { "steve": { "type": "offline", "username": "Steve" } },
 //!   "javas": {
 //!     "jdk-17": {
-//!       "path": "/usr/lib/jvm/java-17/bin/java",
+//!       "path": "/usr/lib/jvm/java-17/bin",
 //!       "major": 17,
 //!       "arch": "x86_64"
 //!     }
@@ -620,7 +620,7 @@ mod tests {
             },
             "javas": {
                 "jdk": {
-                    "path": "/usr/lib/jvm/java-17/bin/java",
+                    "path": "/usr/lib/jvm/java-17/bin",
                     "major": 17,
                     "arch": "x86_64"
                 }
@@ -651,7 +651,7 @@ mod tests {
         assert_eq!(
             config.javas.get("jdk"),
             Some(&JavaConfig {
-                path: PathBuf::from("/usr/lib/jvm/java-17/bin/java"),
+                path: PathBuf::from("/usr/lib/jvm/java-17/bin"),
                 major: 17,
                 arch: dmcl_mcmeta::os::Arch::X86_64,
             })

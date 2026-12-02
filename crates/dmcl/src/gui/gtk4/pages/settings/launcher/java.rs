@@ -504,10 +504,10 @@ fn show(
     };
     let initial_path = initial_java
         .as_ref()
-        .map(|java| java.path.clone())
+        .map(|java| dmcl_java::executable(&java.path).display().to_string())
         .unwrap_or_default();
     let initial_detected = initial_java.as_ref().map(|java| Detected {
-        path: absolute(&java.path),
+        path: absolute(dmcl_java::executable(&java.path)),
         major: java.major,
         arch: java.arch,
         details: initial_details,
@@ -546,7 +546,7 @@ fn show(
                     add = &adw::PreferencesGroup {
                         add: path_row = &adw::EntryRow {
                             set_title: "可执行文件",
-                            set_text: &initial_path.display().to_string(),
+                            set_text: &initial_path,
                         },
                     },
                 },
@@ -802,9 +802,10 @@ fn pick_java(
 
 /// 路径是否已经被列表里的另一个 Java 占用。
 fn duplicate_java(javas: &[(String, JavaConfig)], original: Option<&str>, path: &Path) -> bool {
+    let dir = dmcl_java::java_dir(path);
     javas
         .iter()
-        .any(|(name, java)| Some(name.as_str()) != original && same_java_path(&java.path, path))
+        .any(|(name, java)| Some(name.as_str()) != original && same_java_path(&java.path, &dir))
 }
 
 /// 清空探测结果并作废处理中的探测。
@@ -818,14 +819,15 @@ fn reset_probe(state: &Rc<RefCell<ProbeState>>) {
 
 /// 当前路径是否已经探测过、或正在探测。
 fn tracks_path(state: &ProbeState, path: &std::path::Path) -> bool {
+    let dir = dmcl_java::java_dir(path);
     state
         .detected
         .as_ref()
-        .is_some_and(|detected| same_java_path(&detected.path, path))
+        .is_some_and(|detected| same_java_path(&dmcl_java::java_dir(&detected.path), &dir))
         || state
             .in_flight
             .as_ref()
-            .is_some_and(|in_flight| same_java_path(in_flight, path))
+            .is_some_and(|in_flight| same_java_path(&dmcl_java::java_dir(in_flight), &dir))
 }
 
 /// 探测可执行文件；成功后写入状态，并可选地触发保存。
@@ -985,12 +987,13 @@ fn validate(
     let Some(detected) = detected else {
         return Err("请先检测该 Java。".to_string());
     };
-    if !same_java_path(&detected.path, &path) {
+    let dir = dmcl_java::java_dir(&path);
+    if !same_java_path(&dmcl_java::java_dir(&detected.path), &dir) {
         return Err("请先检测该 Java。".to_string());
     }
 
     Ok(JavaConfig {
-        path,
+        path: dir,
         major: detected.major,
         arch: detected.arch,
     })
@@ -1148,7 +1151,9 @@ impl FactoryComponent for JavaRow {
         _index: &DynamicIndex,
         _sender: FactorySender<Self>,
     ) -> Self {
-        let subtitle = absolute(&java.path).display().to_string();
+        let subtitle = absolute(dmcl_java::executable(&java.path))
+            .display()
+            .to_string();
         let state = match details {
             Some(details) => RowInfo::Ready(details),
             None => RowInfo::Pending,
@@ -1275,7 +1280,7 @@ mod tests {
         let file = dir.join("dmcl-java-duplicate");
         std::fs::write(&file, b"").unwrap();
         let text = file.display().to_string();
-        let javas = vec![("a".to_string(), java(&text, 17))];
+        let javas = vec![("a".to_string(), java(&dir.display().to_string(), 17))];
         let path = entry_path(&text);
 
         assert!(duplicate_java(&javas, None, &path));
@@ -1300,7 +1305,7 @@ mod tests {
         std::fs::write(&file, b"").unwrap();
         let detected = detected(&file, 17);
         let text = file.display().to_string();
-        let javas = vec![("a".to_string(), java(&text, 17))];
+        let javas = vec![("a".to_string(), java(&dir.display().to_string(), 17))];
 
         let error = validate(None, &text, Some(&detected), &javas).unwrap_err();
         assert!(error.contains("另一个 Java"), "{error}");
@@ -1347,7 +1352,7 @@ mod tests {
 
         let detected = detected(&file, 17);
         let java = validate(None, &text, Some(&detected), &[]).unwrap();
-        assert_eq!(java.path, entry_path(&text));
+        assert_eq!(java.path, dir);
         assert_eq!(java.major, 17);
         assert_eq!(java.arch, Arch::X86_64);
 

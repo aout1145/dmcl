@@ -68,7 +68,7 @@ impl JavaInstalledHook for GuiJavaInstalledHook {
         let found = JavaConfigs::from([(
             name,
             JavaConfig {
-                path: details.option.path.clone(),
+                path: dmcl_java::java_dir(&details.option.path),
                 major: details.option.major,
                 arch: details.option.arch,
             },

@@ -10,6 +10,7 @@ Java 选择由调用者实现 `JavaResolver`，JRE 下载参数由 `JavaRuntimeO
 
 ```text
 option.rs    JavaOption / JavaDetails
+executable.rs JAVA_EXECUTABLE（Windows 上是 javaw.exe）与目录换算
 probe.rs     执行 java、解析版本横幅 / 大版本
 roots.rs     default_java_roots / official_runtime_root
 scan.rs      find_java / auto_select_java
@@ -19,6 +20,13 @@ jre.rs       Mojang JRE 安装（raw / lzma）与组件选择
 ```
 
 ## 设计意图
+
+### 可执行文件名
+
+实际执行的可执行文件名由 `JAVA_EXECUTABLE` 决定：Windows 上是 `javaw.exe`，其它平台是
+`java`。Windows 的 `java.exe` 是控制台子系统程序，从没有控制台的窗口程序启动时会新建
+一个控制台窗口；`javaw.exe` 不会，输出仍能被管道或文件重定向捕获。配置里存的是可执行
+文件所在的目录，执行时再拼文件名。
 
 ### 只解析，不产生副作用
 

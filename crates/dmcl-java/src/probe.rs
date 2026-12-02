@@ -9,18 +9,25 @@ use dmcl_mcmeta::os::Arch;
 use crate::option::{JavaDetails, JavaOption};
 
 pub(crate) async fn probe(path: PathBuf) -> Result<JavaDetails> {
-    let mut command = tokio::process::Command::new(&path);
+    // 调用者可能给目录（配置）或可执行文件（扫描 / 安装 / 手动选择）。
+    let dir = crate::java_dir(&path);
+    let executable = if path.is_file() {
+        crate::executable::preferred_executable(&path)
+    } else {
+        crate::executable(&dir)
+    };
+    let mut command = tokio::process::Command::new(&executable);
     command
         .arg("-XshowSettings:properties")
         .arg("-version")
         .kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(10), command.output())
         .await
-        .map_err(|_| anyhow!("探测 {} 超时", path.display()))?
+        .map_err(|_| anyhow!("探测 {} 超时", executable.display()))?
         .with_context(|| {
             format!(
                 "无法执行 {} -XshowSettings:properties -version",
-                path.display()
+                executable.display()
             )
         })?;
 
@@ -58,10 +65,14 @@ pub(crate) async fn probe(path: PathBuf) -> Result<JavaDetails> {
     })?;
 
     let java_home = property("java.home = ");
-    let is_jdk = has_javac(&path, &java_home);
+    let is_jdk = has_javac(&dir, &java_home);
 
     Ok(JavaDetails {
-        option: JavaOption { path, major, arch },
+        option: JavaOption {
+            path: executable,
+            major,
+            arch,
+        },
         type_,
         version_str,
         vendor: property("java.vendor = "),
@@ -77,12 +88,12 @@ fn banner_line(raw: &str) -> Option<&str> {
     })
 }
 
-/// 可执行文件旁边（或 `java.home` 的 bin 里）是否有 `javac`。
+/// 可执行文件所在目录（或 `java.home` 的 bin 里）是否有 `javac`。
 ///
 /// JDK 8 的 `java.home` 指向 `<jdk>/jre`，所以要同时看上一级的 `bin`。
-fn has_javac(java: &Path, java_home: &str) -> bool {
+fn has_javac(dir: &Path, java_home: &str) -> bool {
     let javac = if cfg!(windows) { "javac.exe" } else { "javac" };
-    if java.with_file_name(javac).is_file() {
+    if dir.join(javac).is_file() {
         return true;
     }
     if java_home.is_empty() {

@@ -11,7 +11,7 @@ use crate::config::JavaConfig;
 pub(crate) fn summary(java: &JavaConfig) -> String {
     format!(
         "{}（Java {} / {}）",
-        java.path.display(),
+        dmcl_java::executable(&java.path).display(),
         java.major,
         java.arch.name()
     )

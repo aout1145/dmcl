@@ -12,6 +12,7 @@
 //! [`JreInstallRequest`] 传入；自动安装成功后的配置写回由调用者实现
 //! [`JavaInstalledHook`]。
 
+mod executable;
 mod jre;
 mod option;
 mod probe;
@@ -20,6 +21,7 @@ mod roots;
 mod runtime;
 mod scan;
 
+pub use executable::{executable, java_dir, JAVA_EXECUTABLE};
 pub use jre::{
     fetch_jre_runtime_manifest, install_jre, resolve_jre_component, runtime_dir, JreAutoInstall,
     JreComponent, JreFileFormat, JreInstallRequest, JreInstalled,

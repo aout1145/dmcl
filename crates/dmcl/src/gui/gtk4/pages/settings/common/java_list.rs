@@ -260,7 +260,9 @@ pub(crate) fn java_label(entry: &JavaEntry) -> String {
 
 /// Java 可执行文件的绝对路径，显示在选项下方。
 fn java_path(entry: &JavaEntry) -> String {
-    absolute(&entry.java.path).display().to_string()
+    absolute(dmcl_java::executable(&entry.java.path))
+        .display()
+        .to_string()
 }
 
 fn index_for_choice(javas: &[JavaEntry], choice: &JavaChoice) -> u32 {
@@ -295,7 +297,7 @@ mod tests {
         JavaEntry {
             name: name.to_string(),
             java: JavaConfig {
-                path: PathBuf::from(format!("/jvm/{name}/bin/java")),
+                path: PathBuf::from(format!("/jvm/{name}/bin")),
                 major,
                 arch: Arch::X86_64,
             },

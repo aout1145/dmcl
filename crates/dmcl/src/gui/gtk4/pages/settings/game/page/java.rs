@@ -152,7 +152,7 @@ fn auto_java_subtitle(group: &JavaGroup, view: GroupView<'_>) -> String {
     group
         .javas()
         .iter()
-        .find(|entry| same_java_path(&entry.java.path, &java.path))
+        .find(|entry| same_java_path(&dmcl_java::executable(&entry.java.path), &java.path))
         .map(java_label)
         .unwrap_or_else(|| format!("Java {}（{}）", java.major, java.arch.name()))
 }

@@ -32,10 +32,11 @@ pub struct JavaDetails {
 }
 
 impl JavaDetails {
-    /// 探测一个 java 可执行文件。
+    /// 探测一个 java 可执行文件，或它所在的目录。
     ///
     /// 用 `-XshowSettings:properties -version`：一次调用既能拿到版本横幅，又能拿到
-    /// `os.arch`（`java -version` 给不出 `x86_64` 这种信息）。
+    /// `os.arch`（`java -version` 给不出 `x86_64` 这种信息）。Windows 上实际执行
+    /// `javaw.exe`（同目录存在时），避免没有控制台的 GUI 进程弹出控制台窗口。
     pub async fn probe(path: impl Into<PathBuf>) -> Result<Self> {
         crate::probe::probe(path.into()).await
     }

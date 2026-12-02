@@ -99,7 +99,8 @@ mod tests {
 
     fn file_entry(dir: &Path, name: &str, major: u32) -> crate::config::JavaConfig {
         let path = dir.join(name);
-        std::fs::write(&path, b"").unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join(dmcl_java::JAVA_EXECUTABLE), b"").unwrap();
         crate::config::JavaConfig {
             path,
             major,
@@ -122,14 +123,20 @@ mod tests {
             configs: configs.clone(),
         };
         let selected = JavaResolver::resolve(&auto, 17).await.unwrap();
-        assert_eq!(selected.path, dir.join("seventeen"));
+        assert_eq!(
+            selected.path,
+            dir.join("seventeen").join(dmcl_java::JAVA_EXECUTABLE)
+        );
 
         let named = ConfigJavaResolver {
             choice: JavaChoice::Named("twentyone".into()),
             configs,
         };
         let selected = JavaResolver::resolve(&named, 8).await.unwrap();
-        assert_eq!(selected.path, dir.join("twentyone"));
+        assert_eq!(
+            selected.path,
+            dir.join("twentyone").join(dmcl_java::JAVA_EXECUTABLE)
+        );
 
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -156,7 +163,7 @@ mod tests {
 
         // 21 的路径不存在，只能选仍然存在的 17
         let selected = JavaResolver::resolve(&resolver, 21).await.unwrap();
-        assert_eq!(selected.path, valid.path);
+        assert_eq!(selected.path, dmcl_java::executable(&valid.path));
 
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -225,7 +232,10 @@ mod tests {
         };
 
         let option = JavaResolver::resolve(&java, 17).await.unwrap();
-        assert_eq!(option.path, dir.join("jdk"));
+        assert_eq!(
+            option.path,
+            dir.join("jdk").join(dmcl_java::JAVA_EXECUTABLE)
+        );
         assert_eq!(option.major, 17);
         assert_eq!(option.arch, Arch::X86_64);
 

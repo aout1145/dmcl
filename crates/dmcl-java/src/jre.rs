@@ -641,11 +641,11 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 fn java_executable(target: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {
         // macOS 的运行时是一个 .app bundle。
-        target.join("jre.bundle/Contents/Home/bin/java")
-    } else if cfg!(windows) {
-        target.join("bin/java.exe")
+        target
+            .join("jre.bundle/Contents/Home/bin")
+            .join(crate::JAVA_EXECUTABLE)
     } else {
-        target.join("bin/java")
+        target.join("bin").join(crate::JAVA_EXECUTABLE)
     }
 }
 
@@ -838,13 +838,11 @@ mod tests {
         }
     }
 
-    fn java_name() -> &'static str {
+    fn java_name() -> String {
         if cfg!(target_os = "macos") {
-            "jre.bundle/Contents/Home/bin/java"
-        } else if cfg!(windows) {
-            "bin/java.exe"
+            format!("jre.bundle/Contents/Home/bin/{}", crate::JAVA_EXECUTABLE)
         } else {
-            "bin/java"
+            format!("bin/{}", crate::JAVA_EXECUTABLE)
         }
     }
 

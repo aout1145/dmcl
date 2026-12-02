@@ -8,7 +8,7 @@ use walkdir::WalkDir;
 
 use crate::option::{JavaDetails, JavaOption};
 
-/// 扫描目录里的 `java` 可执行文件，返回探测成功的详细信息。
+/// 扫描目录里的 Java 可执行文件（Windows 上是 `javaw.exe`），返回探测成功的详细信息。
 ///
 /// **只返回结果，不写配置**；扫不到或全部探测失败时返回空列表。
 pub async fn find_java(roots: &[impl AsRef<Path>]) -> Vec<JavaDetails> {
@@ -21,7 +21,7 @@ pub async fn find_java(roots: &[impl AsRef<Path>]) -> Vec<JavaDetails> {
             .or_insert_with(|| root.to_path_buf());
     }
 
-    let executable = if cfg!(windows) { "java.exe" } else { "java" };
+    let executable = crate::JAVA_EXECUTABLE;
     let mut candidates: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     for root in roots_to_scan.values() {
         for entry in WalkDir::new(root)
