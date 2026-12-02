@@ -30,8 +30,8 @@
 //!   },
 //!   "minecraft_root": "当前目录",
 //!   "download": { "max_connections": 64, "skip_music": false, "java": "autoselect", … },
-//!   "gtk4": { "theme": "system", "accent": "system", "window_width": 960,
-//!             "window_height": 640, "window_maximized": false }
+//!   "gtk4": { "theme": "system", "accent": "system", "renderer": "auto",
+//!             "window_width": 960, "window_height": 640, "window_maximized": false }
 //! }
 //! ```
 //!
@@ -51,7 +51,7 @@ mod root;
 pub use account::AccountConfig;
 pub(crate) use account::{unique_account_name, KeyringTokenStore};
 pub use download::DownloadConfig;
-pub use gtk4::{Gtk4Accent, Gtk4Config, Gtk4Theme};
+pub use gtk4::{Gtk4Accent, Gtk4Config, Gtk4Renderer, Gtk4Theme};
 pub use instance::{
     clear_instance_category, instance_config_path, read_instance_category,
     read_instance_category_sync, write_instance_category, write_instance_launch,
@@ -684,6 +684,26 @@ mod tests {
         assert_eq!(config.gtk4.accent, Gtk4Accent::FollowSystem);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].message.contains("gtk4.accent"));
+    }
+
+    #[test]
+    fn gtk4_renderer_reads_known_values_and_rejects_unknown_ones() {
+        for (name, expected) in [
+            ("auto", Gtk4Renderer::Auto),
+            ("opengl", Gtk4Renderer::OpenGl),
+            ("vulkan", Gtk4Renderer::Vulkan),
+            ("cairo", Gtk4Renderer::Cairo),
+        ] {
+            let (config, warnings) =
+                Config::parse(&format!(r#"{{"gtk4": {{"renderer": "{name}"}}}}"#));
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(config.gtk4.renderer, expected);
+        }
+
+        let (config, warnings) = Config::parse(r#"{"gtk4": {"renderer": "d3d12"}}"#);
+        assert_eq!(config.gtk4.renderer, Gtk4Renderer::Auto);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains("gtk4.renderer"));
     }
 
     #[test]

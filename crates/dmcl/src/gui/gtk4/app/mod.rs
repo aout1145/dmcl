@@ -13,6 +13,7 @@ pub(crate) mod config_store;
 mod config_warning;
 mod header;
 pub(crate) mod page_host;
+mod renderer;
 mod setup;
 pub(crate) mod shell;
 mod tasks;
@@ -578,6 +579,8 @@ pub(crate) fn run(loaded: LoadedConfig, startup_root: String) -> anyhow::Result<
         .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
     // 配置只读一次，之后所有页面都从全局仓库取；加载警告留给根组件弹窗。
     let LoadedConfig { config, error } = loaded;
+    // 渲染器要在 GTK 初始化前选定，`RelmApp::new` 里就会调用 `gtk::init()`。
+    renderer::apply(config.gtk4.renderer);
     config_store::init(config);
     // 只把程序名传给 GApplication：`dacite gui` 里的 `gui` 是给我们自己解析的，
     // 别让它被当成要打开的文件（否则 GLib 会警告 "can not open files"）。

@@ -1,6 +1,6 @@
 //! 首选项里的「外观」分类：界面颜色样式与强调色。
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 use relm4::adw;
@@ -8,7 +8,7 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::config::{Gtk4Accent, Gtk4Theme};
+use crate::config::{Gtk4Accent, Gtk4Renderer, Gtk4Theme};
 use crate::gui::gtk4::app::{config_store, Shell};
 
 /// 外观分类的样式：主题三色样张与强调色样张。
@@ -97,6 +97,10 @@ pub(crate) enum AppearanceMsg {
     Theme(Gtk4Theme),
     /// 用户选了另一种强调色。
     Accent(Gtk4Accent),
+    /// 用户选了另一种渲染器。
+    Renderer(Gtk4Renderer),
+    /// 页面显示出来了：读取 GTK 实际生效的渲染器。
+    Shown(Option<String>),
     /// 共享配置变了：重新读取外观设置。
     ConfigChanged,
 }
@@ -105,6 +109,84 @@ pub(crate) struct AppearancePage {
     shell: Rc<Shell>,
     theme: Gtk4Theme,
     accent: Gtk4Accent,
+    renderer: Gtk4Renderer,
+    /// 启动时读到的渲染器；用来判断「已回落」说的是本次启动实际生效的选择。
+    initial_renderer: Gtk4Renderer,
+    /// GTK 实际生效的渲染器；页面显示后才知道。
+    active_renderer: Option<String>,
+    /// 同步控件时临时屏蔽信号。
+    syncing: Rc<Cell<bool>>,
+    renderer_row: adw::ComboRow,
+}
+
+/// 渲染器选项的顺序，与 [`Gtk4Renderer`] 一一对应。
+const RENDERER_LABELS: [&str; 4] = [
+    "自动（GTK 默认）",
+    "OpenGL（硬件加速）",
+    "Vulkan（硬件加速）",
+    "软件（Cairo）",
+];
+
+fn renderer_index(renderer: Gtk4Renderer) -> u32 {
+    match renderer {
+        Gtk4Renderer::Auto => 0,
+        Gtk4Renderer::OpenGl => 1,
+        Gtk4Renderer::Vulkan => 2,
+        Gtk4Renderer::Cairo => 3,
+    }
+}
+
+fn renderer_from_index(index: u32) -> Gtk4Renderer {
+    match index {
+        1 => Gtk4Renderer::OpenGl,
+        2 => Gtk4Renderer::Vulkan,
+        3 => Gtk4Renderer::Cairo,
+        _ => Gtk4Renderer::Auto,
+    }
+}
+
+/// 所选渲染器成功启用时需要出现的渲染器名；`Auto` 没有预期值。
+fn expected_renderer(renderer: Gtk4Renderer) -> Option<&'static str> {
+    match renderer {
+        Gtk4Renderer::Auto => None,
+        Gtk4Renderer::OpenGl => Some("OpenGL"),
+        Gtk4Renderer::Vulkan => Some("Vulkan"),
+        Gtk4Renderer::Cairo => Some("软件（Cairo）"),
+    }
+}
+
+/// 把 GSK 渲染器的类型名换成界面文案。
+fn active_renderer_label(name: &str) -> String {
+    match name {
+        "GskGLRenderer" => "OpenGL".to_string(),
+        "GskVulkanRenderer" => "Vulkan".to_string(),
+        "GskCairoRenderer" => "软件（Cairo）".to_string(),
+        other => other.to_string(),
+    }
+}
+
+impl AppearancePage {
+    fn renderer_subtitle(&self) -> String {
+        let Some(active) = self.active_renderer.as_deref() else {
+            return String::new();
+        };
+        // 用户刚改了选择、还没重启时，当前渲染器当然还是旧的，不能说「已回落」。
+        let fallen_back = self.renderer == self.initial_renderer
+            && expected_renderer(self.renderer).is_some_and(|expected| expected != active);
+        if fallen_back {
+            format!("当前：{active}（已回落）")
+        } else {
+            format!("当前：{active}")
+        }
+    }
+
+    fn sync_renderer_row(&self) {
+        self.syncing.set(true);
+        self.renderer_row
+            .set_selected(renderer_index(self.renderer));
+        self.syncing.set(false);
+        self.renderer_row.set_subtitle(&self.renderer_subtitle());
+    }
 }
 
 #[relm4::component(pub(crate))]
@@ -381,22 +463,72 @@ impl SimpleComponent for AppearancePage {
                     },
                 },
             },
+
+            adw::PreferencesGroup {
+                set_title: "渲染",
+                set_description: Some("选择界面使用的渲染方式。重启 Dacite 后生效。"),
+
+                #[local_ref]
+                renderer_row -> adw::ComboRow {},
+            },
         }
     }
 
     fn init(
         shell: Self::Init,
-        _root: Self::Root,
+        root_widget: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let theme = config_store::store().config().read().gtk4.theme;
-        let accent = config_store::store().config().read().gtk4.accent;
+        let config = config_store::store().config();
+        let (theme, accent, renderer) = {
+            let config = config.read();
+            (config.gtk4.theme, config.gtk4.accent, config.gtk4.renderer)
+        };
+        let syncing = Rc::new(Cell::new(false));
+
+        let renderer_row = adw::ComboRow::builder()
+            .title("渲染器")
+            .model(&gtk::StringList::new(&RENDERER_LABELS))
+            .selected(renderer_index(renderer))
+            .build();
+        renderer_row.connect_selected_notify({
+            let syncing = Rc::clone(&syncing);
+            let sender = sender.clone();
+            move |row| {
+                if syncing.get() {
+                    return;
+                }
+                let _ = sender
+                    .input_sender()
+                    .send(AppearanceMsg::Renderer(renderer_from_index(row.selected())));
+            }
+        });
+
+        // 实际生效的渲染器要等窗口 map 之后才读得到；它只在重启后变化，
+        // 每次页面显示时读一次就够。
+        root_widget.connect_map({
+            let sender = sender.clone();
+            move |widget| {
+                let active = widget
+                    .native()
+                    .and_then(|native| native.renderer())
+                    .map(|renderer| active_renderer_label(renderer.type_().name()));
+                let _ = sender.input_sender().send(AppearanceMsg::Shown(active));
+            }
+        });
+
         let model = Self {
             shell,
             theme,
             accent,
+            renderer,
+            initial_renderer: renderer,
+            active_renderer: None,
+            syncing,
+            renderer_row: renderer_row.clone(),
         };
         let widgets = view_output!();
+        model.sync_renderer_row();
 
         // 三个色板互斥；分组后点击已选中的那个也不会把它取消。
         widgets.theme_light.set_group(Some(&widgets.theme_system));
@@ -460,6 +592,31 @@ impl SimpleComponent for AppearancePage {
                     move |err| shell.global_toast(&format!("无法保存外观设置：{err:#}")),
                 );
             }
+            AppearanceMsg::Renderer(renderer) => {
+                if self.renderer == renderer {
+                    return;
+                }
+                self.renderer = renderer;
+                self.renderer_row.set_subtitle(&self.renderer_subtitle());
+                let shell = self.shell.clone();
+                let saving = config_store::store()
+                    .update_async(move |config| config.gtk4.renderer = renderer);
+                relm4::spawn_local(async move {
+                    match saving.await {
+                        Ok(()) => shell.global_toast("渲染器已保存，重启 Dacite 后生效"),
+                        Err(err) => {
+                            shell.global_toast(&format!("无法保存渲染器设置：{err:#}"));
+                        }
+                    }
+                });
+            }
+            AppearanceMsg::Shown(active) => {
+                if self.active_renderer == active {
+                    return;
+                }
+                self.active_renderer = active;
+                self.renderer_row.set_subtitle(&self.renderer_subtitle());
+            }
             AppearanceMsg::ConfigChanged => {
                 let config = config_store::store().config();
                 let config = config.read();
@@ -472,6 +629,11 @@ impl SimpleComponent for AppearancePage {
                 if self.accent != accent {
                     self.accent = accent;
                     apply_accent(accent);
+                }
+                let renderer = config.gtk4.renderer;
+                if self.renderer != renderer {
+                    self.renderer = renderer;
+                    self.sync_renderer_row();
                 }
             }
         }

@@ -10,6 +10,7 @@ mod.rs            根组件：只做组装，连接标题栏、任务对话框�
 config_store.rs   整个前端唯一的共享配置
 config_warning.rs 配置修复结果弹窗
 page_host.rs      一次性 / 常驻页面的宿主
+renderer.rs       按配置在 GTK 初始化前选定渲染器
 shell.rs          通用任务与提示服务
 toast.rs          应用级与页面级提示
 header/           标题栏、根目录菜单、关于
@@ -79,6 +80,10 @@ root 的主页、处理标签关闭、退出前把关闭请求交给任务对话
   取消并退出。正在运行的游戏不属于任务对话框，关闭窗口不会结束它们。
 - **窗口状态**：退出前把 `default-size` 和最大化状态写进 `gtk4` 段，写入完成后才销毁窗口；
   启动时恢复。窗口位置交给窗口管理器，不保存。
+- **渲染器**：`gtk4.renderer` 在 `RelmApp::new`（也就是 `gtk::init`）之前翻译成
+  `GSK_RENDERER`；Windows 上的 OpenGL / Vulkan 还会追加 `GDK_DEBUG=dcomp`，因为 GTK 4.24
+  起 DirectComposition 默认关闭，缺了它 GPU 渲染器会静默回落到 Cairo。「自动」不碰环境
+  变量，软件（Cairo）不启用 DComp，保留不依赖 D3D 的兜底路径。改动只能下次启动生效。
 
 ## 任务对话框
 
