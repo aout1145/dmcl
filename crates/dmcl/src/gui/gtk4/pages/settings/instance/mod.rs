@@ -271,7 +271,6 @@ impl SimpleComponent for InstancePage {
         {
             let stack = widgets.content_stack.clone();
             let main = widgets.instance_list.clone();
-            let mods = model.mods.sender().clone();
             widgets.tools_list.connect_row_selected(move |_, row| {
                 let Some(row) = row else {
                     return;
@@ -280,9 +279,8 @@ impl SimpleComponent for InstancePage {
                     return;
                 }
                 main.unselect_all();
+                // 页面显示时自己重算游戏目录并扫描，版本隔离的变化也会被带上。
                 stack.set_visible_child_name("mods");
-                // 版本隔离可能在别的分类里改过，进入时重新算目录并扫描。
-                let _ = mods.send(ModsMsg::Reload);
             });
         }
         // 默认停在「实例」。

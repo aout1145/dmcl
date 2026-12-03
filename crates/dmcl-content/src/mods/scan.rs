@@ -12,10 +12,13 @@ use super::parse;
 /// multi-loader jar 会返回多条元数据；打不开或解析失败的 jar 返回空 `Vec`。
 pub type ScannedMod = (PathBuf, Vec<ModMeta>);
 
+/// 并行解析的文件数阈值：文件少时直接顺序处理，省掉线程开销。
+const PARALLEL_THRESHOLD: usize = 8;
+
 /// 扫描 `<game_dir>/mods/`。
 ///
 /// 只认顶层的 `*.jar` 和 `*.jar.disabled`；`mods/` 不存在时返回空列表。
-/// 目录枚举用 tokio，zip 解析放进阻塞线程池。
+/// 目录枚举用 tokio，zip 解析放进阻塞线程池，并在线程池内按文件分片并行。
 pub async fn scan(game_dir: &Path) -> Result<Vec<ScannedMod>> {
     let mods_dir = game_dir.join("mods");
     let mut entries = match tokio::fs::read_dir(&mods_dir).await {
@@ -48,17 +51,42 @@ pub async fn scan(game_dir: &Path) -> Result<Vec<ScannedMod>> {
             .then_with(|| left.cmp(&right))
     });
 
-    tokio::task::spawn_blocking(move || {
-        files
+    tokio::task::spawn_blocking(move || parse_files(files))
+        .await
+        .context("模组扫描任务崩溃")
+}
+
+/// 并行解析 jar，结果保持和输入相同的顺序。
+fn parse_files(files: Vec<PathBuf>) -> Vec<ScannedMod> {
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .min(files.len());
+    if workers <= 1 || files.len() < PARALLEL_THRESHOLD {
+        return files.into_iter().map(parse_file).collect();
+    }
+
+    let chunk_size = files.len().div_ceil(workers);
+    let mut files = files.into_iter();
+    std::thread::scope(|scope| {
+        let mut handles: Vec<std::thread::ScopedJoinHandle<'_, Vec<ScannedMod>>> = Vec::new();
+        loop {
+            let chunk: Vec<PathBuf> = files.by_ref().take(chunk_size).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            handles.push(scope.spawn(move || chunk.into_iter().map(parse_file).collect()));
+        }
+        handles
             .into_iter()
-            .map(|path| {
-                let metadata = parse::parse(&path);
-                (path, metadata)
-            })
-            .collect::<Vec<ScannedMod>>()
+            .flat_map(|handle| handle.join().expect("模组解析线程崩溃"))
+            .collect()
     })
-    .await
-    .context("模组扫描任务崩溃")
+}
+
+fn parse_file(path: PathBuf) -> ScannedMod {
+    let metadata = parse::parse(&path);
+    (path, metadata)
 }
 
 fn is_mod_file_name(name: &str) -> bool {

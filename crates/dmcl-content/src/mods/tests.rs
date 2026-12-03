@@ -433,3 +433,27 @@ async fn scan_missing_mods_dir_is_empty() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn scan_keeps_file_order_when_parsing_in_parallel() {
+    let dir = temp_dir();
+    let mods = dir.join("mods");
+    std::fs::create_dir_all(&mods).unwrap();
+    for index in 0..12 {
+        let json = format!(r#"{{"schemaVersion": 1, "id": "mod{index}", "version": "1"}}"#);
+        write_jar(
+            &mods.join(format!("mod{index:02}.jar")),
+            &[("fabric.mod.json", json.as_bytes())],
+        );
+    }
+
+    let scanned = scan::scan(&dir).await.unwrap();
+    let ids: Vec<_> = scanned
+        .iter()
+        .map(|(_, metas)| metas[0].id.as_str())
+        .collect();
+    let expected: Vec<String> = (0..12).map(|index| format!("mod{index}")).collect();
+    assert_eq!(ids, expected);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -2,7 +2,9 @@
 //!
 //! 扫描交给 `dmcl-content`，一个 jar 一行；多加载器 jar 的元数据合并到同一行。
 //! 游戏目录按实例生效的版本隔离设置计算，`mods/` 用 notify 监听，增删文件后自动重扫。
+//! 分类显示时才扫描；jar 解析和图标解码都在后台线程进行，避免阻塞主线程。
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -35,12 +37,16 @@ pub(crate) struct ModsInit {
 /// 「模组管理」分类收到的消息。
 #[derive(Debug)]
 pub(crate) enum ModsMsg {
+    /// 页面变为可见：重新计算游戏目录并扫描。
+    Shown,
+    /// 页面隐藏；期间不扫描。
+    Hidden,
     /// 重新计算游戏目录并扫描。
     Reload,
     /// 后台扫描完成；`generation` 用于丢弃旧请求的结果。
     Loaded {
         generation: u64,
-        result: Result<Vec<ModEntry>, String>,
+        result: Result<Vec<ModRowInit>, String>,
     },
     /// 实例改名了，游戏目录可能跟着变。
     Renamed(String),
@@ -53,6 +59,8 @@ pub(crate) struct ModsPage {
     /// 当前生效的游戏目录：版本隔离开启时是实例目录，否则是 root。
     game_dir: PathBuf,
     mods: FactoryVecDeque<ModRow>,
+    /// 页面当前是否显示；隐藏时忽略后台触发的重扫。
+    visible: bool,
     /// 首次扫描还没完成；列表为空时用它显示载入状态。
     loading: bool,
     error: Option<String>,
@@ -123,7 +131,7 @@ impl SimpleComponent for ModsPage {
 
     fn init(
         init: Self::Init,
-        _root_widget: Self::Root,
+        root_widget: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let config = config_store::store().config();
@@ -140,6 +148,7 @@ impl SimpleComponent for ModsPage {
             name: init.name,
             game_dir,
             mods,
+            visible: false,
             loading: true,
             error: None,
             generation: 0,
@@ -148,27 +157,54 @@ impl SimpleComponent for ModsPage {
         let mods_group = model.mods.widget();
         let widgets = view_output!();
 
-        model.restart_watch(sender.clone());
-        sender.input(ModsMsg::Reload);
+        // 分类被切走时不扫描；切回来时重新计算目录并扫描。
+        root_widget.connect_map({
+            let sender = sender.clone();
+            move |_| sender.input(ModsMsg::Shown)
+        });
+        root_widget.connect_unmap({
+            let sender = sender.clone();
+            move |_| sender.input(ModsMsg::Hidden)
+        });
+
+        model.restart_watch(sender);
 
         ComponentParts { model, widgets }
     }
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
         match message {
-            ModsMsg::Reload => self.reload(&sender),
+            ModsMsg::Shown => {
+                self.visible = true;
+                self.reload(&sender);
+            }
+            ModsMsg::Hidden => self.visible = false,
+            ModsMsg::Reload => {
+                if self.visible {
+                    self.reload(&sender);
+                }
+            }
             ModsMsg::Loaded { generation, result } => {
                 if generation != self.generation {
                     return;
                 }
                 self.loading = false;
                 match result {
-                    Ok(entries) => {
+                    Ok(rows) => {
                         self.error = None;
+                        if self.mods.len() == rows.len()
+                            && self
+                                .mods
+                                .iter()
+                                .zip(&rows)
+                                .all(|(row, row_init)| row.same_as(row_init))
+                        {
+                            return;
+                        }
                         let mut guard = self.mods.guard();
                         guard.clear();
-                        for entry in entries {
-                            guard.push_back(entry);
+                        for row in rows {
+                            guard.push_back(row);
                         }
                     }
                     // StatusPage 的描述按 Pango 标记解析，错误里的路径可能含 `&`。
@@ -177,7 +213,9 @@ impl SimpleComponent for ModsPage {
             }
             ModsMsg::Renamed(name) => {
                 self.name = name;
-                self.reload(&sender);
+                if self.visible {
+                    self.reload(&sender);
+                }
             }
         }
     }
@@ -199,10 +237,16 @@ impl ModsPage {
         let game_dir = self.game_dir.clone();
         let sender = sender.clone();
         relm4::spawn(async move {
-            let result = dmcl_content::scan(&game_dir)
-                .await
-                .map(|scanned| scanned.into_iter().map(ModEntry::from_scanned).collect())
-                .map_err(|err| format!("{err:#}"));
+            let result = match dmcl_content::scan(&game_dir).await {
+                Ok(scanned) => {
+                    let entries = scanned.into_iter().map(ModEntry::from_scanned).collect();
+                    // 图标解码可能很重，放在阻塞线程池里做，避免卡住主线程。
+                    relm4::spawn_blocking(move || decode_rows(entries))
+                        .await
+                        .map_err(|err| format!("图标解码任务崩溃：{err}"))
+                }
+                Err(err) => Err(format!("{err:#}")),
+            };
             let _ = sender
                 .input_sender()
                 .send(ModsMsg::Loaded { generation, result });
@@ -316,18 +360,114 @@ fn strip_mod_suffix(file_name: &str) -> &str {
     name.strip_suffix(".jar").unwrap_or(name)
 }
 
+/// 描述固定占一行：合并换行和连续空白，没有描述时用不换行空格占位，
+/// 让所有行高度一致；超长部分由 `subtitle_lines(1)` 截断并加省略号。
+fn single_line(description: &str) -> String {
+    let text = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        "\u{a0}".to_string()
+    } else {
+        text
+    }
+}
+
+/// 工厂的初始化参数：展示字段和后台解码好的图标。
+#[derive(Debug)]
+pub(crate) struct ModRowInit {
+    title: String,
+    description: String,
+    icon: Option<gdk::Texture>,
+    /// 图标字节的摘要：纹理每次重扫都会新建，用它判断内容有没有变化。
+    icon_digest: u64,
+    kinds: Vec<ModKind>,
+    tooltip: String,
+}
+
+impl ModRowInit {
+    fn from_entry(entry: ModEntry) -> Self {
+        let ModEntry {
+            title,
+            description,
+            icon,
+            kinds,
+            tooltip,
+        } = entry;
+        let icon_digest = icon.as_deref().map(hash_icon).unwrap_or(0);
+        let icon =
+            icon.and_then(|bytes| gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok());
+
+        Self {
+            title,
+            description: single_line(&description),
+            icon,
+            icon_digest,
+            kinds,
+            tooltip,
+        }
+    }
+}
+
+fn hash_icon(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// 在后台线程解码图标；文件少时顺序处理，否则分片并行并保持原顺序。
+fn decode_rows(entries: Vec<ModEntry>) -> Vec<ModRowInit> {
+    const PARALLEL_THRESHOLD: usize = 8;
+
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .min(entries.len());
+    if workers <= 1 || entries.len() < PARALLEL_THRESHOLD {
+        return entries.into_iter().map(ModRowInit::from_entry).collect();
+    }
+
+    let chunk_size = entries.len().div_ceil(workers);
+    let mut entries = entries.into_iter();
+    std::thread::scope(|scope| {
+        let mut handles: Vec<std::thread::ScopedJoinHandle<'_, Vec<ModRowInit>>> = Vec::new();
+        loop {
+            let chunk: Vec<ModEntry> = entries.by_ref().take(chunk_size).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            handles
+                .push(scope.spawn(move || chunk.into_iter().map(ModRowInit::from_entry).collect()));
+        }
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().expect("模组图标解码线程崩溃"))
+            .collect()
+    })
+}
+
 /// 列表里的一行：图标、名称、描述与加载器徽章。
 pub(crate) struct ModRow {
     title: String,
     description: String,
     icon: Option<gdk::Texture>,
+    icon_digest: u64,
     kinds: Vec<ModKind>,
     tooltip: String,
 }
 
+impl ModRow {
+    /// 和一次新扫描的结果是否完全一致；纹理不比，改用图标摘要。
+    fn same_as(&self, init: &ModRowInit) -> bool {
+        self.title == init.title
+            && self.description == init.description
+            && self.kinds == init.kinds
+            && self.tooltip == init.tooltip
+            && self.icon_digest == init.icon_digest
+    }
+}
+
 #[relm4::factory(pub(crate))]
 impl FactoryComponent for ModRow {
-    type Init = ModEntry;
+    type Init = ModRowInit;
     type Input = ();
     type Output = ();
     type CommandOutput = ();
@@ -342,7 +482,7 @@ impl FactoryComponent for ModRow {
             set_use_markup: false,
             set_title: &self.title,
             set_subtitle: &self.description,
-            set_subtitle_lines: 2,
+            set_subtitle_lines: 1,
             set_tooltip_text: Some(&self.tooltip),
 
             add_prefix = &gtk::Box {
@@ -366,6 +506,8 @@ impl FactoryComponent for ModRow {
                 gtk::Image {
                     set_icon_name: Some("application-x-addon-symbolic"),
                     set_pixel_size: 28,
+                    // 与真实图标占同样的 40px 槽位，图标在槽位里居中。
+                    set_size_request: (40, -1),
                     add_css_class: "dim-label",
                     set_visible: self.icon.is_none(),
                 },
@@ -401,17 +543,22 @@ impl FactoryComponent for ModRow {
         }
     }
 
-    fn init_model(entry: Self::Init, _index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
-        let icon = entry
-            .icon
-            .as_deref()
-            .and_then(|bytes| gdk::Texture::from_bytes(&glib::Bytes::from(bytes)).ok());
-        Self {
-            title: entry.title,
-            description: entry.description,
+    fn init_model(init: Self::Init, _index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
+        let ModRowInit {
+            title,
+            description,
             icon,
-            kinds: entry.kinds,
-            tooltip: entry.tooltip,
+            icon_digest,
+            kinds,
+            tooltip,
+        } = init;
+        Self {
+            title,
+            description,
+            icon,
+            icon_digest,
+            kinds,
+            tooltip,
         }
     }
 
@@ -462,8 +609,21 @@ async fn watch_mods(mods_dir: PathBuf, sender: ComponentSender<ModsPage>) {
             continue;
         }
 
-        tokio::time::sleep(RELOAD_DELAY).await;
-        while rx.try_recv().is_ok() {}
+        // 连续写入时不断推迟截止时间，等事件静默后再扫一次，避免边写边扫。
+        let mut deadline = tokio::time::Instant::now() + RELOAD_DELAY;
+        loop {
+            tokio::select! {
+                event = rx.recv() => {
+                    let Some(event) = event else {
+                        return;
+                    };
+                    if event_changes_mods(&event, &mods_dir) {
+                        deadline = tokio::time::Instant::now() + RELOAD_DELAY;
+                    }
+                }
+                _ = tokio::time::sleep_until(deadline) => break,
+            }
+        }
         if sender.input_sender().send(ModsMsg::Reload).is_err() {
             break;
         }
@@ -482,13 +642,17 @@ fn watch_target(mods_dir: &Path) -> Option<PathBuf> {
     Some(current.to_path_buf())
 }
 
-/// 只关心 `mods/` 本身及其直接子项的变化：jar 文件增删、重命名或整体重写。
+/// 只关心 `mods/` 本身及其直接子项里的模组文件：jar 增删、重命名或整体重写。
+/// 下载过程中的 `.part` 等临时文件不会触发重扫。
 fn event_changes_mods(event: &Event, mods_dir: &Path) -> bool {
-    let touches_mods = event
-        .paths
-        .iter()
-        .any(|path| path == mods_dir || path.parent() == Some(mods_dir));
-    if !touches_mods {
+    let touches_mod = event.paths.iter().any(|path| {
+        path == mods_dir
+            || (path.parent() == Some(mods_dir)
+                && path
+                    .file_name()
+                    .is_some_and(|name| is_mod_file_name(&name.to_string_lossy())))
+    });
+    if !touches_mod {
         return false;
     }
     matches!(
@@ -501,6 +665,13 @@ fn event_changes_mods(event: &Event, mods_dir: &Path) -> bool {
                 ModifyKind::Any | ModifyKind::Name(_) | ModifyKind::Data(_) | ModifyKind::Other
             )
     )
+}
+
+/// 与 `dmcl-content` 的扫描规则一致。
+fn is_mod_file_name(name: &str) -> bool {
+    name.strip_suffix(".disabled")
+        .unwrap_or(name)
+        .ends_with(".jar")
 }
 
 #[cfg(test)]
@@ -565,6 +736,17 @@ mod tests {
     }
 
     #[test]
+    fn description_is_collapsed_to_one_line() {
+        assert_eq!(
+            single_line("第一行\n第二行  第三行"),
+            "第一行 第二行 第三行"
+        );
+        assert_eq!(single_line("普通描述"), "普通描述");
+        // 空描述用不换行空格占位，保持行高一致。
+        assert_eq!(single_line(" \n\t"), "\u{a0}");
+    }
+
+    #[test]
     fn watcher_only_cares_about_mods_entries() {
         use notify::event::CreateKind;
         use notify::EventKind;
@@ -578,10 +760,16 @@ mod tests {
             .add_path(PathBuf::from("/game/mods/example.jar"));
         let unrelated = Event::new(EventKind::Create(CreateKind::File))
             .add_path(PathBuf::from("/game/logs/latest.log"));
+        let partial = Event::new(EventKind::Create(CreateKind::File))
+            .add_path(PathBuf::from("/game/mods/example.jar.part"));
+        let mods_dir =
+            Event::new(EventKind::Create(CreateKind::Folder)).add_path(PathBuf::from("/game/mods"));
 
         assert!(event_changes_mods(&created, mods));
+        assert!(event_changes_mods(&mods_dir, mods));
         assert!(!event_changes_mods(&nested, mods));
         assert!(!event_changes_mods(&accessed, mods));
         assert!(!event_changes_mods(&unrelated, mods));
+        assert!(!event_changes_mods(&partial, mods));
     }
 }

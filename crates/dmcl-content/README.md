@@ -10,7 +10,7 @@
 ```text
 mods/
   meta.rs      ModMeta / ModKind / ModDependency / ModConflict / Environment
-  scan.rs      async scan(&Path)：枚举 <game_dir>/mods/，逐文件解析
+  scan.rs      async scan(&Path)：枚举 <game_dir>/mods/，分片并行解析
   parse/
     mod.rs     打开一次 jar，调度各格式，解析图标；共用的 serde 辅助类型
     fabric.rs  fabric.mod.json
@@ -27,6 +27,7 @@ mods/
   Modrinth App / HMCL 等启动器一致。
 - 一个 jar 可以有多份元数据（multi-loader），`scan` 返回 `(path, Vec<ModMeta>)`。
 - 打不开或解析失败的 jar 也会返回，元数据为空，方便界面列出并删除。
+- 文件较多时在阻塞线程池内按文件分片并行解析，返回顺序与文件名排序一致。
 - 依赖和冲突的版本范围保留原始字符串，不做求值。
 - 旧版 Forge 的 `mcmod.info` 合并进同一份 Forge 元数据：`mods.toml` 优先，`mcmod.info`
   只补空字段。`mods.toml` 的依赖里出现 `neoforge` 时按 NeoForge 处理，对应 1.20.2–1.20.4；
