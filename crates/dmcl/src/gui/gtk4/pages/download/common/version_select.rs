@@ -655,7 +655,10 @@ impl SimpleComponent for VersionSelect {
 
         // 筛选 chips（Init 静态内容）：先按页面给的默认值 `set_active` 再连信号，
         // 免得初始化本身就发一次 ToggleChip。
-        let chips_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        // 窗口窄时 chips 自动换行，避免被挤出可视区。
+        let chips_box = adw::WrapBox::new();
+        chips_box.set_child_spacing(4);
+        chips_box.set_line_spacing(4);
         for (index, chip) in chips.iter().enumerate() {
             let button = gtk::ToggleButton::with_label(&chip.label);
             button.add_css_class("pill");
