@@ -68,10 +68,11 @@ instance/mods.rs           「模组管理」分类：扫描并只读列出游�
 - **外观**：三色样张选择跟随系统 / 浅色 / 深色，写进 `gtk4.theme`；强调色用九色样张加
   「跟随系统」，写进 `gtk4.accent`。选定后立即应用，启动时在构建窗口前按配置恢复，避免
   先画一帧系统样式。强调色样张分两行排列，窄窗口下也不会把页面撑宽。「文字」组的字体大小
-  写进 `gtk4.font_scale`，按系统字号的百分比缩放，立即生效。「渲染」组写进
+  写进 `gtk4.font_scale`，按系统字号的百分比缩放，立即生效。「渲染（实验性）」组写进
   `gtk4.renderer`（自动 / OpenGL / Vulkan / 软件），启动时在 GTK 初始化前注入
-  `GSK_RENDERER`，Windows 上的 GPU 选项还会追加 `GDK_DEBUG=dcomp`；只能下次启动生效，
-  行副标题显示当前实际渲染器，所选渲染器没启用时能看出回落。
+  `GSK_RENDERER`，`dacite gui --renderer` 可只覆盖本次运行；Windows 上的 GPU 选项还会
+  追加 `GDK_DEBUG=dcomp`。只能下次启动生效，行副标题显示当前实际渲染器，所选渲染器没启用
+  时能看出回落。
 - **全局游戏选项**：`GameOptionsPage` 是可复用表单，只通过 `GameOptionsTarget` 读取当前
   生效的启动配置、提交字段级改动；全局 target 写入共享配置。控件改动立即更新模型，防抖后
   只提交本次改动的字段。表单按 `GameOptionGroup` 拆在 `game/page/` 下，每组持有自己的

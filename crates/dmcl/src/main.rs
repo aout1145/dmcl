@@ -49,7 +49,9 @@ fn real_main() -> anyhow::Result<()> {
         // 无子命令：有 GUI 前端就启动 GUI，没有就打印帮助并退出。
         None => dmcl::gui::run_default(loaded, root_name),
         // 显式 `gui`：前端不可用时直接报错，不回退。
-        Some(Commands::Gui { frontend }) => dmcl::gui::run(frontend, loaded, root_name),
+        Some(Commands::Gui { frontend, renderer }) => {
+            dmcl::gui::run(frontend, loaded, root_name, renderer)
+        }
         Some(command) => {
             let LoadedConfig { mut config, error } = loaded;
             let root_path = config.root_path(&root_name)?;

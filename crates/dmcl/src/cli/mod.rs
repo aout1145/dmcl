@@ -12,12 +12,13 @@ mod commands;
 mod progress;
 
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use anyhow::{anyhow, Context, Result};
 use clap::error::{ContextKind, ErrorKind};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
-use crate::config::{Config, ConfigError, ConfigWarning, ConfigWarningAction};
+use crate::config::{Config, ConfigError, ConfigWarning, ConfigWarningAction, Gtk4Renderer};
 
 use commands::account::login::LoginType;
 
@@ -107,7 +108,7 @@ fn translate_error(err: &clap::Error) -> Option<String> {
             "不认识的命令：{}",
             context(ContextKind::InvalidSubcommand)
         )),
-        ErrorKind::InvalidValue => Some(format!(
+        ErrorKind::InvalidValue | ErrorKind::ValueValidation => Some(format!(
             "参数取值不合法：{}",
             context(ContextKind::InvalidValue)
         )),
@@ -274,6 +275,9 @@ pub enum Commands {
         /// 前端名称（默认 gtk4）
         #[arg(value_name = "frontend")]
         frontend: Option<String>,
+        /// 本次运行使用的渲染器（实验性）：auto、opengl、vulkan、cairo；只覆盖配置，不写入配置
+        #[arg(long, value_name = "renderer", value_parser = Gtk4Renderer::from_str)]
+        renderer: Option<Gtk4Renderer>,
     },
 }
 
@@ -678,6 +682,21 @@ mod tests {
     }
 
     #[test]
+    fn gui_renderer_flag_takes_the_same_names_as_the_config() {
+        let cli = Cli::try_parse_from(["dacite", "gui", "gtk4", "--renderer", "cairo"]).unwrap();
+        match cli.command {
+            Some(Commands::Gui { frontend, renderer }) => {
+                assert_eq!(frontend.as_deref(), Some("gtk4"));
+                assert_eq!(renderer, Some(Gtk4Renderer::Cairo));
+            }
+            other => panic!("解析结果不对: {other:?}"),
+        }
+
+        let err = Cli::try_parse_from(["dacite", "gui", "--renderer", "d3d12"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ValueValidation);
+    }
+
+    #[test]
     fn help_output_is_chinese() {
         let root = localized_command();
 
@@ -761,6 +780,14 @@ mod tests {
             .try_get_matches_from(["dacite", "bogus"])
             .unwrap_err();
         assert!(translate_error(&err).unwrap().contains("不认识的命令"));
+
+        let err = command
+            .clone()
+            .try_get_matches_from(["dacite", "gui", "--renderer", "d3d12"])
+            .unwrap_err();
+        let message = translate_error(&err).expect("应当翻译成中文");
+        assert!(message.contains("参数取值不合法"), "{message}");
+        assert!(message.contains("d3d12"), "{message}");
 
         // `--help` 走的是"错误"通道，但绝不能被当成报错翻译
         let err = command

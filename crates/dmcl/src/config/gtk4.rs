@@ -102,6 +102,23 @@ pub enum Gtk4Renderer {
     Cairo,
 }
 
+/// `dacite gui --renderer` 的取值，与配置文件里的名字一致。
+impl std::str::FromStr for Gtk4Renderer {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "auto" => Ok(Self::Auto),
+            "opengl" => Ok(Self::OpenGl),
+            "vulkan" => Ok(Self::Vulkan),
+            "cairo" => Ok(Self::Cairo),
+            other => Err(format!(
+                "未知的渲染器 {other}（可用：auto、opengl、vulkan、cairo）"
+            )),
+        }
+    }
+}
+
 fn deserialize_font_scale<'de, D>(deserializer: D) -> Result<u32, D::Error>
 where
     D: serde::Deserializer<'de>,

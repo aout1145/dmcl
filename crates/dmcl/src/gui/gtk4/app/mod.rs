@@ -13,7 +13,7 @@ pub(crate) mod config_store;
 pub(crate) mod config_warning;
 mod header;
 pub(crate) mod page_host;
-mod renderer;
+pub(crate) mod renderer;
 mod setup;
 pub(crate) mod shell;
 mod tasks;
@@ -34,7 +34,7 @@ use relm4::gtk;
 use relm4::prelude::*;
 use relm4::Sender;
 
-use crate::config::{Config, ConfigError, LoadedConfig};
+use crate::config::{Config, ConfigError, Gtk4Renderer, LoadedConfig};
 use crate::gui::gtk4::pages::download::common;
 use crate::gui::gtk4::pages::download::custom::CustomPage;
 use crate::gui::gtk4::pages::home::{HomeMsg, HomeOut, HomePage};
@@ -573,14 +573,19 @@ fn home_tab_title(root_name: &str) -> String {
 }
 
 /// 启动 GTK4 界面；窗口关闭前一直阻塞在主线程。
-pub(crate) fn run(loaded: LoadedConfig, startup_root: String) -> anyhow::Result<()> {
+pub(crate) fn run(
+    loaded: LoadedConfig,
+    startup_root: String,
+    renderer: Option<Gtk4Renderer>,
+) -> anyhow::Result<()> {
     // 只有配置文件确实不存在才算首次启动；权限等其它错误交给配置警告处理。
     let first_run = std::fs::metadata(Config::path())
         .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
     // 配置只读一次，之后所有页面都从全局仓库取；加载警告留给根组件弹窗。
     let LoadedConfig { config, error } = loaded;
     // 渲染器要在 GTK 初始化前选定，`RelmApp::new` 里就会调用 `gtk::init()`。
-    renderer::apply(config.gtk4.renderer);
+    // 命令行只覆盖本次运行，不写回配置。
+    renderer::apply(renderer.unwrap_or(config.gtk4.renderer));
     config_store::init(config);
     // 只把程序名传给 GApplication：`dacite gui` 里的 `gui` 是给我们自己解析的，
     // 别让它被当成要打开的文件（否则 GLib 会警告 "can not open files"）。

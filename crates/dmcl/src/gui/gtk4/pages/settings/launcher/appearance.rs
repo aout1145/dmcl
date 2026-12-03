@@ -1,4 +1,4 @@
-//! 首选项里的「外观」分类：界面颜色样式、强调色与字体大小。
+//! 首选项里的「外观」分类：界面颜色样式、强调色、字体大小与渲染器。
 
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
@@ -9,7 +9,7 @@ use relm4::gtk;
 use relm4::prelude::*;
 
 use crate::config::{Gtk4Accent, Gtk4Renderer, Gtk4Theme, FONT_SCALE_MAX, FONT_SCALE_MIN};
-use crate::gui::gtk4::app::{config_store, Shell};
+use crate::gui::gtk4::app::{config_store, renderer, Shell};
 
 /// 外观分类的样式：主题三色样张与强调色样张。
 pub(crate) const CSS: &str = "\
@@ -144,7 +144,7 @@ pub(crate) struct AppearancePage {
     accent: Gtk4Accent,
     font_scale: u32,
     renderer: Gtk4Renderer,
-    /// 启动时读到的渲染器；用来判断「已回落」说的是本次启动实际生效的选择。
+    /// 启动时选用的渲染器；可能来自命令行，用来判断「已回落」说的是本次启动的选择。
     initial_renderer: Gtk4Renderer,
     /// GTK 实际生效的渲染器；页面显示后才知道。
     active_renderer: Option<String>,
@@ -518,7 +518,7 @@ impl SimpleComponent for AppearancePage {
             },
 
             adw::PreferencesGroup {
-                set_title: "渲染",
+                set_title: "渲染（实验性）",
                 set_description: Some("选择界面使用的渲染方式。重启 Dacite 后生效。"),
 
                 #[local_ref]
@@ -532,6 +532,8 @@ impl SimpleComponent for AppearancePage {
         root_widget: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
+        // 本次启动实际选用的渲染器可能来自命令行，与配置里的保存值不同。
+        let initial_renderer = renderer::startup();
         let config = config_store::store().config();
         let (theme, accent, font_scale, renderer) = {
             let config = config.read();
@@ -610,7 +612,7 @@ impl SimpleComponent for AppearancePage {
             accent,
             font_scale,
             renderer,
-            initial_renderer: renderer,
+            initial_renderer,
             active_renderer: None,
             syncing,
             font_scale_row: font_scale_row.clone(),

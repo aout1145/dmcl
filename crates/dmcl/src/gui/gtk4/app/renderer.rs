@@ -1,13 +1,19 @@
-//! 按用户配置在 GTK 初始化前选定渲染器。
+//! 按配置或命令行在 GTK 初始化前选定渲染器。
 //!
 //! GTK 只在 `gtk::init()` 时读取 `GSK_RENDERER` / `GDK_DEBUG`，而 `RelmApp::new` 里就会
 //! 调用 `gtk::init()`。因此环境变量必须在这里注入：设置只能下次启动生效，注入时进程也还
 //! 没有起其它线程。
 
+use std::sync::OnceLock;
+
 use crate::config::Gtk4Renderer;
 
-/// 把配置里的渲染器选择写入进程环境。
+/// 这次启动实际选用的渲染器；首选项用它判断当前渲染器有没有回落。
+static STARTUP: OnceLock<Gtk4Renderer> = OnceLock::new();
+
+/// 把本次运行的渲染器选择写入进程环境。
 pub(crate) fn apply(renderer: Gtk4Renderer) {
+    let _ = STARTUP.set(renderer);
     let Some(name) = gsk_name(renderer) else {
         return;
     };
@@ -20,6 +26,11 @@ pub(crate) fn apply(renderer: Gtk4Renderer) {
     if matches!(renderer, Gtk4Renderer::OpenGl | Gtk4Renderer::Vulkan) {
         enable_dcomp();
     }
+}
+
+/// 启动时选用的渲染器；`apply` 之前（例如测试）按「自动」处理。
+pub(crate) fn startup() -> Gtk4Renderer {
+    STARTUP.get().copied().unwrap_or_default()
 }
 
 /// 打开 DComp 并保留用户已有的 `GDK_DEBUG`。
