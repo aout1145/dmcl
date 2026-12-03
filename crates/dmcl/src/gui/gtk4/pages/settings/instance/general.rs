@@ -665,8 +665,8 @@ impl SimpleComponent for GeneralPage {
                 if self.is_busy() || new_name == self.name {
                     return;
                 }
-                if validate_version_name(&new_name).is_err() {
-                    self.shell.page_toast(&self.page_toast, "实例名称不合法");
+                if let Err(err) = validate_version_name(&new_name) {
+                    self.shell.page_toast(&self.page_toast, &err.to_string());
                     return;
                 }
                 if version_dir(&self.root_path, &new_name).exists() {

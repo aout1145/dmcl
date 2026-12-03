@@ -160,6 +160,9 @@ pub fn default_version_name(mc_version: &str, loaders: &[(LoaderKind, Option<&st
     name
 }
 
+/// 版本目录名的最大字节数，与 `sanitize-filename` 的截断长度一致。
+const NAME_MAX_BYTES: usize = 255;
+
 /// 校验本地版本目录名（`versions/<version_name>`）。
 ///
 /// 统一按 Windows 规则检查：除了非法字符与控制字符，还拒绝 Windows 保留设备名和
@@ -168,16 +171,55 @@ pub fn validate_version_name(name: &str) -> Result<()> {
     if name.trim().is_empty() {
         anyhow::bail!("实例名称不能为空");
     }
-    if !is_sanitized_with_options(
-        name,
-        OptionsForCheck {
-            windows: true,
-            truncate: true,
-        },
-    ) {
-        anyhow::bail!("实例名称不合法");
+    let options = OptionsForCheck {
+        windows: true,
+        truncate: true,
+    };
+    if !is_sanitized_with_options(name, options) {
+        anyhow::bail!("{}", name_problem(name));
     }
     Ok(())
+}
+
+/// 名称被拒绝的原因，检查项与 [`is_sanitized_with_options`] 一一对应。
+fn name_problem(name: &str) -> String {
+    const ILLEGAL: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+    if let Some(ch) = name.chars().find(|ch| ILLEGAL.contains(ch)) {
+        return format!("实例名称不能包含字符「{ch}」");
+    }
+    if name
+        .chars()
+        .any(|ch| matches!(ch, '\u{0}'..='\u{1f}' | '\u{80}'..='\u{9f}'))
+    {
+        return "实例名称不能包含控制字符".to_string();
+    }
+    if name.chars().all(|ch| ch == '.') {
+        return "实例名称不能只由「.」组成".to_string();
+    }
+    if name.len() > NAME_MAX_BYTES {
+        return format!("实例名称过长（不能超过 {NAME_MAX_BYTES} 字节）");
+    }
+    if is_windows_reserved_name(name) {
+        return format!("实例名称「{name}」是 Windows 保留名称");
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return "实例名称不能以点或空格结尾".to_string();
+    }
+    "实例名称不合法".to_string()
+}
+
+/// 是否与 Windows 设备名同名：不区分大小写，扩展名不影响判断。
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || matches!(
+            stem.as_bytes(),
+            [b'c', b'o', b'm', b'0'..=b'9'] | [b'l', b'p', b't', b'0'..=b'9']
+        )
 }
 
 /// 一次安装的产出。
@@ -563,6 +605,30 @@ mod tests {
         assert!(validate_version_name(&"a".repeat(256)).is_err());
     }
 
+    #[test]
+    fn version_name_errors_name_the_problem() {
+        for (name, expected) in [
+            ("", "不能为空"),
+            ("a/b", "不能包含字符「/」"),
+            ("a\u{0}b", "控制字符"),
+            ("...", "只由「.」组成"),
+            ("CON", "Windows 保留名称"),
+            ("con.txt", "Windows 保留名称"),
+            ("lpt9", "Windows 保留名称"),
+            ("foo.", "不能以点或空格结尾"),
+            ("foo ", "不能以点或空格结尾"),
+        ] {
+            let err = validate_version_name(name).unwrap_err();
+            assert!(
+                err.to_string().contains(expected),
+                "「{name}」应说明「{expected}」，实际：{err}"
+            );
+        }
+
+        let err = validate_version_name(&"a".repeat(256)).unwrap_err();
+        assert!(err.to_string().contains("过长"), "{err}");
+    }
+
     #[tokio::test]
     async fn create_version_dir_rejects_an_invalid_name_before_touching_disk() {
         let root =
@@ -584,7 +650,10 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(format!("{err:#}").contains("实例名称不合法"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("实例名称不能包含字符「/」"),
+            "{err:#}"
+        );
         assert!(!root.exists(), "非法名称不应创建任何目录");
     }
 

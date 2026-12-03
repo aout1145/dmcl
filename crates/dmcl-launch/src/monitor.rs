@@ -235,7 +235,7 @@ impl Task<Arc<PreparedLaunch>, GameSession> for LaunchTask {
         ));
         let monitor = spawn_game(&input.args, &self.process)?;
         if self.process.log_path.is_some() && monitor.log_path().is_none() {
-            ctx.log("无法创建游戏日志文件，游戏输出将直接继承终端".to_string());
+            ctx.log("无法创建游戏日志文件，游戏输出将不会写入日志文件".to_string());
         }
         Ok(GameSession {
             monitor,

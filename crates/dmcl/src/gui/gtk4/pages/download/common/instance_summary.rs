@@ -111,15 +111,18 @@ impl InstanceSummary {
     /// 重新校验名称格式与目录冲突，更新提示和安装按钮可用性。
     fn refresh_name_state(&mut self) {
         let empty = self.name.trim().is_empty();
-        let invalid = !empty && validate_version_name(&self.name).is_err();
+        let validation = if empty {
+            None
+        } else {
+            Some(validate_version_name(&self.name))
+        };
+        let invalid = matches!(validation, Some(Err(_)));
         // 名称不合法时不去探测磁盘，避免 `../` 之类拼出 versions/ 之外的路径。
         let exists = !empty && !invalid && version_dir(&self.root_path, &self.name).exists();
-        self.name_error = if invalid {
-            Some("实例名称不合法".to_string())
-        } else if exists {
-            Some("实例已经存在".to_string())
-        } else {
-            None
+        self.name_error = match validation {
+            Some(Err(err)) => Some(err.to_string()),
+            _ if exists => Some("实例已经存在".to_string()),
+            _ => None,
         };
         self.install_enabled = self.ready && !empty && !invalid && !exists;
     }
@@ -215,6 +218,9 @@ impl SimpleComponent for InstanceSummary {
                         gtk::Label {
                             add_css_class: "error",
                             set_valign: gtk::Align::Center,
+                            set_wrap: true,
+                            set_xalign: 1.0,
+                            set_max_width_chars: 32,
                             #[watch]
                             set_label: model.name_error.as_deref().unwrap_or_default(),
                             #[watch]
