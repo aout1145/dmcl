@@ -382,8 +382,7 @@ impl AccountPage {
                     set_margin_start: 18,
                     set_margin_end: 18,
 
-                    gtk::Spinner {
-                        set_spinning: true,
+                    adw::Spinner {
                         set_halign: gtk::Align::Center,
                     },
 

@@ -98,8 +98,7 @@ impl SimpleComponent for ModsPage {
                 set_halign: gtk::Align::Center,
                 set_valign: gtk::Align::Center,
 
-                gtk::Spinner {
-                    set_spinning: true,
+                adw::Spinner {
                     set_valign: gtk::Align::Center,
                 },
 

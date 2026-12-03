@@ -1119,9 +1119,7 @@ impl FactoryComponent for JavaRow {
             },
 
             #[name(spinner)]
-            add_suffix = &gtk::Spinner {
-                #[watch]
-                set_spinning: self.is_pending(),
+            add_suffix = &adw::Spinner {
                 #[watch]
                 set_visible: self.is_pending(),
                 set_valign: gtk::Align::Center,

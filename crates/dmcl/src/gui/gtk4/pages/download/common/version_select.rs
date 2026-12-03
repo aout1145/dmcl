@@ -695,9 +695,9 @@ impl SimpleComponent for VersionSelect {
             let loading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             loading.set_valign(gtk::Align::Center);
             loading.set_halign(gtk::Align::Center);
-            let spinner = gtk::Spinner::new();
-            spinner.set_spinning(true);
-            loading.append(&spinner);
+            // `AdwSpinner` 只要在屏幕上就转；`GtkSpinner` 在 GTK 4.24 里
+            // 被切页 unmapped 后不会恢复动画。
+            loading.append(&adw::Spinner::new());
             loading.append(&gtk::Label::new(Some("载入版本列表…")));
             stack.add_named(&loading, Some("loading"));
         }

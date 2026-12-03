@@ -167,8 +167,7 @@ impl SimpleComponent for HomePage {
                     set_valign: gtk::Align::Center,
                     set_height_request: 48,
 
-                    gtk::Spinner {
-                        set_spinning: true,
+                    adw::Spinner {
                         set_valign: gtk::Align::Center,
                     },
 
