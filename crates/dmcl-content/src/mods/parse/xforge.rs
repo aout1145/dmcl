@@ -13,10 +13,22 @@ struct ForgeModsToml {
     loader_version: Option<String>,
     #[serde(default)]
     license: Option<String>,
+    /// 文件级的 logo，部分模组放在 `[[mods]]` 之外。
+    #[serde(default, rename = "logoFile")]
+    logo_file: Option<String>,
     #[serde(default)]
     mods: Vec<ForgeMod>,
     #[serde(default)]
     dependencies: BTreeMap<String, Vec<ForgeDependency>>,
+    /// CurseForge 的模组图标放在 `[modproperties.<modid>]` 里。
+    #[serde(default)]
+    modproperties: BTreeMap<String, ForgeModProperties>,
+}
+
+#[derive(Deserialize, Default)]
+struct ForgeModProperties {
+    #[serde(default, rename = "catalogueImageIcon")]
+    catalogue_image_icon: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -63,7 +75,9 @@ pub(crate) fn parse(text: &str, kind: ModKind) -> Vec<ParsedMod> {
     };
     let license = non_empty(document.license);
     let loader_version = non_empty(document.loader_version);
+    let file_logo = non_empty(document.logo_file);
     let mut dependencies_by_mod = document.dependencies;
+    let mut properties_by_mod = document.modproperties;
 
     document
         .mods
@@ -71,6 +85,12 @@ pub(crate) fn parse(text: &str, kind: ModKind) -> Vec<ParsedMod> {
         .filter_map(|module| {
             let id = non_empty(Some(module.mod_id))?;
             let deps = dependencies_by_mod.remove(&id).unwrap_or_default();
+            let icon_path = non_empty(module.logo_file)
+                .or_else(|| {
+                    take_properties(&mut properties_by_mod, &id)
+                        .and_then(|properties| non_empty(properties.catalogue_image_icon))
+                })
+                .or_else(|| file_logo.clone());
             let has_neoforge = deps
                 .iter()
                 .any(|dependency| dependency.mod_id.eq_ignore_ascii_case("neoforge"));
@@ -145,10 +165,22 @@ pub(crate) fn parse(text: &str, kind: ModKind) -> Vec<ParsedMod> {
                     dependencies,
                     conflicts,
                 },
-                icon_path: non_empty(module.logo_file),
+                icon_path,
             })
         })
         .collect()
+}
+
+/// 取出某个模组的 `[modproperties.<modid>]`；键名大小写不敏感。
+fn take_properties(
+    properties: &mut BTreeMap<String, ForgeModProperties>,
+    id: &str,
+) -> Option<ForgeModProperties> {
+    let key = properties
+        .keys()
+        .find(|key| key.eq_ignore_ascii_case(id))?
+        .clone();
+    properties.remove(&key)
 }
 
 fn author_list(value: Option<StringList>) -> Vec<String> {

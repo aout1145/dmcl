@@ -32,7 +32,11 @@ mods/
 - 旧版 Forge 的 `mcmod.info` 合并进同一份 Forge 元数据：`mods.toml` 优先，`mcmod.info`
   只补空字段。`mods.toml` 的依赖里出现 `neoforge` 时按 NeoForge 处理，对应 1.20.2–1.20.4；
   1.20.1 的 Forge 与 NeoForge 共用 `mods.toml` 和 `forge` 加载器 id，单看 jar 无法区分。
-- 图标按声明路径 → `icon.png` → `logo.png` → `assets/<id>/icon.png` 读取；超过 2 MiB 跳过。
+- 图标先按元数据声明的路径读取；读不到时依次尝试 `icon.png`、`logo.png`、
+  `assets/<id>/{icon,logo}.png`、`assets/<id>/textures/{icon,logo}.png`、`pack.png`、
+  `META-INF/{icon,logo}.png` 等常见位置，超过 2 MiB 跳过。声明的路径先按原样查找，
+  再试 `assets/<路径>`，兼容旧版 Forge 省略 `assets/` 的写法。Forge / NeoForge 还接受
+  `[[mods]]` 外的文件级 `logoFile` 和 `[modproperties.<id>]` 里的 `catalogueImageIcon`。
 - 元数据里的字符串 / 字符串数组、依赖表这类动态结构都建模成带 `serde` 的类型，
   不使用无类型的 `Value`。
 

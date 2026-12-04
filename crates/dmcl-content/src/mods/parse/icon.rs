@@ -38,18 +38,48 @@ pub(crate) fn load(
     declared: Option<&str>,
     id: &str,
 ) -> Option<Vec<u8>> {
-    let fallback = format!("assets/{id}/icon.png");
-    let mut candidates = Vec::with_capacity(4);
+    let mut candidates = Vec::with_capacity(11);
     if let Some(path) = declared {
-        candidates.push(path);
+        candidates.extend(declared_paths(path));
     }
-    candidates.extend(["icon.png", "logo.png", fallback.as_str()]);
+    candidates.extend(fallback_paths(id));
 
-    candidates.into_iter().find_map(|path| {
+    candidates.iter().find_map(|path| {
         let name = normalize(path)?;
         let bytes = read_entry(archive, &name, MAX_ICON_BYTES)?;
         (!bytes.is_empty()).then_some(bytes)
     })
+}
+
+/// 元数据没有给出可用图标时，按常见位置依次查找。
+fn fallback_paths(id: &str) -> Vec<String> {
+    [
+        "icon.png".to_string(),
+        "logo.png".to_string(),
+        format!("assets/{id}/icon.png"),
+        format!("assets/{id}/logo.png"),
+        format!("assets/{id}/textures/icon.png"),
+        format!("assets/{id}/textures/logo.png"),
+        "pack.png".to_string(),
+        "META-INF/icon.png".to_string(),
+        "META-INF/logo.png".to_string(),
+    ]
+    .into()
+}
+
+/// 声明的路径可能是相对 jar 根的路径，也可能省略了 `assets/`（旧版 Forge 的资源路径），
+/// 或带一个前导 `/`。都试一遍，先按原样。
+fn declared_paths(path: &str) -> Vec<String> {
+    let path = path.trim().trim_start_matches('/');
+    if path.is_empty() {
+        return Vec::new();
+    }
+
+    let mut paths = vec![path.to_string()];
+    if !path.starts_with("assets/") {
+        paths.push(format!("assets/{path}"));
+    }
+    paths
 }
 
 /// 把 jar 内路径归一化；绝对路径和 `..` 一律拒绝。

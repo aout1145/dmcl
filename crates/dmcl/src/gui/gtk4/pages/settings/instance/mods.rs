@@ -41,6 +41,8 @@ pub(crate) enum ModsMsg {
     Shown,
     /// 页面隐藏；期间不扫描。
     Hidden,
+    /// 用系统文件管理器打开模组目录。
+    OpenFolder,
     /// 重新计算游戏目录并扫描。
     Reload,
     /// 后台扫描完成；`generation` 用于丢弃旧请求的结果。
@@ -136,8 +138,20 @@ impl SimpleComponent for ModsPage {
         let config = config_store::store().config();
         let game_dir = effective_game_dir(&config, &init.root_path, &init.name);
 
+        let open_folder = gtk::Button::builder()
+            .icon_name("folder-open-symbolic")
+            .tooltip_text("打开文件夹")
+            .valign(gtk::Align::Center)
+            .build();
+        open_folder.add_css_class("flat");
+        open_folder.connect_clicked({
+            let sender = sender.clone();
+            move |_| sender.input(ModsMsg::OpenFolder)
+        });
+
         let group = adw::PreferencesGroup::builder()
             .title("已安装的模组")
+            .header_suffix(&open_folder)
             .build();
         let mods = FactoryVecDeque::builder().launch(group).detach();
 
@@ -178,6 +192,7 @@ impl SimpleComponent for ModsPage {
                 self.reload(&sender);
             }
             ModsMsg::Hidden => self.visible = false,
+            ModsMsg::OpenFolder => self.open_folder(),
             ModsMsg::Reload => {
                 if self.visible {
                     self.reload(&sender);
@@ -259,6 +274,23 @@ impl ModsPage {
         ))));
     }
 
+    /// 用系统文件管理器打开 `mods/`；目录不存在时退到游戏目录。
+    fn open_folder(&self) {
+        let game_dir = effective_game_dir(&self.config, &self.root_path, &self.name);
+        let mods_dir = game_dir.join("mods");
+        let target = if mods_dir.is_dir() {
+            mods_dir
+        } else {
+            game_dir
+        };
+        let launcher = gtk::FileLauncher::new(Some(&gtk::gio::File::for_path(target)));
+        launcher.launch(
+            relm4::main_adw_application().active_window().as_ref(),
+            None::<&gtk::gio::Cancellable>,
+            |_| {},
+        );
+    }
+
     fn empty_icon(&self) -> &'static str {
         if self.error.is_some() {
             "dialog-warning-symbolic"
@@ -334,13 +366,7 @@ impl ModEntry {
             .map(str::trim)
             .find(|description| !description.is_empty())
             .map(str::to_string)
-            .unwrap_or_else(|| {
-                if metas.is_empty() {
-                    "无法读取模组元数据".to_string()
-                } else {
-                    String::new()
-                }
-            });
+            .unwrap_or_default();
         let icon = metas.iter().find_map(|meta| meta.icon.clone());
 
         Self {
@@ -719,7 +745,7 @@ mod tests {
             ModEntry::from_scanned((PathBuf::from("/mods/broken.jar.disabled"), Vec::new()));
 
         assert_eq!(entry.title, "broken");
-        assert_eq!(entry.description, "无法读取模组元数据");
+        assert_eq!(entry.description, "");
         assert!(entry.kinds.is_empty());
         assert_eq!(entry.tooltip, "broken.jar.disabled");
     }

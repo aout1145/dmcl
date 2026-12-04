@@ -136,6 +136,86 @@ fn icon_falls_back_to_the_asset_directory() {
 }
 
 #[test]
+fn icon_falls_back_across_conventional_locations() {
+    let json = r#"{"schemaVersion": 1, "id": "fallback", "version": "1"}"#;
+    for (path, expected) in [
+        ("pack.png", &b"pack"[..]),
+        ("META-INF/icon.png", &b"meta"[..]),
+        ("assets/fallback/logo.png", &b"logo"[..]),
+        ("assets/fallback/textures/logo.png", &b"texture"[..]),
+    ] {
+        let metas = parse_entries(&[("fabric.mod.json", json.as_bytes()), (path, expected)]);
+
+        assert_eq!(metas[0].icon.as_deref(), Some(expected), "{path}");
+    }
+}
+
+#[test]
+fn forge_file_level_logo_is_used() {
+    let toml = r#"
+        logoFile = "brand.png"
+
+        [[mods]]
+        modId = "brand"
+        displayName = "Brand"
+    "#;
+    let metas = parse_entries(&[
+        ("META-INF/mods.toml", toml.as_bytes()),
+        ("brand.png", b"icon"),
+    ]);
+
+    assert_eq!(metas[0].icon.as_deref(), Some(&b"icon"[..]));
+}
+
+#[test]
+fn forge_catalogue_icon_is_used() {
+    let toml = r#"
+        [[mods]]
+        modId = "catalogue"
+        displayName = "Catalogue"
+
+        [modproperties.catalogue]
+        catalogueImageIcon = "catalogue.png"
+    "#;
+    let metas = parse_entries(&[
+        ("META-INF/mods.toml", toml.as_bytes()),
+        ("catalogue.png", b"icon"),
+    ]);
+
+    assert_eq!(metas[0].icon.as_deref(), Some(&b"icon"[..]));
+}
+
+#[test]
+fn legacy_logo_is_resolved_relative_to_assets() {
+    let legacy = r#"[{
+        "modid": "skinlayers",
+        "name": "Skin Layers",
+        "logoFile": "skinlayers/icon.png"
+    }]"#;
+    let metas = parse_entries(&[
+        ("mcmod.info", legacy.as_bytes()),
+        ("assets/skinlayers/icon.png", b"icon"),
+    ]);
+
+    assert_eq!(metas[0].icon.as_deref(), Some(&b"icon"[..]));
+}
+
+#[test]
+fn declared_logo_drops_the_leading_slash() {
+    let legacy = r#"[{
+        "modid": "slash",
+        "name": "Slash",
+        "logoFile": "/assets/slash/icon.png"
+    }]"#;
+    let metas = parse_entries(&[
+        ("mcmod.info", legacy.as_bytes()),
+        ("assets/slash/icon.png", b"icon"),
+    ]);
+
+    assert_eq!(metas[0].icon.as_deref(), Some(&b"icon"[..]));
+}
+
+#[test]
 fn forge_metadata_reads_multiple_mods_and_dependencies() {
     let toml = r#"
         modLoader = "javafml"
