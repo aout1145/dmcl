@@ -28,7 +28,6 @@ pub(crate) fn show(
 
                 pack_end = &gtk::Button::from_icon_name("window-close-symbolic") {
                     add_css_class: "flat",
-                    set_tooltip_text: Some("关闭"),
                     connect_clicked[dialog] => move |_| {
                         dialog.close();
                     },

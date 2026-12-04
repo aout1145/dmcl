@@ -265,7 +265,6 @@ impl SimpleComponent for AppearancePage {
                             #[name(theme_system)]
                             gtk::CheckButton {
                                 add_css_class: "system",
-                                set_tooltip_text: Some("跟随系统"),
                                 set_halign: gtk::Align::Center,
                                 set_focus_on_click: false,
                                 #[watch]
@@ -290,7 +289,6 @@ impl SimpleComponent for AppearancePage {
                             #[name(theme_light)]
                             gtk::CheckButton {
                                 add_css_class: "light",
-                                set_tooltip_text: Some("浅色"),
                                 set_halign: gtk::Align::Center,
                                 set_focus_on_click: false,
                                 #[watch]
@@ -315,7 +313,6 @@ impl SimpleComponent for AppearancePage {
                             #[name(theme_dark)]
                             gtk::CheckButton {
                                 add_css_class: "dark",
-                                set_tooltip_text: Some("深色"),
                                 set_halign: gtk::Align::Center,
                                 set_focus_on_click: false,
                                 #[watch]
