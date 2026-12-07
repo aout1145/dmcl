@@ -12,18 +12,12 @@ use serde_json::Value;
 
 use super::{Config, ConfigWarning, ConfigWarningAction};
 
-/// 内置根目录「当前目录」的名字。
-pub(super) const CURRENT_ROOT_NAME: &str = "当前目录";
-
 /// 内置根目录「官方启动器」的名字。
 pub(super) const OFFICIAL_ROOT_NAME: &str = "官方启动器";
 
 /// 默认根目录表。
 pub(super) fn default_roots() -> IndexMap<String, PathBuf> {
-    IndexMap::from([
-        (CURRENT_ROOT_NAME.to_string(), PathBuf::from(".minecraft")),
-        (OFFICIAL_ROOT_NAME.to_string(), official_launcher_root()),
-    ])
+    IndexMap::from([(OFFICIAL_ROOT_NAME.to_string(), official_launcher_root())])
 }
 
 /// 官方启动器存放 Minecraft 的目录。
@@ -227,15 +221,12 @@ impl Config {
         self.minecraft_roots.shift_remove(name);
 
         if !self.minecraft_roots.contains_key(&self.minecraft_root) {
-            self.minecraft_root = if self.minecraft_roots.contains_key(CURRENT_ROOT_NAME) {
-                CURRENT_ROOT_NAME.to_string()
-            } else {
-                self.minecraft_roots
-                    .keys()
-                    .next()
-                    .cloned()
-                    .expect("刚删掉一项后至少还剩一项")
-            };
+            self.minecraft_root = self
+                .minecraft_roots
+                .keys()
+                .next()
+                .cloned()
+                .expect("刚删掉一项后至少还剩一项");
         }
         Ok(())
     }
@@ -252,23 +243,19 @@ impl Config {
                     message: "为空，已加入默认根目录".to_string(),
                 },
                 reason: format!(
-                    "默认根目录为 {CURRENT_ROOT_NAME} -> .minecraft、\
-                     {OFFICIAL_ROOT_NAME} -> {}",
+                    "默认根目录为 {OFFICIAL_ROOT_NAME} -> {}",
                     official_launcher_root().display()
                 ),
             });
         }
 
         if !self.minecraft_roots.contains_key(&self.minecraft_root) {
-            let fallback = if self.minecraft_roots.contains_key(CURRENT_ROOT_NAME) {
-                CURRENT_ROOT_NAME.to_string()
-            } else {
-                self.minecraft_roots
-                    .keys()
-                    .next()
-                    .cloned()
-                    .unwrap_or_default()
-            };
+            let fallback = self
+                .minecraft_roots
+                .keys()
+                .next()
+                .cloned()
+                .unwrap_or_default();
             warnings.push(ConfigWarning {
                 action: ConfigWarningAction::Repaired {
                     key: "minecraft_root".to_string(),
@@ -336,7 +323,6 @@ mod tests {
         );
         assert!(config.root_path("good").is_ok());
         assert!(config.root_path("bad").is_err());
-        assert!(!config.minecraft_roots.contains_key(CURRENT_ROOT_NAME));
         assert!(warnings.iter().any(|warning| warning
             .key()
             .is_some_and(|key| key.contains("minecraft_roots.bad"))));
@@ -390,7 +376,7 @@ mod tests {
         assert!(config
             .add_minecraft_root("test", PathBuf::from("/other"))
             .is_err());
-        assert_eq!(config.roots().len(), 3);
+        assert_eq!(config.roots().len(), 2);
     }
 
     #[test]
@@ -406,18 +392,14 @@ mod tests {
         let names: Vec<String> = config.roots().into_iter().map(|(name, _)| name).collect();
         assert_eq!(
             names,
-            vec![
-                CURRENT_ROOT_NAME.to_string(),
-                OFFICIAL_ROOT_NAME.to_string(),
-                "renamed".to_string()
-            ]
+            vec![OFFICIAL_ROOT_NAME.to_string(), "renamed".to_string()]
         );
         assert_eq!(config.minecraft_root, "renamed");
         assert_eq!(config.root_path("renamed").unwrap(), absolute("/mc"));
 
         // 改成已有名字或空名字都要拒绝，原表保持不变。
         assert!(config
-            .rename_minecraft_root("renamed", CURRENT_ROOT_NAME)
+            .rename_minecraft_root("renamed", OFFICIAL_ROOT_NAME)
             .is_err());
         assert!(config.rename_minecraft_root("renamed", "  ").is_err());
         assert_eq!(config.minecraft_root, "renamed");
@@ -428,10 +410,10 @@ mod tests {
     fn changing_a_root_path_requires_an_existing_name() {
         let mut config = Config::default();
         config
-            .set_minecraft_root_path(CURRENT_ROOT_NAME, PathBuf::from("/new"))
+            .set_minecraft_root_path(OFFICIAL_ROOT_NAME, PathBuf::from("/new"))
             .unwrap();
         assert_eq!(
-            config.root_path(CURRENT_ROOT_NAME).unwrap(),
+            config.root_path(OFFICIAL_ROOT_NAME).unwrap(),
             absolute("/new")
         );
         assert!(config
@@ -450,28 +432,20 @@ mod tests {
         let names: Vec<String> = config.roots().into_iter().map(|(name, _)| name).collect();
         assert_eq!(
             names,
-            vec![
-                "test".to_string(),
-                CURRENT_ROOT_NAME.to_string(),
-                OFFICIAL_ROOT_NAME.to_string()
-            ]
+            vec!["test".to_string(), OFFICIAL_ROOT_NAME.to_string()]
         );
-        assert_eq!(config.minecraft_root, CURRENT_ROOT_NAME);
+        assert_eq!(config.minecraft_root, OFFICIAL_ROOT_NAME);
 
-        config.move_minecraft_root("test", 2).unwrap();
+        config.move_minecraft_root("test", 1).unwrap();
         let names: Vec<String> = config.roots().into_iter().map(|(name, _)| name).collect();
         assert_eq!(
             names,
-            vec![
-                CURRENT_ROOT_NAME.to_string(),
-                OFFICIAL_ROOT_NAME.to_string(),
-                "test".to_string()
-            ]
+            vec![OFFICIAL_ROOT_NAME.to_string(), "test".to_string()]
         );
         assert_eq!(config.root_path("test").unwrap(), absolute("/mc"));
 
         assert!(config.move_minecraft_root("nope", 0).is_err());
-        assert!(config.move_minecraft_root("test", 3).is_err());
+        assert!(config.move_minecraft_root("test", 2).is_err());
     }
 
     #[test]
@@ -482,15 +456,16 @@ mod tests {
             .unwrap();
         config.select_minecraft_root("test").unwrap();
 
-        // 删掉默认项：回退到内置的「当前目录」。
+        // 删掉默认项：回退到剩下的第一项。
         config.remove_minecraft_root("test").unwrap();
         assert!(!config.minecraft_roots.contains_key("test"));
-        assert_eq!(config.minecraft_root, CURRENT_ROOT_NAME);
+        assert_eq!(config.minecraft_root, OFFICIAL_ROOT_NAME);
 
-        config.remove_minecraft_root(OFFICIAL_ROOT_NAME).unwrap();
-        let err = config.remove_minecraft_root(CURRENT_ROOT_NAME).unwrap_err();
+        let err = config
+            .remove_minecraft_root(OFFICIAL_ROOT_NAME)
+            .unwrap_err();
         assert!(err.to_string().contains("至少保留一个"));
-        assert!(config.root_path(CURRENT_ROOT_NAME).is_ok());
+        assert!(config.root_path(OFFICIAL_ROOT_NAME).is_ok());
     }
 
     #[test]
@@ -503,20 +478,12 @@ mod tests {
         assert_eq!(config.default_root_name().unwrap(), "test");
         assert_eq!(config.default_root_path().unwrap(), absolute("/mc"));
         assert_eq!(
-            config.root_path(CURRENT_ROOT_NAME).unwrap(),
-            absolute(".minecraft")
-        );
-        assert_eq!(
             config
                 .roots()
                 .into_iter()
                 .map(|(name, _)| name)
                 .collect::<Vec<_>>(),
-            vec![
-                CURRENT_ROOT_NAME.to_string(),
-                OFFICIAL_ROOT_NAME.to_string(),
-                "test".to_string()
-            ]
+            vec![OFFICIAL_ROOT_NAME.to_string(), "test".to_string()]
         );
         assert!(config.root_path("nope").is_err());
     }
@@ -530,12 +497,9 @@ mod tests {
                 .into_iter()
                 .map(|(name, _)| name)
                 .collect::<Vec<_>>(),
-            vec![
-                CURRENT_ROOT_NAME.to_string(),
-                OFFICIAL_ROOT_NAME.to_string()
-            ]
+            vec![OFFICIAL_ROOT_NAME.to_string()]
         );
-        assert_eq!(config.minecraft_root, CURRENT_ROOT_NAME);
+        assert_eq!(config.minecraft_root, OFFICIAL_ROOT_NAME);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0]
             .key()
@@ -550,12 +514,14 @@ mod tests {
             .insert("minecraft".to_string(), PathBuf::from("mc"));
 
         let text = serde_json::to_string_pretty(&config).unwrap();
-        assert!(text.contains("\".minecraft\""), "{text}");
         assert!(text.contains("\"mc\""), "{text}");
 
         let (loaded, warnings) = Config::parse(&text);
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(loaded.default_root_path().unwrap(), absolute(".minecraft"));
+        assert_eq!(
+            loaded.default_root_path().unwrap(),
+            loaded.root_path(OFFICIAL_ROOT_NAME).unwrap()
+        );
         assert_eq!(loaded.root_path("minecraft").unwrap(), absolute("mc"));
         assert_eq!(
             loaded.minecraft_roots.get("minecraft"),
@@ -564,8 +530,10 @@ mod tests {
     }
 
     #[test]
-    fn the_official_root_uses_the_platform_launcher_directory() {
-        let root = Config::default().root_path(OFFICIAL_ROOT_NAME).unwrap();
+    fn the_official_root_is_the_default_and_uses_the_platform_directory() {
+        let config = Config::default();
+        assert_eq!(config.default_root_name().unwrap(), OFFICIAL_ROOT_NAME);
+        let root = config.default_root_path().unwrap();
         #[cfg(target_os = "windows")]
         assert_eq!(root, dirs::data_dir().unwrap().join(".minecraft"));
         #[cfg(target_os = "macos")]

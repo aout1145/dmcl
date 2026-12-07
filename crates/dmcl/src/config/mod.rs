@@ -25,10 +25,9 @@
 //!     }
 //!   },
 //!   "minecraft_roots": {
-//!     "当前目录": ".minecraft",
 //!     "官方启动器": "…"
 //!   },
-//!   "minecraft_root": "当前目录",
+//!   "minecraft_root": "官方启动器",
 //!   "download": { "max_connections": 64, "skip_music": false, "java": "autoselect", … },
 //!   "gtk4": { "theme": "system", "accent": "system", "font_scale": 100,
 //!             "renderer": "auto", "window_width": 960, "window_height": 640,
@@ -104,7 +103,7 @@ impl Default for Config {
             accounts: account::default_accounts(),
             javas: JavaConfigs::new(),
             minecraft_roots: root::default_roots(),
-            minecraft_root: root::CURRENT_ROOT_NAME.to_string(),
+            minecraft_root: root::OFFICIAL_ROOT_NAME.to_string(),
             download: DownloadConfig::default(),
             gtk4: Gtk4Config::default(),
         }
@@ -620,7 +619,7 @@ pub(crate) fn temp_dir(label: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::root::CURRENT_ROOT_NAME;
+    use super::root::OFFICIAL_ROOT_NAME;
     use super::*;
     use dmcl_mcmeta::source::MirrorPolicy;
 
@@ -852,7 +851,7 @@ mod tests {
         assert_eq!(config.launch.window_width, 1024);
         assert!(config.launch.account.is_none());
         assert!(config.javas.is_empty());
-        assert_eq!(config.minecraft_root, CURRENT_ROOT_NAME);
+        assert_eq!(config.minecraft_root, OFFICIAL_ROOT_NAME);
         assert!(!config.download.skip_music);
         assert_eq!(warnings.len(), 4);
         assert!(warnings.iter().any(|warning| {
@@ -982,8 +981,12 @@ mod tests {
         assert!(missing.error.is_none());
         assert!(missing.config.launch.account.is_none());
         assert_eq!(
+            missing.config.default_root_name().unwrap(),
+            OFFICIAL_ROOT_NAME
+        );
+        assert_eq!(
             missing.config.default_root_path().unwrap(),
-            absolute(".minecraft")
+            missing.config.root_path(OFFICIAL_ROOT_NAME).unwrap()
         );
 
         std::fs::remove_dir_all(&dir).unwrap();
