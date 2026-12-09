@@ -66,9 +66,16 @@ fi
 
 # GTK / GLib 运行时数据。
 cp -a "$msys_root/share/glib-2.0" "$out/share/"
-if [ -d "$msys_root/share/icons" ]; then
-  cp -a "$msys_root/share/icons" "$out/share/"
+mkdir -p "$out/share/icons"
+# 只带 Adwaita 与 hicolor：窗口图标按应用 ID 从 hicolor 取，AdwaitaLegacy 是
+# GTK4 已不用的旧式全彩图标，整套有 7 MiB。
+cp -a "$msys_root/share/icons/Adwaita" "$out/share/icons/"
+if [ -d "$msys_root/share/icons/hicolor" ]; then
+  cp -a "$msys_root/share/icons/hicolor" "$out/share/icons/"
 fi
+# 光标用 Windows 系统默认（GDK 找不到主题光标时回退到 IDC_*）：Adwaita 的
+# wait/progress 是动画光标，整套有 4 MiB 左右。
+rm -rf "$out/share/icons/Adwaita/cursors"
 mkdir -p "$out/share/icons/hicolor/scalable/apps"
 cp "$root/assets/icon.svg" "$out/share/icons/hicolor/scalable/apps/io.github.aout1145.DMCL.svg"
 for dir in gtk-4.0 libadwaita-1 themes; do
@@ -76,6 +83,8 @@ for dir in gtk-4.0 libadwaita-1 themes; do
     cp -a "$msys_root/share/$dir" "$out/share/"
   fi
 done
+# emoji 数据只给 GTK 的 emoji 选择器与输入补全用，启动器没有入口。
+rm -rf "$out/share/gtk-4.0/emoji"
 
 # GTK / libadwaita / GLib 的对话框文案来自 gettext，三者都按运行时安装前缀找
 # share/locale，所以跟其它 share 数据放在一起就行。整套语言包有 32 MiB，这里只带
@@ -97,6 +106,16 @@ for dir in gdk-pixbuf-2.0 gio gtk-4.0; do
     cp -a "$msys_root/lib/$dir/." "$out/lib/$dir/"
   fi
 done
+
+# 只需要 PNG/JPEG（模组图标与界面位图）和 SVG（Adwaita 符号图标）三种 loader，
+# 其余格式连同开发用的 .dll.a 一起去掉；后面的 query-loaders 会重建缓存。
+pixbuf_loaders="$out/lib/gdk-pixbuf-2.0/2.10.0/loaders"
+if [ -d "$pixbuf_loaders" ]; then
+  rm -f "$pixbuf_loaders"/*.dll.a
+  find "$pixbuf_loaders" -maxdepth 1 -type f -name 'libpixbufloader-*.dll' \
+    ! -name 'libpixbufloader-png.dll' \
+    ! -name 'libpixbufloader-jpeg.dll' -delete
+fi
 
 # loaders / GIO modules / GTK 模块是动态加载的，单独收集它们依赖的 DLL。
 while IFS= read -r dll; do

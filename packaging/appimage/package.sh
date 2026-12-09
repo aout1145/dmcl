@@ -79,6 +79,11 @@ icon_args+=(--icon-file "$root/assets/icon.svg")
   --desktop-file "$here/io.github.aout1145.DMCL.desktop" \
   "${icon_args[@]}"
 
+# 光标保留：桌面环境的指针风格依赖 Xcursor 主题。只去掉文档和运行时用不到的
+# GIR 类型库。
+rm -rf "$appdir/usr/share/doc" \
+       "$appdir/usr/lib/girepository-1.0"
+
 # appimagetool 只按 Icon= 在 AppDir 顶层找 PNG/XPM 生成 .DirIcon；linuxdeploy 在
 # 顶层建的是 SVG 链接，所以补一张真实 PNG。
 cp "$work/icons/256/io.github.aout1145.DMCL.png" "$appdir/"

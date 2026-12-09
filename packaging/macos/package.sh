@@ -109,6 +109,11 @@ for prefix in "$gtk_prefix" "$adw_prefix"; do
   done
 done
 
+# 光标用 macOS 系统默认：Adwaita 光标主题有 12 MiB，其中 wait/progress 是动画光标。
+rm -rf "$res/share/icons/Adwaita/cursors"
+# emoji 数据只给 GTK 的 emoji 选择器与输入补全用，启动器没有入口。
+rm -rf "$res/share/gtk-4.0/emoji"
+
 # GTK / libadwaita / GLib 的对话框文案来自 gettext；GTK 在 macOS 上按 bundle 的
 # Resources/share/locale 找（gtkquartz.c），所以跟其它 share 数据放在一起。只带中文、
 # 只带运行时会用到的领域，不搬整份语言包。
