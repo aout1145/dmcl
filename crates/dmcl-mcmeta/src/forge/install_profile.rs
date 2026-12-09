@@ -7,7 +7,6 @@ use serde_json::Value;
 
 use crate::json::JsonMap;
 use crate::macros::string_enum;
-use crate::source::{resolve_official_urls, templatize_urls, UrlFields};
 use crate::vanilla::version::{Library, VersionJson};
 
 string_enum! {
@@ -201,17 +200,6 @@ pub struct InstallProfile {
     pub extra: JsonMap,
 }
 
-impl UrlFields for InstallProfile {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        for library in &mut self.libraries {
-            library.for_each_url_mut(f);
-        }
-        if let Some(version_info) = &mut self.version_info {
-            version_info.for_each_url_mut(f);
-        }
-    }
-}
-
 impl InstallProfile {
     /// 安装包内嵌的那个 jar 的路径（zip 内的条目名，不是文件系统路径）。
     pub fn file_path(&self) -> Option<&str> {
@@ -224,16 +212,6 @@ impl InstallProfile {
             .as_deref()
             .map(|json| json.trim_start_matches('/'))
             .unwrap_or("version.json")
-    }
-
-    /// 把所有 url 归一成模板。
-    pub fn templatize_urls(&mut self) -> usize {
-        templatize_urls(self)
-    }
-
-    /// 把 url 模板解析成官方地址。
-    pub fn resolve_official_urls(&mut self) -> usize {
-        resolve_official_urls(self)
     }
 }
 

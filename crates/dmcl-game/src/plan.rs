@@ -3,8 +3,8 @@
 //! 这一层是**纯函数**：不碰网络、不碰磁盘，所以规则过滤、困难库、natives 分类器、
 //! 虚拟资源目录、跳过音乐这些判断都能被穷举单测覆盖。
 //!
-//! 产出的 [`PlannedFile::url`] 仍然是**模板**，真正下载时才由
-//! [`dmcl_mcmeta::source::DownloadSource::candidates`] 展开成候选地址。
+//! 产出的 [`PlannedFile::url`] 仍然是文档里的真实地址，真正下载时才由
+//! [`dmcl_mirror::Source::candidates`] 展开成候选地址。
 
 use std::path::{Path, PathBuf};
 
@@ -25,7 +25,7 @@ use crate::version::{main_jar_path_for, ResolvedVersion, VersionRef};
 /// 一个计划中的下载项。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedFile {
-    /// URL 模板（`${MC_MAVEN}/…`），或不可镜像的普通 url；`None` 表示只能检查本地文件，
+    /// 下载地址（官方或第三方）；`None` 表示只能检查本地文件，不能补齐。
     /// 无法从网络补下载（例如安装器内嵌的库）。
     pub url: Option<String>,
     /// 目标路径。
@@ -38,17 +38,15 @@ pub struct PlannedFile {
 }
 
 impl PlannedFile {
-    /// 变成真正的下载项：这里才把模板按镜像策略展开成**候选地址**。
+    /// 变成真正的下载项：这里才按镜像策略展开成**候选地址**。
     ///
     /// `url = None` 时得到没有候选地址的下载项，下载层只会检查本地文件，缺失就报错。
     pub fn into_item(self, options: &GameFilesOptions) -> DownloadItem {
-        let urls = self
-            .url
-            .as_deref()
-            .map(|url| options.source.candidates(url))
-            .unwrap_or_default();
-        DownloadItem::new(urls, &self.save_to)
-            .with_checksum(self.checksum)
+        let item = match self.url.as_deref() {
+            Some(url) => DownloadItem::from_source(url, &self.save_to, &options.source),
+            None => DownloadItem::new(Vec::<String>::new(), &self.save_to),
+        };
+        item.with_checksum(self.checksum)
             .with_size(self.size)
             .named(self.name)
     }
@@ -332,25 +330,24 @@ fn is_music(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dmcl_mcmeta::source::{DownloadSource, Mirror, MirrorPolicy};
+    use dmcl_mcmeta::source::download_source;
     use dmcl_mcmeta::vanilla::VersionJson;
+    use dmcl_mirror::MirrorPolicy;
 
     fn reference() -> VersionRef {
         VersionRef::new("/mc", "1.20.1")
     }
 
     fn options() -> GameFilesOptions {
-        GameFilesOptions::new(DownloadSource::new(Mirror::Bmclapi))
+        GameFilesOptions::new(download_source(MirrorPolicy::MirrorFirst))
     }
 
     fn version(json: &str) -> VersionJson {
-        let mut json: VersionJson = serde_json::from_str(json).unwrap();
-        json.templatize_urls();
-        json
+        serde_json::from_str(json).unwrap()
     }
 
     #[test]
-    fn client_jar_and_asset_index_are_planned_with_templates() {
+    fn client_jar_and_asset_index_are_planned() {
         let reference = reference();
         let options = options();
         let json = version(
@@ -366,7 +363,7 @@ mod tests {
             plan_client_jar(&reference, json.downloads.as_ref(), json.jar.as_deref()).unwrap();
         assert_eq!(
             client.url.as_deref(),
-            Some("${MC_DATA}/v1/objects/x/client.jar")
+            Some("https://piston-data.mojang.com/v1/objects/x/client.jar")
         );
         assert_eq!(
             client.save_to,
@@ -382,12 +379,15 @@ mod tests {
         let index = plan_assets_index(&reference, json.asset_index.as_ref()).unwrap();
         assert_eq!(
             index.url.as_deref(),
-            Some("${MC_META}/v1/packages/beef/5.json")
+            Some("https://piston-meta.mojang.com/v1/packages/beef/5.json")
         );
         assert_eq!(index.save_to, PathBuf::from("/mc/assets/indexes/5.json"));
         assert_eq!(
             index.into_item(&options).urls,
-            vec!["https://bmclapi2.bangbang93.com/v1/packages/beef/5.json".to_string()]
+            vec![
+                "https://bmclapi2.bangbang93.com/v1/packages/beef/5.json".to_string(),
+                "https://piston-meta.mojang.com/v1/packages/beef/5.json".to_string(),
+            ]
         );
     }
 
@@ -446,15 +446,15 @@ mod tests {
             ]
         );
 
-        // 普通库：用文档里的（已模板化的）地址
+        // 普通库：用文档里的地址
         assert_eq!(
             planned[0].url.as_deref(),
-            Some("${MC_MAVEN}/normal/lib/1/lib-1.jar")
+            Some("https://libraries.minecraft.net/normal/lib/1/lib-1.jar")
         );
         // 没有仓库地址的困难库：走官方库仓库
         assert_eq!(
             planned[1].url.as_deref(),
-            Some("${MC_MAVEN}/difficult/lib/2/lib-2.jar")
+            Some("https://libraries.minecraft.net/difficult/lib/2/lib-2.jar")
         );
         assert_eq!(
             planned[1].save_to,
@@ -468,7 +468,7 @@ mod tests {
         // forge 的困难库同样按 {url}/{lib_path} 下载（不再跳过）
         assert_eq!(
             planned[3].url.as_deref(),
-            Some("${FORGE_MAVEN}/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0.jar")
+            Some("https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0.jar")
         );
         // `downloads: {}` 的 Forge 库也进入计划：安装器负责铺文件，只检查本地
         assert_eq!(planned[4].url, None);
@@ -584,7 +584,10 @@ mod tests {
             planned[0].save_to,
             PathBuf::from("/mc/assets/virtual/legacy/icons/icon_16x16.png")
         );
-        assert_eq!(planned[0].url.as_deref(), Some("${MC_ASSETS}/bb/bb22"));
+        assert_eq!(
+            planned[0].url.as_deref(),
+            Some("https://resources.download.minecraft.net/bb/bb22")
+        );
 
         // 不跳过音乐 + 非虚拟索引 → 走 objects 目录
         let options = options.with_skip_music(false);
@@ -622,7 +625,7 @@ mod tests {
     fn planned_files_resolve_against_the_configured_mirror() {
         let options = options();
         let planned = PlannedFile {
-            url: Some("${MC_MAVEN}/a/b.jar".to_string()),
+            url: Some("https://libraries.minecraft.net/a/b.jar".to_string()),
             save_to: PathBuf::from("/mc/libraries/a/b.jar"),
             checksum: Some(Checksum::sha1("abc")),
             size: Some(7),
@@ -631,19 +634,22 @@ mod tests {
         let item = planned.into_item(&options);
         assert_eq!(
             item.urls,
-            vec!["https://bmclapi2.bangbang93.com/maven/a/b.jar".to_string()]
+            vec![
+                "https://bmclapi2.bangbang93.com/maven/a/b.jar".to_string(),
+                "https://libraries.minecraft.net/a/b.jar".to_string(),
+            ]
         );
         assert_eq!(item.checksum.as_ref().map(|c| c.hex()), Some("abc"));
         assert_eq!(item.size, Some(7));
         assert_eq!(item.name, "b.jar");
     }
 
-    /// 多镜像策略下，模板会展开成一串按优先级排列的候选地址。
+    /// 多个镜像源会生成按优先级排列的候选地址。
     #[test]
     fn planned_files_expand_into_mirror_candidates() {
-        let options = GameFilesOptions::new(DownloadSource::from_policy(MirrorPolicy::MirrorFirst));
+        let options = GameFilesOptions::new(download_source(MirrorPolicy::MirrorFirst));
         let planned = PlannedFile {
-            url: Some("${MC_MAVEN}/a/b.jar".to_string()),
+            url: Some("https://libraries.minecraft.net/a/b.jar".to_string()),
             save_to: PathBuf::from("/mc/libraries/a/b.jar"),
             checksum: None,
             size: None,

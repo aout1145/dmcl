@@ -41,7 +41,7 @@ impl fmt::Display for MissingReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingFile {
     pub path: PathBuf,
-    /// 修复时用的 **URL 模板**（`${MC_MAVEN}/…`）；`None` 表示由安装流程自行重建。
+    /// 修复时用的下载地址；`None` 表示由安装流程自行重建。
     pub url: Option<String>,
     /// 期望的校验值。
     pub checksum: Option<dmcl_download::Checksum>,
@@ -171,7 +171,7 @@ mod tests {
     use super::*;
     use crate::version::{resolve_version, VersionRef};
     use dmcl_mcmeta::layout::version_json_path;
-    use dmcl_mcmeta::source::{DownloadSource, Mirror};
+    use dmcl_mcmeta::source::official_source;
 
     fn work_dir(tag: &str) -> PathBuf {
         let dir =
@@ -181,7 +181,7 @@ mod tests {
     }
 
     fn options() -> GameFilesOptions {
-        GameFilesOptions::new(DownloadSource::new(Mirror::Official))
+        GameFilesOptions::new(official_source())
     }
 
     async fn write_json(root: &Path, json: serde_json::Value) {
@@ -228,7 +228,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn everything_missing_is_reported_with_its_template_url() {
+    async fn everything_missing_is_reported_with_its_url() {
         let root = work_dir("missing");
         write_version(&root, None).await;
 
@@ -245,7 +245,10 @@ mod tests {
             .find(|entry| entry.path.ends_with("a-1.jar"))
             .expect("库文件应当在缺失列表里");
         assert_eq!(library.reason, MissingReason::Missing);
-        assert_eq!(library.url.as_deref(), Some("${MC_MAVEN}/a/a/1/a-1.jar"));
+        assert_eq!(
+            library.url.as_deref(),
+            Some("https://libraries.minecraft.net/a/a/1/a-1.jar")
+        );
         assert!(status.summary().contains("需要修复"));
         assert!(status.detail(10).contains("a-1.jar"));
     }
@@ -381,7 +384,11 @@ mod tests {
             .find(|entry| entry.path == object_path)
             .expect("资源对象应当在缺失列表里");
         assert_eq!(object.reason, MissingReason::Missing);
-        let expected_url = format!("${{MC_ASSETS}}/{}/{}", &sha1[..2], sha1);
+        let expected_url = format!(
+            "https://resources.download.minecraft.net/{}/{}",
+            &sha1[..2],
+            sha1
+        );
         assert_eq!(object.url.as_deref(), Some(expected_url.as_str()));
     }
 

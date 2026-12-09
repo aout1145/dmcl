@@ -2,9 +2,10 @@
 
 Java 探测、扫描、自动选择，以及 Mojang JRE 的安装。
 
-在 workspace 内依赖 `dmcl-mcmeta`、`dmcl-download` 和 `dmcl-task`。它**不读配置文件**：
-Java 选择由调用者实现 `JavaResolver`，JRE 下载参数由 `JavaRuntimeOptions` /
-`JreInstallRequest` 传入；自动安装成功后的配置写回由调用者实现 `JavaInstalledHook`。
+在 workspace 内依赖 `dmcl-mcmeta`、`dmcl-mirror`、`dmcl-download` 和 `dmcl-task`。
+它**不读配置文件**：Java 选择由调用者实现 `JavaResolver`，JRE 下载参数由
+`JavaRuntimeOptions` / `JreInstallRequest` 传入；自动安装成功后的配置写回由调用者实现
+`JavaInstalledHook`。
 
 ## 模块布局
 

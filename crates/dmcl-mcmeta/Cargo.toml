@@ -1,6 +1,6 @@
 [package]
 name = "dmcl-mcmeta"
-description = "Minecraft metadata: version documents, rules, download sources and URL templates."
+description = "Minecraft metadata: version documents, rules, download roots and mirrors."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,8 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+dmcl-mirror.workspace = true
+async-trait.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

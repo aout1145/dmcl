@@ -184,6 +184,7 @@ pub fn update_loaders_task(
 
     let finish = builder.step("完成");
     let version_name = update.version_name;
+    let mirrors = options.game.source.mirror_set().clone();
     let sink = builder.add(
         finish,
         "写入版本 JSON",
@@ -196,11 +197,12 @@ pub fn update_loaders_task(
             ),
                   ctx| {
                 let version_name = version_name.clone();
+                let mirrors = mirrors.clone();
                 async move {
                     let patches = collect_patches(&reused, &generated)?;
                     let mut json = base.json.clone();
                     json.apply_patches(&patches)?;
-                    finish_version_json(&mut json, &version_name);
+                    finish_version_json(&mut json, &version_name, &mirrors);
                     write_json_safe(&base.reference.json_path(), &json).await?;
                     ctx.log(format!("加载器已更新（{} 个 patch）", patches.len()));
                     Ok(InstallOutcome {
@@ -253,9 +255,8 @@ fn plan_update(root: &Path, update: &LoaderUpdate) -> Result<UpdatePlan> {
     let path = version_json_path(root, &update.version_name);
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("无法读取版本 JSON {}", path.display()))?;
-    let mut json: VersionJson = serde_json::from_str(&text)
+    let json: VersionJson = serde_json::from_str(&text)
         .with_context(|| format!("无法解析版本 JSON {}", path.display()))?;
-    json.templatize_urls();
 
     if json.dmcl_patches.is_empty() {
         bail!(
@@ -264,9 +265,8 @@ fn plan_update(root: &Path, update: &LoaderUpdate) -> Result<UpdatePlan> {
         );
     }
 
-    let mut base: VersionJson = serde_json::from_value(json.dmcl_patches[0].clone())
+    let base: VersionJson = serde_json::from_value(json.dmcl_patches[0].clone())
         .with_context(|| format!("无法解析 {} 的 dmcl-patches[0]", path.display()))?;
-    base.templatize_urls();
     let mc_version = base
         .id
         .clone()
@@ -362,7 +362,7 @@ mod tests {
     use dmcl_java::{JavaOption, JreAutoInstall};
     use dmcl_mcmeta::layout::version_dir;
     use dmcl_mcmeta::os::Arch;
-    use dmcl_mcmeta::source::{DownloadSource, Mirror};
+    use dmcl_mcmeta::source::official_source;
     use serde_json::json;
 
     fn root(tag: &str) -> std::path::PathBuf {
@@ -381,7 +381,7 @@ mod tests {
         });
         Arc::new(InstallOptions::new(
             root,
-            GameFilesOptions::new(DownloadSource::new(Mirror::Official)),
+            GameFilesOptions::new(official_source()),
             java,
             JreAutoInstall::new(root.join("runtime")),
         ))

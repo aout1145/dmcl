@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use dmcl_download::{DownloadContext, DownloadOptions};
-use dmcl_mcmeta::source::DownloadSource;
+use dmcl_mirror::Source;
 use dmcl_task::ProgressHandle;
 
 /// JRE 下载需要的传输配置。
 #[derive(Debug, Clone)]
 pub struct JavaRuntimeOptions {
-    pub source: DownloadSource,
+    pub source: Source,
     pub download: DownloadOptions,
 }
 

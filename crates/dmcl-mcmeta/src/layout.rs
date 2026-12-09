@@ -140,10 +140,9 @@ pub async fn read_version_json(path: &Path) -> Result<VersionJson> {
     let text = tokio::fs::read_to_string(path)
         .await
         .with_context(|| format!("无法读取 {}", path.display()))?;
-    let mut json: VersionJson =
+    let json: VersionJson =
         serde_json::from_str(&text).with_context(|| format!("无法解析 {}", path.display()))?;
-    // 从磁盘读出来的 url 是具体地址：归一成模板后才能按镜像下载。
-    json.templatize_urls();
+    // 磁盘上的文档保留原样；下载时 `Source::candidates` 会按官方 base 展开镜像。
     Ok(json)
 }
 

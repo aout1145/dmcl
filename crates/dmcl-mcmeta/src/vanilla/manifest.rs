@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use crate::source::{templatize_urls, UrlFields};
+use dmcl_mirror::UrlFields;
 
 /// Minecraft 的版本清单。
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -30,7 +30,7 @@ pub struct VersionManifestEntry {
     /// `release` / `snapshot` / `old_beta` … 取值由远程文档决定，因此保持字符串。
     #[serde(rename = "type", default)]
     pub kind: String,
-    /// 该版本的版本 JSON 地址（已归一成 URL 模板）。
+    /// 该版本的版本 JSON 地址。
     #[serde(default)]
     pub url: String,
     #[serde(default)]
@@ -43,6 +43,14 @@ pub struct VersionManifestEntry {
     pub compliance_level: Option<i64>,
 }
 
+impl UrlFields for VersionManifest {
+    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
+        for entry in &mut self.versions {
+            entry.for_each_url_mut(f);
+        }
+    }
+}
+
 impl UrlFields for VersionManifestEntry {
     fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
         f(&mut self.url);
@@ -50,15 +58,6 @@ impl UrlFields for VersionManifestEntry {
 }
 
 impl VersionManifest {
-    /// 归一化所有版本 JSON 的地址。
-    pub fn templatize_urls(&mut self) -> usize {
-        let mut changed = 0;
-        for entry in &mut self.versions {
-            changed += templatize_urls(entry);
-        }
-        changed
-    }
-
     /// 找出某个版本（清单按新到旧排列，因此从后往前找）。
     pub fn find(&self, version_id: &str) -> Option<&VersionManifestEntry> {
         self.versions.iter().rev().find(|ver| ver.id == version_id)
@@ -91,7 +90,7 @@ mod tests {
     use super::*;
 
     fn manifest() -> VersionManifest {
-        let mut manifest: VersionManifest = serde_json::from_str(
+        serde_json::from_str(
             r#"{
                 "latest": {"release": "1.21.1", "snapshot": "24w00a"},
                 "versions": [
@@ -102,15 +101,7 @@ mod tests {
                 ]
             }"#,
         )
-        .unwrap();
-        manifest.templatize_urls();
-        manifest
-    }
-
-    #[test]
-    fn urls_are_templatized_on_load() {
-        let manifest = manifest();
-        assert_eq!(manifest.versions[0].url, "${MC_META}/x/24w00a.json");
+        .unwrap()
     }
 
     #[test]

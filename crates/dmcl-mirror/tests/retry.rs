@@ -1,11 +1,11 @@
-//! 本地 HTTP 测试服务器：`DownloadSource::fetch_meta` 的退避与限流处理。
+//! 本地 HTTP 测试服务器：`Fetcher` 的候选轮换、退避与限流处理。
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dmcl_mcmeta::source::{DownloadSource, Mirror};
+use dmcl_mirror::{FetchOptions, Fetcher};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -100,11 +100,13 @@ fn http_response(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8>
     response
 }
 
-fn source(base: Duration, max: Duration, retries: u32) -> DownloadSource {
-    DownloadSource::with_priority([Mirror::Official])
-        .unwrap()
-        .with_max_retries(retries)
-        .with_retry_delay(base, max)
+fn fetcher(base: Duration, max: Duration, retries: u32) -> Fetcher {
+    Fetcher::new(FetchOptions {
+        max_retries: retries,
+        retry_base_delay: base,
+        retry_max_delay: max,
+        ..FetchOptions::default()
+    })
 }
 
 #[tokio::test]
@@ -116,9 +118,9 @@ async fn a_429_response_honours_retry_after() {
     .await;
 
     // 指数退避故意设得比 Retry-After 短：确认等的是响应头。
-    let source = source(Duration::from_millis(10), Duration::from_millis(10), 1);
+    let fetcher = fetcher(Duration::from_millis(10), Duration::from_millis(10), 1);
     let started = Instant::now();
-    assert_eq!(source.fetch_meta(&server.url()).await.unwrap(), "{}");
+    assert_eq!(fetcher.fetch_text(&[server.url()]).await.unwrap(), "{}");
     assert!(
         started.elapsed() >= Duration::from_millis(900),
         "应当等待 Retry-After 给出的 1 秒"
@@ -139,9 +141,9 @@ async fn bmclapi_rate_limit_header_is_used_when_retry_after_is_missing() {
     .await;
 
     // 如果没读到 bmclapi 的限流头，就会退避 5 秒。
-    let source = source(Duration::from_secs(5), Duration::from_secs(5), 1);
+    let fetcher = fetcher(Duration::from_secs(5), Duration::from_secs(5), 1);
     let started = Instant::now();
-    assert_eq!(source.fetch_meta(&server.url()).await.unwrap(), "{}");
+    assert_eq!(fetcher.fetch_text(&[server.url()]).await.unwrap(), "{}");
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "x-ratelimit-reset-short 应当覆盖指数退避"
@@ -154,13 +156,37 @@ async fn transient_errors_back_off_exponentially() {
     let server =
         ScriptedServer::start(vec![http_response("500 Internal Server Error", &[], b"")]).await;
 
-    let source = source(Duration::from_millis(100), Duration::from_secs(10), 2);
+    let fetcher = fetcher(Duration::from_millis(100), Duration::from_secs(10), 2);
     let started = Instant::now();
-    source.fetch_meta(&server.url()).await.unwrap_err();
+    fetcher.fetch_text(&[server.url()]).await.unwrap_err();
     // 第 1 次重试等 100ms，第 2 次等 200ms。
     assert!(
         started.elapsed() >= Duration::from_millis(280),
         "两次重试必须按指数退避等待"
     );
     assert_eq!(server.requests(), 3);
+}
+
+#[tokio::test]
+async fn the_next_candidate_is_tried_after_a_failure() {
+    let failing =
+        ScriptedServer::start(vec![http_response("500 Internal Server Error", &[], b"")]).await;
+    let working = ScriptedServer::start(vec![http_response("200 OK", &[], b"{}")]).await;
+
+    let fetcher = fetcher(Duration::from_millis(1), Duration::from_millis(1), 1);
+    assert_eq!(
+        fetcher
+            .fetch_text(&[failing.url(), working.url()])
+            .await
+            .unwrap(),
+        "{}"
+    );
+    assert_eq!(failing.requests(), 1);
+    assert_eq!(working.requests(), 1);
+}
+
+#[tokio::test]
+async fn an_empty_candidate_list_is_an_error() {
+    let fetcher = fetcher(Duration::from_millis(1), Duration::from_millis(1), 0);
+    assert!(fetcher.fetch_text(&[]).await.is_err());
 }

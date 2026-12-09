@@ -9,11 +9,11 @@
 //!     install_jre, JavaRuntimeOptions, JreFileFormat, JreInstallRequest,
 //! };
 //! use dmcl_mcmeta::os::{Arch, Os};
-//! use dmcl_mcmeta::source::DownloadSource;
+//! use dmcl_mcmeta::source::official_source;
 //!
 //! # async fn run(ctx: dmcl_task::TaskContext) -> anyhow::Result<()> {
 //! let options = JavaRuntimeOptions {
-//!     source: DownloadSource::official(),
+//!     source: official_source(),
 //!     download: DownloadOptions::default(),
 //! };
 //! let request = JreInstallRequest::new(
@@ -44,6 +44,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Context, Result};
 use dmcl_download::{Checksum, DownloadContext, DownloadItem, FileCheck};
 use dmcl_mcmeta::os::{Arch, Os};
+use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mcmeta::vanilla::{jre_platform_key, JreFileType, JreManifest, JreRuntimeManifest};
 use dmcl_task::TaskContext;
 
@@ -330,7 +331,7 @@ async fn download_jre_planned(
     let items: Vec<DownloadItem> = planned
         .into_iter()
         .map(|file| {
-            DownloadItem::new(options.source.candidates(&file.url), &file.save_to)
+            DownloadItem::from_source(file.url.as_str(), &file.save_to, &options.source)
                 .with_checksum(file.checksum)
                 .with_size(file.size)
                 .named(file.name)
@@ -766,7 +767,7 @@ mod tests {
     use std::sync::Arc;
 
     use dmcl_download::{hash_bytes, DownloadOptions, HashAlgorithm};
-    use dmcl_mcmeta::source::DownloadSource;
+    use dmcl_mcmeta::source::official_source;
     use dmcl_task::{task_fn, ProgressHandle, TaskGraphBuilder};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -793,7 +794,7 @@ mod tests {
 
     fn runtime_options() -> JavaRuntimeOptions {
         JavaRuntimeOptions {
-            source: DownloadSource::official(),
+            source: official_source(),
             download: DownloadOptions::default().with_max_retries(0),
         }
     }

@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::json::JsonMap;
-use crate::source::{resolve_official_urls, templatize_urls, UrlFields};
 use crate::vanilla::rules::Rule;
+use dmcl_mirror::UrlFields;
 
 // ---------------------------------------------------------------------------
 // downloads / libraries
@@ -13,8 +13,7 @@ use crate::vanilla::rules::Rule;
 
 /// 一个可下载文件（`downloads.artifact`、`downloads.client` …）。
 ///
-/// `url` 里存的是**URL 模板**（见 [`crate::source`]）：从网络拿到的文档会被自动归一，
-/// 未识别的第三方地址保持原样。
+/// `url` 里存的是具体下载地址：从网络拿到的文档在使用前会先还原成官方地址。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Artifact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -458,28 +457,6 @@ impl UrlFields for VersionJson {
 }
 
 impl VersionJson {
-    /// 把所有 url 归一成模板，返回改写的字段个数。
-    pub fn templatize_urls(&mut self) -> usize {
-        templatize_urls(self)
-    }
-
-    /// 把 url 模板解析成官方地址，返回改写的字段个数。
-    pub fn resolve_official_urls(&mut self) -> usize {
-        resolve_official_urls(self)
-    }
-
-    /// 模板化的副本（从磁盘读出的文档要先过这一步才能被镜像）。
-    pub fn templatized(mut self) -> Self {
-        self.templatize_urls();
-        self
-    }
-
-    /// 解析成官方地址的副本（写回磁盘时用，保证文件可移植）。
-    pub fn resolved_official(mut self) -> Self {
-        self.resolve_official_urls();
-        self
-    }
-
     pub fn asset_index_id(&self) -> &str {
         self.asset_index
             .as_ref()

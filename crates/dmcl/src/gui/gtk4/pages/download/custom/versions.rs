@@ -1,13 +1,14 @@
 //! 版本清单适配：把各数据源转成 `VersionItem`，以及取数器。
 
-use dmcl_mcmeta::source::DownloadSource;
+use dmcl_mcmeta::source::McMetaSource;
+use dmcl_mirror::Source;
 
 use crate::gui::gtk4::pages::download::common::version_select::{
     fetcher, Badge, FetchVersions, VersionItem,
 };
 
 /// Minecraft 版本清单的取数器：**忽略上下文**，一次取全清单。
-pub(super) fn mc_fetcher(source: DownloadSource) -> FetchVersions {
+pub(super) fn mc_fetcher(source: Source) -> FetchVersions {
     fetcher(move |_context: &str| {
         let source = source.clone();
         async move {

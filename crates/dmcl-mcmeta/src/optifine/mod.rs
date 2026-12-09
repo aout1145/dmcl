@@ -1,13 +1,13 @@
 //! OptiFine 的元数据、地址与取数（版本列表、下载地址）。
 //!
-//! OptiFine 的版本列表与下载只有 bmclapi 提供，因此这里不走 `${MC_*}` 模板，
-//! 而是直接拼 bmclapi 的地址。
+//! OptiFine 的版本列表与下载只有 bmclapi 提供，因此这里直接拼 bmclapi 的地址。
 
 use anyhow::Result;
 use serde::Deserialize;
 
 use crate::json::JsonMap;
-use crate::source::{DownloadSource, Mirror, Root};
+use crate::source::{Mirror, Root};
+use dmcl_mirror::Source;
 
 /// bmclapi `/optifine/<mcversion>` 列表的一项。
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -122,19 +122,17 @@ pub fn optifine_download_url(mc_version: &str, kind: &str, patch: &str) -> Strin
     )
 }
 
-impl DownloadSource {
-    /// 取 OptiFine 版本列表，按稳定版 / 预览版与版本号从新到旧排序并去重。
-    pub async fn fetch_optifine_versions(
-        &self,
-        mc_version: &str,
-    ) -> Result<Vec<OptiFineVersionEntry>> {
-        let mut listing: Vec<OptiFineVersionEntry> = self
-            .fetch_json(&optifine_version_list_url(mc_version))
-            .await?;
-        listing.sort_by_key(|entry| std::cmp::Reverse(entry.sort_key()));
-        listing.dedup_by(|a, b| a.version() == b.version());
-        Ok(listing)
-    }
+/// 取 OptiFine 版本列表，按稳定版 / 预览版与版本号从新到旧排序并去重。
+pub(crate) async fn fetch_optifine_versions(
+    source: &Source,
+    mc_version: &str,
+) -> Result<Vec<OptiFineVersionEntry>> {
+    let mut listing: Vec<OptiFineVersionEntry> = source
+        .fetch_json(&optifine_version_list_url(mc_version))
+        .await?;
+    listing.sort_by_key(|entry| std::cmp::Reverse(entry.sort_key()));
+    listing.dedup_by(|a, b| a.version() == b.version());
+    Ok(listing)
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use dmcl_mcmeta::layout::{absolute, version_json_path};
+use dmcl_mcmeta::source::McMetaSource;
 
 use crate::io::{write_json_safe, write_safe};
 use crate::options::InstallOptions;
@@ -71,7 +72,7 @@ pub async fn generate_launcher_profiles(root_path: impl AsRef<std::path::Path>) 
 /// 在版本列表里找到 `version_id`，把它的版本 JSON 存成
 /// `versions/<version_name>/<version_name>.json`。
 ///
-/// 写盘前会把 URL 模板解析成**官方**地址（而不是当前镜像的地址），
+/// 写盘前会把镜像地址解析成**官方**地址（而不是当前镜像的地址），
 /// 这样 `.minecraft` 里的文档与官方启动器保持一致，换镜像也不需要重写文件。
 pub async fn download_vanilla(
     options: &InstallOptions,
@@ -87,7 +88,11 @@ pub async fn download_vanilla(
         .await?;
     // 保留官方 id：安装最后一步才把 id 改成实例名，这样 patches[0] 仍记录真正的
     // Minecraft 版本，不会被自定义实例名污染。
-    json.resolve_official_urls();
+    options
+        .game
+        .source
+        .mirror_set()
+        .resolve_official_urls(&mut json);
 
     write_json_safe(version_json_path(&options.root_path, version_name), &json).await
 }

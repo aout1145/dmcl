@@ -3,15 +3,16 @@
 单文件下载任务 + 共享并发预算 + 全局进度。每个文件是一个独立的 `dmcl_task::Task`，由下载
 准备节点动态加入任务图；下载层只负责单文件，失败由 DAG FailFast 处理。
 
-`dmcl-download` 在 workspace 内只依赖 `dmcl-task`。它不读配置：并发数、分块阈值、重试
-次数、UA 等全部由调用者通过 `DownloadOptions` 传入。
+`dmcl-download` 在 workspace 内依赖 `dmcl-task`（任务抽象）与 `dmcl-mirror`（重试 / 限流
+辅助）。它不读配置：并发数、分块阈值、重试次数、UA 等全部由调用者通过 `DownloadOptions`
+传入。
 
 ## 模块布局
 
 ```text
 task.rs     DownloadContext / 单文件任务：预检、分块、重试、进度、信号量
-item.rs     DownloadItem：候选地址、目标路径、校验值、大小、显示名
-options.rs  DownloadOptions 与默认 User-Agent
+item.rs     DownloadItem：固定候选列表或「一个地址 + 镜像」、目标路径、校验值、大小、显示名
+options.rs  DownloadOptions；默认 User-Agent 复用 dmcl-mirror
 hash.rs     Checksum / HashAlgorithm，以及 file_ok / files_ok / files_ok_with
 ```
 
@@ -24,7 +25,8 @@ hash.rs     Checksum / HashAlgorithm，以及 file_ok / files_ok / files_ok_with
 - **大文件分块**：已知大小且超过阈值时分块下载，不支持 Range 时自动退回单连接。
 - **完整性优先**：先写临时文件，校验通过才改名；失败删掉半成品并重试。
 - **候选地址轮换**：每个下载项带一串候选地址，重试时轮换，全部失败才让节点失败；重试按
-  指数退避，并尽量遵循服务器的限流响应。
+  指数退避，并尽量遵循服务器的限流响应。`DownloadItem::new` 接收固定列表，
+  `DownloadItem::from_source` 用 `dmcl_mirror::Source` 把一个地址展开成候选。
 - **同路径去重**：同一目标路径的下载任务串行化，后到者在拿到锁后重新检查，已完整就跳过。
 - **可取消**：信号量、HTTP 请求、响应体读取与校验都可取消，取消时占用的许可随 future
   释放。

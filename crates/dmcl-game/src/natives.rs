@@ -60,7 +60,7 @@ mod tests {
 
     use dmcl_download::{hash_bytes, DownloadContext, DownloadOptions, HashAlgorithm};
     use dmcl_mcmeta::layout::version_json_path;
-    use dmcl_mcmeta::source::{DownloadSource, Mirror};
+    use dmcl_mcmeta::source::official_source;
     use dmcl_task::{task_fn, ProgressHandle, TaskContext, TaskGraphBuilder};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -76,7 +76,7 @@ mod tests {
     }
 
     fn options() -> GameFilesOptions {
-        GameFilesOptions::new(DownloadSource::new(Mirror::Official))
+        GameFilesOptions::new(official_source())
             .with_download(DownloadOptions::default().with_max_retries(0))
     }
 

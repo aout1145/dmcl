@@ -3,8 +3,9 @@
 一个已安装 Minecraft 版本的领域对象与文件物化：版本引用 / 解析、文件规划、完整性检查、
 补全缺件、natives 下载与解压。
 
-在 workspace 内依赖 `dmcl-mcmeta`、`dmcl-download` 和 `dmcl-task`。配置（下载源、并发
-策略、是否跳过音乐）由调用者通过 `GameFilesOptions` 传入，**这个 crate 不读任何配置文件**。
+在 workspace 内依赖 `dmcl-mcmeta`、`dmcl-mirror`、`dmcl-download` 和 `dmcl-task`。
+配置（下载源、并发策略、是否跳过音乐）由调用者通过 `GameFilesOptions` 传入，
+**这个 crate 不读任何配置文件**。
 
 ## 模块布局
 
@@ -31,8 +32,8 @@ extract.rs    薄 extract_zip（zip 9 的安全解压）
 ### 规划与下载分离
 
 「这个版本由哪些文件组成」是纯函数，输入版本字段，输出待检查 / 下载的文件列表。规划阶段
-的 URL 仍是模板，真正下载时才按 `DownloadSource` 展开候选地址。这样安装、启动与加载器
-安装可以复用同一套规划，也可以只取其中一部分。
+的 URL 是真实地址，真正下载时才按 `dmcl_mirror::Source` 展开候选地址。这样安装、启动与
+加载器安装可以复用同一套规划，也可以只取其中一部分。
 
 ### 完整性与补全
 
@@ -60,5 +61,5 @@ JSON 的 `type` 字段（release / snapshot / old），识别不出时为 `None`
 ## 相关文档
 
 - 总体结构与依赖关系：[ARCHITECTURE.md](../../ARCHITECTURE.md)
-- 元数据、URL 模板与下载源：[crates/dmcl-mcmeta/README.md](../dmcl-mcmeta/README.md)
+- 元数据、地址与镜像：[crates/dmcl-mcmeta/README.md](../dmcl-mcmeta/README.md)
 - 并发下载与校验：[crates/dmcl-download/README.md](../dmcl-download/README.md)

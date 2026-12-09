@@ -271,10 +271,8 @@ async fn extract_neoforge_libraries(
 
 fn read_install_profile(zip: &mut zip::ZipArchive<Cursor<Vec<u8>>>) -> Result<InstallProfile> {
     let bytes = read_entry(zip, "install_profile.json")?;
-    let mut profile: InstallProfile = serde_json::from_slice(&bytes)?;
-    // 安装包里的库地址是具体 url，归一成模板后才能按镜像展开候选。
-    profile.templatize_urls();
-    Ok(profile)
+    // 包里的具体地址保持原样；下载时由 Source 按官方 base 展开镜像。
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 /// 从安装包里取出它自带的版本 JSON。
@@ -284,9 +282,8 @@ fn read_install_profile(zip: &mut zip::ZipArchive<Cursor<Vec<u8>>>) -> Result<In
 fn read_installer_version_json(zip: &mut zip::ZipArchive<Cursor<Vec<u8>>>) -> Result<VersionJson> {
     let profile = read_install_profile(zip)?;
     let entry = profile.version_json_entry().to_string();
-    let mut json: VersionJson = serde_json::from_slice(&read_entry(zip, &entry)?)?;
-    // 安装包里的地址是具体 url，归一到模板后写盘时才能再解析成官方地址
-    json.templatize_urls();
+    let json: VersionJson = serde_json::from_slice(&read_entry(zip, &entry)?)?;
+    // 写盘前由 finish_version_json 统一解析成官方地址；这里保留安装包里的原样。
     Ok(json)
 }
 
@@ -345,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn installer_profile_urls_are_templatized() {
+    fn installer_profile_urls_are_kept_as_is() {
         let installer = zip_of(&[(
             "install_profile.json",
             br#"{"libraries":[{"name":"net.neoforged:srgutils:1.0.0",
@@ -363,7 +360,7 @@ mod tests {
                 .unwrap()
                 .url
                 .as_deref(),
-            Some("${NEOFORGE_MAVEN}/net/neoforged/srgutils/1.0.0/srgutils-1.0.0.jar")
+            Some("https://maven.neoforged.net/releases/net/neoforged/srgutils/1.0.0/srgutils-1.0.0.jar")
         );
     }
 }

@@ -588,12 +588,12 @@ mod tests {
     }
 
     #[test]
-    fn patch_history_urls_are_templatized_and_resolved() {
+    fn patch_history_urls_are_resolved_to_official() {
         let mut json = version(serde_json::json!({
             "libraries": [{
                 "name": "foo:bar:1",
                 "downloads": {"artifact": {
-                    "url": "https://libraries.minecraft.net/foo/bar/1/bar-1.jar"
+                    "url": "https://bmclapi2.bangbang93.com/maven/foo/bar/1/bar-1.jar"
                 }}
             }]
         }));
@@ -603,23 +603,14 @@ mod tests {
             "libraries": [{
                 "name": "foo:baz:1",
                 "downloads": {"artifact": {
-                    "url": "https://libraries.minecraft.net/foo/baz/1/baz-1.jar"
+                    "url": "https://bmclapi2.bangbang93.com/maven/foo/baz/1/baz-1.jar"
                 }}
             }]
         }));
         json.apply_patch(&patch).unwrap();
 
-        json.templatize_urls();
-        assert_eq!(
-            json.dmcl_patches[0]["libraries"][0]["downloads"]["artifact"]["url"],
-            "${MC_MAVEN}/foo/bar/1/bar-1.jar"
-        );
-        assert_eq!(
-            json.dmcl_patches[1]["libraries"][0]["downloads"]["artifact"]["url"],
-            "${MC_MAVEN}/foo/baz/1/baz-1.jar"
-        );
-
-        json.resolve_official_urls();
+        let mirrors = crate::source::mirror_set();
+        mirrors.resolve_official_urls(&mut json);
         assert_eq!(
             json.dmcl_patches[0]["libraries"][0]["downloads"]["artifact"]["url"],
             "https://libraries.minecraft.net/foo/bar/1/bar-1.jar"

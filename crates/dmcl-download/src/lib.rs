@@ -42,5 +42,5 @@ pub use hash::{
     file_ok, files_ok, files_ok_with, hash_bytes, hash_file, Checksum, FileCheck, HashAlgorithm,
 };
 pub use item::DownloadItem;
-pub use options::{DownloadOptions, DEFAULT_USER_AGENT};
+pub use options::DownloadOptions;
 pub use task::DownloadContext;

@@ -9,6 +9,7 @@ use dmcl_game::{base_name, download_planned, PlannedFile};
 use dmcl_mcmeta::json::JsonMap;
 use dmcl_mcmeta::layout::libraries_dir;
 use dmcl_mcmeta::maven::lib_name_to_path;
+use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mcmeta::vanilla::{Library, VersionJsonPatch};
 use dmcl_task::{task_fn, Handle, StepId, TaskContext, TaskGraphBuilder};
 

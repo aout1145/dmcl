@@ -188,12 +188,12 @@ mod tests {
     use crate::monitor::ProcessPriority;
     use dmcl_account::OfflineAccountSource;
     use dmcl_java::{default_java_roots, find_java};
-    use dmcl_mcmeta::source::DownloadSource;
+    use dmcl_mcmeta::source::official_source;
     use dmcl_task::{task_fn, ProgressHandle};
     use std::sync::Arc;
 
     fn game_options() -> Arc<GameFilesOptions> {
-        Arc::new(GameFilesOptions::new(DownloadSource::official()))
+        Arc::new(GameFilesOptions::new(official_source()))
     }
 
     fn downloads(game: &GameFilesOptions) -> Arc<dmcl_download::DownloadContext> {

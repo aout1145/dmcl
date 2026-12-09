@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use dmcl_download::{DownloadOptions, DEFAULT_USER_AGENT};
-use dmcl_mcmeta::source::{DownloadSource, MirrorPolicy};
+use dmcl_download::DownloadOptions;
+use dmcl_mirror::{MirrorPolicy, Source, DEFAULT_USER_AGENT};
 use serde::{Deserialize, Serialize};
 
 use super::{Config, JavaChoice};
@@ -24,6 +24,7 @@ pub struct DownloadConfig {
     /// 跳过 `*.ogg` 资源（音乐与音效）。
     pub skip_music: bool,
     /// 镜像使用策略（仅官方 / 官方优先 / 镜像优先）。
+    #[serde(with = "mirror_policy")]
     pub mirror: MirrorPolicy,
     /// 超过这个大小（MiB）就分块下载。
     pub chunk_threshold_mib: u64,
@@ -47,7 +48,7 @@ impl Default for DownloadConfig {
             max_active_files: defaults.max_active_files,
             max_workers: defaults.max_workers,
             skip_music: false,
-            mirror: MirrorPolicy::default(),
+            mirror: MirrorPolicy::OfficialFirst,
             chunk_threshold_mib: 8,
             chunk_size_mib: 4,
             max_retries: defaults.max_retries,
@@ -70,9 +71,9 @@ impl DownloadConfig {
 
 impl Config {
     /// 按配置造一个下载源（镜像策略 + 重试次数 + 退避），User-Agent 用默认值。
-    pub fn download_source(&self) -> DownloadSource {
+    pub fn download_source(&self) -> Source {
         let (base, max) = self.download.retry_delays();
-        DownloadSource::from_policy(self.download.mirror)
+        dmcl_mcmeta::source::download_source(self.download.mirror)
             .with_max_retries(self.download.max_retries)
             .with_retry_delay(base, max)
     }
@@ -90,6 +91,37 @@ impl Config {
             .with_max_retries(self.download.max_retries)
             .with_retry_delay(base, max)
             .with_user_agent(DEFAULT_USER_AGENT)
+    }
+}
+
+/// `mirror` 字段在配置文件里的字符串表示。
+mod mirror_policy {
+    use dmcl_mirror::MirrorPolicy;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        policy: &MirrorPolicy,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match policy {
+            MirrorPolicy::OfficialOnly => "official-only",
+            MirrorPolicy::OfficialFirst => "official-first",
+            MirrorPolicy::MirrorFirst => "mirror-first",
+        })
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<MirrorPolicy, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        match raw.as_str() {
+            "official-only" => Ok(MirrorPolicy::OfficialOnly),
+            "official-first" => Ok(MirrorPolicy::OfficialFirst),
+            "mirror-first" => Ok(MirrorPolicy::MirrorFirst),
+            other => Err(serde::de::Error::custom(format!(
+                "不认识的镜像策略：{other}（可选 official-only / official-first / mirror-first）"
+            ))),
+        }
     }
 }
 

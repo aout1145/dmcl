@@ -14,7 +14,7 @@ use dmcl_game::{download_planned, plan_libraries, resolve_version, GameFilesOpti
 use dmcl_install::InstallOptions;
 use dmcl_java::{resolve_jre_component, JavaOption, JavaRuntimeOptions, JreAutoInstall};
 use dmcl_mcmeta::os::Arch;
-use dmcl_mcmeta::source::{DownloadSource, Mirror};
+use dmcl_mcmeta::source::{official_source, McMetaSource};
 use dmcl_mcmeta::vanilla::current_jre_platform;
 use dmcl_task::{task_fn, ProgressHandle, TaskGraphBuilder};
 
@@ -27,7 +27,7 @@ fn work_dir(tag: &str) -> PathBuf {
 }
 
 fn options(root: PathBuf) -> Arc<InstallOptions> {
-    let game = GameFilesOptions::new(DownloadSource::official())
+    let game = GameFilesOptions::new(official_source())
         .with_download(dmcl_download::DownloadOptions::with_max_connections(8));
     let java = Arc::new(JavaOption {
         path: PathBuf::from("/nonexistent/java"),
@@ -40,7 +40,7 @@ fn options(root: PathBuf) -> Arc<InstallOptions> {
 
 fn runtime_options() -> JavaRuntimeOptions {
     JavaRuntimeOptions {
-        source: DownloadSource::official(),
+        source: official_source(),
         download: dmcl_download::DownloadOptions::with_max_connections(8),
     }
 }
@@ -64,8 +64,7 @@ async fn vanilla_metadata_lands_on_disk_with_official_urls() {
     assert_eq!(json["id"], VERSION);
     assert!(json["libraries"].is_array());
 
-    // 落盘的文档必须是**具体地址**（官方地址），不能留 URL 模板
-    assert!(!text.contains("${MC_"), "文档里残留了 URL 模板");
+    // 落盘的文档必须指向具体地址
     let library_url = json["libraries"][0]["downloads"]["artifact"]["url"]
         .as_str()
         .unwrap_or_default();
@@ -176,7 +175,7 @@ async fn a_few_planned_libraries_really_download() {
 #[tokio::test]
 #[ignore = "requires network access"]
 async fn the_fabric_loader_list_can_be_fetched_newest_first() {
-    let source = DownloadSource::new(Mirror::Official);
+    let source = official_source();
     let list = source.fetch_fabric_loaders("1.20.1").await.expect("fabric");
     let latest = list.first().expect("fabric 列表非空");
     assert!(!latest.loader.version.is_empty());
@@ -224,7 +223,11 @@ async fn optifine_downloads_extracts_launchwrapper_and_rewrites_the_json() {
                 let patch = dmcl_install::optifine::install_optifine(&files, false);
                 let mut json = previous.json.clone();
                 json.apply_patch(&patch)?;
-                json.resolve_official_urls();
+                options
+                    .game
+                    .source
+                    .mirror_set()
+                    .resolve_official_urls(&mut json);
                 tokio::fs::write(
                     dmcl_mcmeta::layout::version_json_path(&previous.reference.root, &version_name),
                     serde_json::to_vec(&json)?,
@@ -296,7 +299,7 @@ async fn the_jre_runtime_manifest_can_be_resolved_for_this_platform() {
 #[tokio::test]
 #[ignore = "requires network access"]
 async fn jre_components_can_be_resolved_from_the_real_index() {
-    let source = DownloadSource::official();
+    let source = official_source();
     let index = source.fetch_jre_manifest().await.expect("JRE 产品索引");
     let platform = current_jre_platform().expect("当前平台应有 Mojang 提供的运行时");
 

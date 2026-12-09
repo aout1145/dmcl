@@ -218,7 +218,7 @@ impl Task<Arc<ResolvedVersion>, JavaOption> for SelectJavaTask {
 mod tests {
     use super::*;
     use dmcl_game::VersionRef;
-    use dmcl_mcmeta::source::DownloadSource;
+    use dmcl_mcmeta::source::official_source;
     use dmcl_task::{task_fn, TaskEvent, TaskGraphBuilder};
     use std::path::PathBuf;
 
@@ -232,7 +232,7 @@ mod tests {
     }
 
     fn game_options() -> Arc<GameFilesOptions> {
-        Arc::new(GameFilesOptions::new(DownloadSource::official()))
+        Arc::new(GameFilesOptions::new(official_source()))
     }
 
     #[test]

@@ -3,7 +3,8 @@
 use relm4::prelude::*;
 
 use dmcl_install::LoaderKind;
-use dmcl_mcmeta::source::DownloadSource;
+use dmcl_mcmeta::source::McMetaSource;
+use dmcl_mirror::Source;
 
 use crate::gui::gtk4::pages::download::common::version_select::{
     fetcher, KindChip, VersionItem, VersionSelect, VersionSelectInit,
@@ -27,7 +28,7 @@ pub(crate) struct LoaderSlot {
 }
 
 /// 加载器下拉的 Init（取数器捕获下载源，按上下文取列表）。
-pub(crate) fn loader_init(kind: LoaderKind, source: DownloadSource) -> VersionSelectInit {
+pub(crate) fn loader_init(kind: LoaderKind, source: Source) -> VersionSelectInit {
     match kind {
         // Forge：列表新→旧；推荐版本来自 `branch == "recommended"`。
         // 类别 chips 留给后续（TODO）。

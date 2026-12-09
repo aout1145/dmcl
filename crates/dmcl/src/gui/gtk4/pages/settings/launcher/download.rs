@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dmcl_java::JavaDetails;
-use dmcl_mcmeta::source::MirrorPolicy;
+use dmcl_mirror::MirrorPolicy;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
@@ -23,8 +23,15 @@ use crate::gui::gtk4::pages::settings::common::{ChoiceRowOut, JavaChoices, JavaP
 /// 连续改动合并成一次写回的间隔。
 const FLUSH_DELAY: Duration = Duration::from_millis(400);
 
-/// 镜像策略下拉里的文字；顺序与 [`MirrorPolicy::ALL`] 一致。
+/// 镜像策略下拉里的文字；顺序与 [`MIRROR_POLICIES`] 一致。
 const MIRROR_LABELS: [&str; 3] = ["仅官方源", "官方优先", "镜像优先"];
+
+/// 下拉里的策略顺序。
+const MIRROR_POLICIES: [MirrorPolicy; 3] = [
+    MirrorPolicy::OfficialOnly,
+    MirrorPolicy::OfficialFirst,
+    MirrorPolicy::MirrorFirst,
+];
 
 /// 「下载」分类收到的消息。
 #[derive(Debug)]
@@ -590,17 +597,17 @@ fn connect_switch(
 }
 
 fn mirror_index(policy: MirrorPolicy) -> u32 {
-    MirrorPolicy::ALL
+    MIRROR_POLICIES
         .iter()
         .position(|candidate| *candidate == policy)
         .unwrap_or(0) as u32
 }
 
 fn mirror_from_index(index: u32) -> MirrorPolicy {
-    MirrorPolicy::ALL
+    MIRROR_POLICIES
         .get(index as usize)
         .copied()
-        .unwrap_or_default()
+        .unwrap_or(MirrorPolicy::OfficialFirst)
 }
 
 #[cfg(test)]
@@ -609,12 +616,12 @@ mod tests {
 
     #[test]
     fn mirror_selection_follows_the_policy_order() {
-        for (index, policy) in MirrorPolicy::ALL.into_iter().enumerate() {
+        for (index, policy) in MIRROR_POLICIES.into_iter().enumerate() {
             assert_eq!(mirror_index(policy), index as u32);
             assert_eq!(mirror_from_index(index as u32), policy);
         }
         // 配置里的非法下标回退到默认策略，而不是停在一个没有对应的选项上。
-        assert_eq!(mirror_from_index(u32::MAX), MirrorPolicy::default());
+        assert_eq!(mirror_from_index(u32::MAX), MirrorPolicy::OfficialFirst);
     }
 
     #[test]

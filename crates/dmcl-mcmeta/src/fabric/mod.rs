@@ -7,8 +7,9 @@ use serde::Deserialize;
 use version_compare::{compare, Cmp};
 
 use crate::json::JsonMap;
-use crate::source::{templatize_urls, DownloadSource, Root, UrlFields};
+use crate::source::Root;
 use crate::vanilla::version::{Library, VersionJson};
+use dmcl_mirror::{Source, UrlFields};
 
 /// `meta.fabricmc.net/v2/versions/game` 的一项；只关心 Fabric 是否支持该版本。
 #[derive(Debug, Deserialize)]
@@ -155,60 +156,65 @@ pub struct FabricSidedMainClass {
     pub extra: JsonMap,
 }
 
-/// Fabric 支持的游戏版本列表：`${FABRIC_META}/v2/versions/game`。
+/// Fabric 支持的游戏版本列表：`<官方 fabric-meta base>/v2/versions/game`。
 fn fabric_game_list_url() -> String {
-    format!("{}/v2/versions/game", Root::FabricMeta.placeholder())
+    format!("{}/v2/versions/game", Root::FabricMeta.official_base())
 }
 
-/// Fabric 的 loader 版本列表：`${FABRIC_META}/v2/versions/loader/<mc>`。
+/// Fabric 的 loader 版本列表：`<官方 fabric-meta base>/v2/versions/loader/<mc>`。
 fn fabric_loader_list_url(mc_version: &str) -> String {
     format!(
         "{}/v2/versions/loader/{mc_version}",
-        Root::FabricMeta.placeholder()
+        Root::FabricMeta.official_base()
     )
 }
 
-/// Fabric 的版本 JSON：`${FABRIC_META}/v2/versions/loader/<mc>/<loader>/profile/json`。
+/// Fabric 的版本 JSON：`<官方 fabric-meta base>/v2/versions/loader/<mc>/<loader>/profile/json`。
 fn fabric_profile_url(mc_version: &str, loader_version: &str) -> String {
     format!(
         "{}/v2/versions/loader/{mc_version}/{loader_version}/profile/json",
-        Root::FabricMeta.placeholder()
+        Root::FabricMeta.official_base()
     )
 }
 
-impl DownloadSource {
-    /// 取 Fabric 的 loader 版本列表，按 loader 版本号从新到旧排序。
-    ///
-    /// 该游戏版本没有 Fabric 支持时返回空列表；loader 列表接口对这种情况返回
-    /// 400，不能靠它的错误判断。
-    pub async fn fetch_fabric_loaders(&self, mc_version: &str) -> Result<Vec<FabricLoaderEntry>> {
-        let games: Vec<FabricGameVersion> = self.fetch_json(&fabric_game_list_url()).await?;
-        if !games.iter().any(|game| game.version == mc_version) {
-            return Ok(Vec::new());
-        }
-        let mut list: Vec<FabricLoaderEntry> =
-            self.fetch_json(&fabric_loader_list_url(mc_version)).await?;
-        for entry in &mut list {
-            templatize_urls(entry);
-        }
-        list.sort_by(|a, b| {
-            compare(&b.loader.version, &a.loader.version)
-                .ok()
-                .and_then(Cmp::ord)
-                .unwrap_or(Ordering::Equal)
-        });
-        Ok(list)
+/// 取 Fabric 的 loader 版本列表，按 loader 版本号从新到旧排序。
+///
+/// 该游戏版本没有 Fabric 支持时返回空列表；loader 列表接口对这种情况返回
+/// 400，不能靠它的错误判断。
+pub(crate) async fn fetch_fabric_loaders(
+    source: &Source,
+    mc_version: &str,
+) -> Result<Vec<FabricLoaderEntry>> {
+    let games: Vec<FabricGameVersion> = source.fetch_json(&fabric_game_list_url()).await?;
+    if !games.iter().any(|game| game.version == mc_version) {
+        return Ok(Vec::new());
     }
+    let mut list: Vec<FabricLoaderEntry> = source
+        .fetch_json(&fabric_loader_list_url(mc_version))
+        .await?;
+    for entry in &mut list {
+        source.mirror_set().resolve_official_urls(entry);
+    }
+    list.sort_by(|a, b| {
+        compare(&b.loader.version, &a.loader.version)
+            .ok()
+            .and_then(Cmp::ord)
+            .unwrap_or(Ordering::Equal)
+    });
+    Ok(list)
+}
 
-    /// 取 Fabric 的版本 JSON（安装器据此生成 patch）。
-    pub async fn fetch_fabric_profile(
-        &self,
-        mc_version: &str,
-        loader_version: &str,
-    ) -> Result<VersionJson> {
-        self.fetch_version_json(&fabric_profile_url(mc_version, loader_version))
-            .await
-    }
+/// 取 Fabric 的版本 JSON（安装器据此生成 patch）。
+pub(crate) async fn fetch_fabric_profile(
+    source: &Source,
+    mc_version: &str,
+    loader_version: &str,
+) -> Result<VersionJson> {
+    let mut json: VersionJson = source
+        .fetch_json(&fabric_profile_url(mc_version, loader_version))
+        .await?;
+    source.mirror_set().resolve_official_urls(&mut json);
+    Ok(json)
 }
 
 #[cfg(test)]
@@ -216,10 +222,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fabric_urls_are_built_as_templates() {
+    fn fabric_profile_url_uses_the_official_meta() {
         assert_eq!(
             fabric_profile_url("1.20.1", "0.15.0"),
-            "${FABRIC_META}/v2/versions/loader/1.20.1/0.15.0/profile/json"
+            "https://meta.fabricmc.net/v2/versions/loader/1.20.1/0.15.0/profile/json"
         );
     }
 
@@ -231,39 +237,6 @@ mod tests {
         .unwrap();
         assert!(list[0].loader.is_stable());
         assert!(!list[1].loader.is_stable());
-    }
-
-    #[test]
-    fn fabric_loader_list_urls_are_templatized() {
-        let mut list: Vec<FabricLoaderEntry> = serde_json::from_str(
-            r#"[{"launcherMeta":{"libraries":{
-                "client":[{"name":"a:a:1","url":"https://maven.fabricmc.net/"}],
-                "common":[{"name":"b:b:1","downloads":{"artifact":{"url":"https://maven.fabricmc.net/b.jar"}}}],
-                "server":[],
-                "development":[{"name":"c:c:1","url":"https://meta.fabricmc.net/"}]
-            }}}]"#,
-        )
-        .unwrap();
-
-        assert_eq!(templatize_urls(&mut list[0]), 3);
-        let libraries = &list[0].launcher_meta.libraries;
-        assert_eq!(libraries.client[0].url.as_deref(), Some("${FABRIC_MAVEN}/"));
-        assert_eq!(
-            libraries.common[0]
-                .downloads
-                .as_ref()
-                .unwrap()
-                .artifact
-                .as_ref()
-                .unwrap()
-                .url
-                .as_deref(),
-            Some("${FABRIC_MAVEN}/b.jar")
-        );
-        assert_eq!(
-            libraries.development[0].url.as_deref(),
-            Some("${FABRIC_META}/")
-        );
     }
 
     #[test]

@@ -120,12 +120,12 @@ impl Task<(Arc<ResolvedVersion>, Arc<JavaOption>), JavaOption> for PrepareNative
 mod tests {
     use super::*;
     use dmcl_game::{resolve_version, VersionRef};
-    use dmcl_mcmeta::source::DownloadSource;
+    use dmcl_mcmeta::source::official_source;
     use dmcl_task::{task_fn, TaskEvent, TaskGraph};
     use std::path::Path;
 
     fn game_options() -> Arc<GameFilesOptions> {
-        Arc::new(GameFilesOptions::new(DownloadSource::official()))
+        Arc::new(GameFilesOptions::new(official_source()))
     }
 
     /// 一个缺少一个库、且该库没有下载地址的版本：完整性检查必然不完整，

@@ -2,8 +2,7 @@
 
 use std::time::Duration;
 
-/// 默认的 User-Agent（与其它 crate 保持一致，但各自独立，避免相互依赖）。
-pub const DEFAULT_USER_AGENT: &str = concat!("dmcl/", env!("CARGO_PKG_VERSION"));
+use dmcl_mirror::DEFAULT_USER_AGENT;
 
 /// 第 1 次重试的基础等待时间。
 const DEFAULT_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
@@ -122,14 +121,6 @@ impl DownloadOptions {
     pub(crate) fn should_chunk(&self, size: u64) -> bool {
         size >= self.chunk_threshold && self.chunk_size > 0
     }
-
-    /// 第 `retry` 次重试（从 1 开始）的指数退避等待时间。
-    pub(crate) fn retry_delay(&self, retry: u32) -> Duration {
-        let factor = 1u32 << retry.saturating_sub(1).min(31);
-        self.retry_base_delay
-            .saturating_mul(factor)
-            .min(self.retry_max_delay)
-    }
 }
 
 #[cfg(test)]
@@ -142,17 +133,6 @@ mod tests {
         assert!(!options.should_chunk(1023));
         assert!(options.should_chunk(1024));
         assert!(!options.without_chunking().should_chunk(u64::MAX - 1));
-    }
-
-    #[test]
-    fn retry_delays_grow_exponentially_and_stop_at_the_cap() {
-        let options = DownloadOptions::default()
-            .with_retry_delay(Duration::from_millis(100), Duration::from_millis(500));
-        assert_eq!(options.retry_delay(1), Duration::from_millis(100));
-        assert_eq!(options.retry_delay(2), Duration::from_millis(200));
-        assert_eq!(options.retry_delay(3), Duration::from_millis(400));
-        assert_eq!(options.retry_delay(4), Duration::from_millis(500));
-        assert_eq!(options.retry_delay(u32::MAX), Duration::from_millis(500));
     }
 
     #[test]

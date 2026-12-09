@@ -1,7 +1,8 @@
 # The launcher is a cargo workspace: one crate per responsibility.
 #
 #   dmcl-task      generic task chains + progress reporting (no MC knowledge)
-#   dmcl-mcmeta    Minecraft metadata documents, download sources, url templates
+#   dmcl-mcmeta    Minecraft metadata documents, download roots and mirrors
+#   dmcl-mirror    mirror policies, url base groups and retrying http fetches
 #   dmcl-download  concurrent / chunked file downloads as a task
 #   dmcl-install   materialise a version on disk (vanilla + Fabric/Forge/NeoForge/OptiFine)
 #   dmcl-account   account snapshots, offline accounts and Microsoft login
@@ -18,6 +19,7 @@ members = [
     "crates/dmcl",
     "crates/dmcl-task",
     "crates/dmcl-mcmeta",
+    "crates/dmcl-mirror",
     "crates/dmcl-download",
     "crates/dmcl-game",
     "crates/dmcl-install",
@@ -45,6 +47,7 @@ authors = ["a_out_"]
 # workspace members
 dmcl-task = { path = "crates/dmcl-task", version = "0.0.1" }
 dmcl-mcmeta = { path = "crates/dmcl-mcmeta", version = "0.0.1" }
+dmcl-mirror = { path = "crates/dmcl-mirror", version = "0.0.1" }
 dmcl-download = { path = "crates/dmcl-download", version = "0.0.1" }
 dmcl-game = { path = "crates/dmcl-game", version = "0.0.1" }
 dmcl-install = { path = "crates/dmcl-install", version = "0.0.1" }

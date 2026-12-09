@@ -7,7 +7,6 @@ use serde_json::Value;
 
 use crate::json::JsonMap;
 use crate::macros::string_enum;
-use crate::source::{resolve_official_urls, templatize_urls, UrlFields};
 use crate::vanilla::version::Library;
 
 string_enum! {
@@ -145,14 +144,6 @@ pub struct InstallProfile {
     pub extra: JsonMap,
 }
 
-impl UrlFields for InstallProfile {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        for library in &mut self.libraries {
-            library.for_each_url_mut(f);
-        }
-    }
-}
-
 impl InstallProfile {
     /// 包内版本 JSON 的条目名（`json` 字段，去掉前导 `/`）；缺省 `version.json`。
     pub fn version_json_entry(&self) -> &str {
@@ -160,16 +151,6 @@ impl InstallProfile {
             .as_deref()
             .map(|json| json.trim_start_matches('/'))
             .unwrap_or("version.json")
-    }
-
-    /// 把所有 url 归一成模板。
-    pub fn templatize_urls(&mut self) -> usize {
-        templatize_urls(self)
-    }
-
-    /// 把 url 模板解析成官方地址。
-    pub fn resolve_official_urls(&mut self) -> usize {
-        resolve_official_urls(self)
     }
 }
 

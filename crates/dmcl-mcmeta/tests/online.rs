@@ -4,25 +4,26 @@
 //! cargo test -p dmcl-mcmeta --test online -- --ignored --nocapture
 //! ```
 
-use dmcl_mcmeta::source::{DownloadSource, Mirror};
+use dmcl_mcmeta::source::{download_source, official_source, McMetaSource};
 use dmcl_mcmeta::vanilla::{current_jre_platform, VersionJson};
+use dmcl_mirror::MirrorPolicy;
 
 #[tokio::test]
 #[ignore = "requires network access"]
-async fn version_manifest_is_fetched_and_templatized() {
-    let source = DownloadSource::official();
+async fn version_manifest_is_fetched_and_officialised() {
+    let source = official_source();
     let manifest = source.fetch_version_manifest().await.expect("manifest");
 
     assert!(manifest.versions.len() > 10);
     assert!(manifest.latest_release().is_some());
-    // 清单里的版本 JSON 地址已经归一成模板
+    // 清单里的版本 JSON 地址都是具体地址
     for entry in &manifest.versions {
         assert!(
-            entry.url.starts_with("${MC_META}"),
-            "未被模板化: {}",
+            entry.url.starts_with("https://piston-meta.mojang.com"),
+            "不是官方地址: {}",
             entry.url
         );
-        // 模板能展开成可用的候选地址
+        // 地址能展开成可用的候选
         assert!(source
             .candidates(&entry.url)
             .iter()
@@ -32,8 +33,8 @@ async fn version_manifest_is_fetched_and_templatized() {
 
 #[tokio::test]
 #[ignore = "requires network access"]
-async fn a_version_json_round_trips_through_templates() {
-    let source = DownloadSource::official();
+async fn a_version_json_can_be_expanded_against_mirrors() {
+    let source = official_source();
     let version: VersionJson = source
         .fetch_version_json_by_id("1.7.10")
         .await
@@ -42,27 +43,27 @@ async fn a_version_json_round_trips_through_templates() {
     assert_eq!(version.id.as_deref(), Some("1.7.10"));
     assert!(!version.libraries.is_empty());
 
-    // 官方下载地址已经变成模板……
-    let templated = serde_json::to_value(&version).unwrap();
-    let template = templated["libraries"][0]["downloads"]["artifact"]["url"]
+    // 下载地址是具体地址……
+    let value = serde_json::to_value(&version).unwrap();
+    let url = value["libraries"][0]["downloads"]["artifact"]["url"]
         .as_str()
         .expect("artifact url");
-    assert!(template.starts_with("${MC_"));
+    assert!(url.starts_with("https://"));
 
     // ……按镜像展开的候选地址与官方不同（说明镜像确实生效）
-    let official = DownloadSource::official().candidates(template);
-    let mirrored = DownloadSource::new(Mirror::Bmclapi).candidates(template);
+    let official = official_source().candidates(url);
+    let mirrored = download_source(MirrorPolicy::MirrorFirst).candidates(url);
     assert_ne!(official[0], mirrored[0]);
 }
 
 #[tokio::test]
 #[ignore = "requires network access"]
 async fn fabric_loader_list_can_be_queried() {
-    let source = DownloadSource::official();
+    let source = official_source();
     let loaders = source.fetch_fabric_loaders("1.20.1").await.expect("fabric");
     assert!(!loaders.is_empty());
     assert!(loaders.iter().any(|entry| entry.loader.is_stable()));
-    // launcherMeta 里属于 Fabric 仓库的库地址已经归一成模板；
+    // launcherMeta 里属于 Fabric 仓库的库地址已经还原成官方地址；
     // 其他第三方仓库（如 Maven Central）不属于任何下载根，保持原样。
     let urls: Vec<&str> = loaders
         .iter()
@@ -88,11 +89,8 @@ async fn fabric_loader_list_can_be_queried() {
         .flatten()
         .collect();
     assert!(
-        urls.iter().any(|url| url.starts_with("${FABRIC_")),
-        "{urls:?}"
-    );
-    assert!(
-        urls.iter().all(|url| !url.contains("fabricmc.net")),
+        urls.iter()
+            .any(|url| url.starts_with("https://maven.fabricmc.net")),
         "{urls:?}"
     );
 }
@@ -100,7 +98,7 @@ async fn fabric_loader_list_can_be_queried() {
 #[tokio::test]
 #[ignore = "requires network access"]
 async fn fabric_loader_list_is_empty_for_unsupported_game_versions() {
-    let source = DownloadSource::official();
+    let source = official_source();
     // 1.0.0 早于 Fabric 支持的版本，loader 接口对它返回 400；
     // 取数应当当成「没有可用版本」而不是失败。
     let loaders = source.fetch_fabric_loaders("1.0.0").await.expect("fabric");
@@ -110,8 +108,8 @@ async fn fabric_loader_list_is_empty_for_unsupported_game_versions() {
 #[tokio::test]
 #[ignore = "requires network access"]
 async fn optifine_list_can_be_queried() {
-    // 列表与下载都固定走 bmclapi，与构造 DownloadSource 时选的镜像无关。
-    let source = DownloadSource::official();
+    // 列表与下载都固定走 bmclapi，与构造下载源时选的策略无关。
+    let source = official_source();
     let versions = source
         .fetch_optifine_versions("1.19")
         .await
@@ -126,7 +124,7 @@ async fn optifine_list_can_be_queried() {
 #[tokio::test]
 #[ignore = "requires network access"]
 async fn jre_manifest_points_at_a_runtime_for_the_current_platform() {
-    let source = DownloadSource::official();
+    let source = official_source();
     let manifest = source.fetch_jre_manifest().await.expect("jre manifest");
     assert!(!manifest.platforms.is_empty());
 
@@ -135,7 +133,7 @@ async fn jre_manifest_points_at_a_runtime_for_the_current_platform() {
         .runtime("java-runtime-gamma", platform)
         .expect("java-runtime-gamma");
     let url = entry.manifest.as_ref().expect("manifest 地址").url.clone();
-    assert!(url.starts_with("${MC_META}/"));
+    assert!(url.starts_with("https://piston-meta.mojang.com/"));
 
     let runtime = source
         .fetch_jre_runtime_manifest(&url)
@@ -151,7 +149,10 @@ async fn jre_manifest_points_at_a_runtime_for_the_current_platform() {
         };
         for artifact in [&downloads.raw, &downloads.lzma].into_iter().flatten() {
             let url = artifact.url.as_deref().unwrap_or_default();
-            assert!(url.starts_with("${MC_DATA}/"), "未被模板化: {url}");
+            assert!(
+                url.starts_with("https://piston-data.mojang.com/"),
+                "不是官方地址: {url}"
+            );
         }
     }
 }

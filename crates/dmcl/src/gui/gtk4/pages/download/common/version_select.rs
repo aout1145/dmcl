@@ -80,7 +80,7 @@ impl KindChip {
 }
 
 /// 取数器：按上下文（当前是 MC 版本 id；MC 版本清单的取数器忽略上下文）取可用版本。
-/// `DownloadSource` 由页面在构造闭包时捕获并传入，组件不认识它。
+/// `Source` 由页面在构造闭包时捕获并传入，组件不认识它。
 #[async_trait::async_trait]
 pub(crate) trait VersionFetcher: Send + Sync {
     async fn fetch(&self, context: &str) -> Result<Vec<VersionItem>>;

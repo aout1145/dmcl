@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use dmcl_download::{DownloadContext, DownloadOptions};
-use dmcl_mcmeta::source::DownloadSource;
+use dmcl_mirror::Source;
 use dmcl_task::{ProgressHandle, TaskContext};
 
 use crate::plan::PlannedFile;
@@ -12,13 +12,13 @@ use crate::plan::PlannedFile;
 /// 文件物化需要的外部输入。
 #[derive(Debug, Clone)]
 pub struct GameFilesOptions {
-    pub source: DownloadSource,
+    pub source: Source,
     pub download: DownloadOptions,
     pub skip_music: bool,
 }
 
 impl GameFilesOptions {
-    pub fn new(source: DownloadSource) -> Self {
+    pub fn new(source: Source) -> Self {
         Self {
             source,
             download: DownloadOptions::default(),

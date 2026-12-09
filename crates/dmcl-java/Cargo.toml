@@ -10,6 +10,7 @@ authors.workspace = true
 [dependencies]
 dmcl-task.workspace = true
 dmcl-mcmeta.workspace = true
+dmcl-mirror.workspace = true
 dmcl-download.workspace = true
 
 async-trait.workspace = true

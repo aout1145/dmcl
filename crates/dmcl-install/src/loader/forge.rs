@@ -295,10 +295,8 @@ async fn extract_forge_libraries(
 
 fn read_install_profile(zip: &mut zip::ZipArchive<Cursor<Vec<u8>>>) -> Result<InstallProfile> {
     let bytes = read_entry(zip, "install_profile.json")?;
-    let mut profile: InstallProfile = serde_json::from_slice(&bytes)?;
-    // 安装包里的库地址是具体 url，归一成模板后才能按镜像展开候选。
-    profile.templatize_urls();
-    Ok(profile)
+    // 包里的具体地址保持原样；下载时由 Source 按官方 base 展开镜像。
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 /// 从安装包里取出它自带的版本 JSON。
@@ -312,7 +310,7 @@ fn read_installer_version_json(zip: &mut zip::ZipArchive<Cursor<Vec<u8>>>) -> Re
     let version_entry = profile.version_json_entry().to_string();
     let inner_entry = profile.file_path().unwrap_or("").to_string();
 
-    let mut json: VersionJson = if has_entry(zip, &version_entry) {
+    let json: VersionJson = if has_entry(zip, &version_entry) {
         serde_json::from_slice(&read_entry(zip, &version_entry)?)?
     } else if let Some(version_info) = profile.version_info {
         // 经典安装器：profile 就内联在 versionInfo 里，且地址是 https。
@@ -322,8 +320,7 @@ fn read_installer_version_json(zip: &mut zip::ZipArchive<Cursor<Vec<u8>>>) -> Re
         let mut inner_zip = open_archive(inner)?;
         serde_json::from_slice(&read_entry(&mut inner_zip, "version.json")?)?
     };
-    // 安装包里的地址是具体 url，归一到模板后写盘时才能再解析成官方地址
-    json.templatize_urls();
+    // 写盘前由 finish_version_json 统一解析成官方地址；这里保留安装包里的原样。
     Ok(json)
 }
 
@@ -391,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn installer_profile_urls_are_templatized() {
+    fn installer_profile_urls_are_kept_as_is() {
         let installer = zip_of(&[(
             "install_profile.json",
             br#"{"libraries":[{"name":"net.minecraftforge:forge:1.20.1",
@@ -409,7 +406,9 @@ mod tests {
                 .unwrap()
                 .url
                 .as_deref(),
-            Some("${FORGE_MAVEN}/net/minecraftforge/forge/1.20.1/forge-1.20.1.jar")
+            Some(
+                "https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1/forge-1.20.1.jar"
+            )
         );
     }
 }

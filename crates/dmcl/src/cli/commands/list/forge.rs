@@ -4,6 +4,7 @@ use anyhow::Result;
 
 use crate::cli::commands::print_item;
 use crate::config::Config;
+use dmcl_mcmeta::source::McMetaSource;
 
 /// `dacite list forge`。
 pub(crate) async fn run(config: &Config, verid: &str) -> Result<()> {

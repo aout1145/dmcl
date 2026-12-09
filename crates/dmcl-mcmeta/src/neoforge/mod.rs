@@ -6,7 +6,8 @@ use anyhow::Result;
 use serde::Deserialize;
 use version_compare::{compare, Cmp};
 
-use crate::source::{DownloadSource, Mirror, Root};
+use crate::source::{Mirror, Root};
+use dmcl_mirror::Source;
 
 pub mod install_profile;
 pub use install_profile::{DataEntry, DataPair, InstallProfile, Processor, Side};
@@ -47,7 +48,7 @@ pub fn neoforge_installer_url(forge_version: &str) -> (String, &'static str) {
     (
         format!(
             "{}/net/neoforged/{name}/{forge_version}/{name}-{forge_version}-installer.jar",
-            Root::NeoForgeMaven.placeholder()
+            Root::NeoForgeMaven.official_base()
         ),
         name,
     )
@@ -55,8 +56,8 @@ pub fn neoforge_installer_url(forge_version: &str) -> (String, &'static str) {
 
 /// NeoForge 版本列表地址。
 ///
-/// **不可镜像**：这个 JSON 接口只有 bmclapi 提供，所以直接给出它的地址、不走镜像模板
-/// （不含占位符，`fetch_json` 展开候选时会原样返回，只在 bmclapi 上重试）。
+/// **不可镜像**：这个 JSON 接口只有 bmclapi 提供，所以直接给出它的地址、不走镜像
+/// （不在任何官方 base 下，`fetch_json` 展开候选时会原样返回，只在 bmclapi 上重试）。
 fn neoforge_version_list_url(mc_version: &str) -> String {
     format!(
         "{}/neoforge/list/{mc_version}",
@@ -64,23 +65,21 @@ fn neoforge_version_list_url(mc_version: &str) -> String {
     )
 }
 
-impl DownloadSource {
-    /// 取 NeoForge 版本列表，按版本号从新到旧排序。
-    pub async fn fetch_neoforge_versions(
-        &self,
-        mc_version: &str,
-    ) -> Result<Vec<NeoForgeListEntry>> {
-        let mut listing: Vec<NeoForgeListEntry> = self
-            .fetch_json(&neoforge_version_list_url(mc_version))
-            .await?;
-        listing.sort_by(|a, b| {
-            compare(&b.version, &a.version)
-                .ok()
-                .and_then(Cmp::ord)
-                .unwrap_or(Ordering::Equal)
-        });
-        Ok(listing)
-    }
+/// 取 NeoForge 版本列表，按版本号从新到旧排序。
+pub(crate) async fn fetch_neoforge_versions(
+    source: &Source,
+    mc_version: &str,
+) -> Result<Vec<NeoForgeListEntry>> {
+    let mut listing: Vec<NeoForgeListEntry> = source
+        .fetch_json(&neoforge_version_list_url(mc_version))
+        .await?;
+    listing.sort_by(|a, b| {
+        compare(&b.version, &a.version)
+            .ok()
+            .and_then(Cmp::ord)
+            .unwrap_or(Ordering::Equal)
+    });
+    Ok(listing)
 }
 
 #[cfg(test)]
@@ -118,11 +117,7 @@ mod tests {
     fn neoforge_version_list_url_is_bmclapi_only() {
         let url = neoforge_version_list_url("1.21.1");
         assert_eq!(url, "https://bmclapi2.bangbang93.com/neoforge/list/1.21.1");
-        // 不含占位符 ⇒ 不可镜像：候选列表里只有它自己，不会指向 piston-meta
-        assert!(!crate::source::is_templated(&url));
-        assert_eq!(
-            crate::source::resolve_url_candidates(&url, &[Mirror::Official]),
-            vec![url]
-        );
+        // 不在官方 base 下 ⇒ 不可镜像：候选列表里只有它自己，不会指向 piston-meta
+        assert_eq!(crate::source::official_source().candidates(&url), vec![url]);
     }
 }

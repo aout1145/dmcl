@@ -76,7 +76,7 @@ use dmcl_game::GameFilesOptions;
 use dmcl_install::InstallOptions;
 use dmcl_java::JreAutoInstall;
 use dmcl_mcmeta::layout::absolute;
-use dmcl_mcmeta::source::DownloadSource;
+use dmcl_mirror::Source;
 use indexmap::IndexMap;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -431,7 +431,7 @@ impl Config {
     }
 
     /// 配置 + 下载源 → 文件物化选项。
-    pub fn game_files_options(&self, source: DownloadSource) -> GameFilesOptions {
+    pub fn game_files_options(&self, source: Source) -> GameFilesOptions {
         GameFilesOptions {
             source,
             download: self.download_options(),
@@ -459,7 +459,7 @@ impl Config {
     ///
     /// 安装器 processor 用的 Java 由 `download.java` 选择，与 `launch.java` 无关；
     /// 找不到匹配 Java 时总是尝试下载 JRE。
-    pub fn install_options(&self, source: DownloadSource, root: &Path) -> Result<InstallOptions> {
+    pub fn install_options(&self, source: Source, root: &Path) -> Result<InstallOptions> {
         Ok(InstallOptions::new(
             root.to_path_buf(),
             self.game_files_options(source),
@@ -621,7 +621,7 @@ pub(crate) fn temp_dir(label: &str) -> PathBuf {
 mod tests {
     use super::root::OFFICIAL_ROOT_NAME;
     use super::*;
-    use dmcl_mcmeta::source::MirrorPolicy;
+    use dmcl_mirror::MirrorPolicy;
 
     #[test]
     fn the_global_config_lives_in_a_dmcl_directory() {

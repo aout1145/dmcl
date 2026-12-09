@@ -12,6 +12,7 @@ use dmcl_game::{
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mcmeta::os::{Arch, Os};
 use dmcl_mcmeta::vanilla::{VersionJson, VersionJsonPatch};
+use dmcl_mirror::MirrorSet;
 use dmcl_task::{task_fn, Task, TaskContext, TaskGraph, TaskGraphBuilder};
 use sanitize_filename::{is_sanitized_with_options, OptionsForCheck};
 
@@ -386,17 +387,21 @@ type FinishInput = (
 /// 收尾：把所有加载器 patch 应用到原版版本 JSON，再写盘。
 ///
 /// 这是安装流程里唯一修改版本 JSON 的步骤；加载器只负责下载自己的库并返回 patch。
-fn finish_step(version_name: String) -> impl Task<FinishInput, InstallOutcome> + 'static {
+fn finish_step(
+    version_name: String,
+    mirrors: MirrorSet,
+) -> impl Task<FinishInput, InstallOutcome> + 'static {
     task_fn(
         move |(version, patches, _client_jar, _assets, _libraries, _natives): FinishInput,
               ctx: TaskContext| {
             let version_name = version_name.clone();
+            let mirrors = mirrors.clone();
             async move {
                 let patches: Vec<VersionJsonPatch> =
                     patches.iter().map(|patch| (**patch).clone()).collect();
                 let mut json = version.json.clone();
                 json.apply_patches(&patches)?;
-                finish_version_json(&mut json, &version_name);
+                finish_version_json(&mut json, &version_name, &mirrors);
                 write_json_safe(&version.reference.json_path(), &json).await?;
                 ctx.log(format!("已写入 {version_name}.json"));
 
@@ -408,9 +413,9 @@ fn finish_step(version_name: String) -> impl Task<FinishInput, InstallOutcome> +
     )
 }
 
-/// 写盘前把 URL 模板解析回官方地址，并让主 jar 指向自己的版本目录。
-pub(crate) fn finish_version_json(json: &mut VersionJson, version_name: &str) {
-    json.resolve_official_urls();
+/// 写盘前把镜像地址解析回官方地址，并让主 jar 指向自己的版本目录。
+pub(crate) fn finish_version_json(json: &mut VersionJson, version_name: &str, mirrors: &MirrorSet) {
+    mirrors.resolve_official_urls(json);
     json.inherits_from = None;
     json.id = Some(version_name.to_string());
     json.jar = Some(version_name.to_string());
@@ -538,7 +543,7 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
         finish,
         "写入版本 JSON",
         (resolved, patches, client_jar, assets, libraries, natives),
-        finish_step(spec.version_name),
+        finish_step(spec.version_name, options.game.source.mirror_set().clone()),
     );
     builder.build(sink).expect("安装图的最终节点由构造保证")
 }
@@ -549,7 +554,7 @@ mod tests {
     use dmcl_game::GameFilesOptions;
     use dmcl_java::{JavaOption, JreAutoInstall};
     use dmcl_mcmeta::os::Arch;
-    use dmcl_mcmeta::source::{DownloadSource, Mirror};
+    use dmcl_mcmeta::source::official_source;
 
     fn options(root: impl Into<PathBuf>) -> Arc<InstallOptions> {
         let root = root.into();
@@ -561,7 +566,7 @@ mod tests {
         let jre = JreAutoInstall::new(root.join("runtime"));
         Arc::new(InstallOptions::new(
             root,
-            GameFilesOptions::new(DownloadSource::new(Mirror::Official)),
+            GameFilesOptions::new(official_source()),
             java,
             jre,
         ))

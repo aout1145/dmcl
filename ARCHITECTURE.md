@@ -6,18 +6,20 @@
 
 ## 概览
 
-一个 cargo workspace，按职责拆成十一个 crate：**通用任务**（`dmcl-task`）、
-**Minecraft 元数据**（`dmcl-mcmeta`）、**下载**（`dmcl-download`）、
-**版本文件物化**（`dmcl-game`）、**Java 运行时**（`dmcl-java`）、
-**安装**（`dmcl-install`）、**账户**（`dmcl-account`）、**启动**（`dmcl-launch`）、
-**崩溃分析**（`dmcl-crash-analysis`）、**内容管理**（`dmcl-content`），以及**应用层**（`dmcl`）。
+一个 cargo workspace，按职责拆成十二个 crate：**通用任务**（`dmcl-task`）、
+**镜像与取数**（`dmcl-mirror`）、**Minecraft 元数据**（`dmcl-mcmeta`）、
+**下载**（`dmcl-download`）、**版本文件物化**（`dmcl-game`）、**Java 运行时**
+（`dmcl-java`）、**安装**（`dmcl-install`）、**账户**（`dmcl-account`）、
+**启动**（`dmcl-launch`）、**崩溃分析**（`dmcl-crash-analysis`）、
+**内容管理**（`dmcl-content`），以及**应用层**（`dmcl`）。
 
 ```text
 dmcl-rs/
 ├── Cargo.toml                 # 纯 workspace（members + 统一的依赖版本）
 └── crates/
     ├── dmcl-task/             # 通用任务 DAG + Step / 进度事件（与 MC 无关）
-    ├── dmcl-mcmeta/           # MC 元数据文档、下载源、URL 模板、本地目录布局
+    ├── dmcl-mirror/           # 镜像策略、base 分组、带重试的取数
+    ├── dmcl-mcmeta/           # MC 元数据文档、下载根 / 镜像覆盖、本地目录布局
     ├── dmcl-download/         # 并发 / 分块下载（实现 dmcl-task 的 Task）
     ├── dmcl-game/             # 版本引用、文件规划 / 完整性 / 补全、natives
     ├── dmcl-java/             # Java 探测 / 扫描 / 选择、Mojang JRE 安装
@@ -35,14 +37,15 @@ dmcl-rs/
 
 ```text
 dmcl-task
-dmcl-mcmeta
-dmcl-download ──► dmcl-task
+dmcl-mirror
+dmcl-mcmeta ─────► dmcl-mirror
+dmcl-download ───► dmcl-mirror / dmcl-task
 
-dmcl-game ──────► dmcl-mcmeta / dmcl-download / dmcl-task
-dmcl-java ──────► dmcl-mcmeta / dmcl-download / dmcl-task
+dmcl-game ──────► dmcl-mcmeta / dmcl-mirror / dmcl-download / dmcl-task
+dmcl-java ──────► dmcl-mcmeta / dmcl-mirror / dmcl-download / dmcl-task
 dmcl-account ───► 无业务 crate 依赖
 
-dmcl-install ───► dmcl-game / dmcl-java / dmcl-mcmeta / dmcl-download / dmcl-task
+dmcl-install ───► dmcl-game / dmcl-java / dmcl-mcmeta / dmcl-mirror / dmcl-download / dmcl-task
 dmcl-launch ────► dmcl-account / dmcl-game / dmcl-java / dmcl-mcmeta / dmcl-task
 dmcl-crash-analysis ──► 无业务 crate 依赖
 dmcl-content ─────────► 无业务 crate 依赖
@@ -50,8 +53,9 @@ dmcl-content ─────────► 无业务 crate 依赖
 dmcl ───────────► 全部
 ```
 
-- `dmcl-task` 与 `dmcl-mcmeta` 是最底层的两个 crate，互不依赖；
-- `dmcl-download` 只依赖 `dmcl-task`；
+- `dmcl-task` 与 `dmcl-mirror` 是最底层的两个 crate，互不依赖；
+- `dmcl-mcmeta` 只依赖 `dmcl-mirror`，负责 MC 的下载根 / 镜像覆盖关系与文档；
+- `dmcl-download` 依赖 `dmcl-mirror`（重试 / 限流辅助）与 `dmcl-task`；
 - `dmcl-game` 负责「一个版本在磁盘上是什么、该有哪些文件、缺了什么、怎么补齐」；
 - `dmcl-java` 负责 Java 探测 / 选择与 JRE 安装，不认识游戏文件；
 - `dmcl-account` 负责账户快照、离线账户与微软登录，不认识启动链、任务系统或配置文件；
@@ -72,7 +76,8 @@ dmcl ───────────► 全部
 | crate           | 入参                                                                                  |
 | --------------- | ------------------------------------------------------------------------------------- |
 | `dmcl-task`     | 无（纯任务抽象）                                                                      |
-| `dmcl-mcmeta`   | `DownloadSource`（镜像 + http 客户端）、URL 模板字符串                                |
+| `dmcl-mirror`   | `FetchOptions`（UA、重试、退避、超时）、调用方构造的 `MirrorSet`                       |
+| `dmcl-mcmeta`   | `MirrorSet`（MC 根表）、`MirrorPolicy`；取数入口是 `McMetaSource` trait                 |
 | `dmcl-download` | `DownloadOptions`（并发、分块、重试、UA 等）                                          |
 | `dmcl-game`     | `GameFilesOptions`（下载源、下载策略、是否跳过音乐）                                  |
 | `dmcl-java`     | `JavaResolver`（选 Java）、`JavaRuntimeOptions` + `JreInstallRequest`（装 JRE）       |
@@ -92,7 +97,8 @@ dmcl ───────────► 全部
 | crate | 一句话职责 | 文档 |
 | --- | --- | --- |
 | `dmcl-task` | 通用任务 DAG、Step / 全局进度、取消与回滚 | [crates/dmcl-task/README.md](crates/dmcl-task/README.md) |
-| `dmcl-mcmeta` | 强类型元数据文档、URL 模板与下载源、目录布局 | [crates/dmcl-mcmeta/README.md](crates/dmcl-mcmeta/README.md) |
+| `dmcl-mirror` | 镜像策略、base 分组、带重试的取数 | [crates/dmcl-mirror/README.md](crates/dmcl-mirror/README.md) |
+| `dmcl-mcmeta` | 强类型元数据文档、下载根与镜像覆盖、目录布局 | [crates/dmcl-mcmeta/README.md](crates/dmcl-mcmeta/README.md) |
 | `dmcl-download` | 多文件并发 + 大文件分块的下载任务 | [crates/dmcl-download/README.md](crates/dmcl-download/README.md) |
 | `dmcl-game` | 版本引用、文件规划 / 完整性 / 补全、natives | [crates/dmcl-game/README.md](crates/dmcl-game/README.md) |
 | `dmcl-java` | Java 探测 / 扫描 / 选择、Mojang JRE 安装 | [crates/dmcl-java/README.md](crates/dmcl-java/README.md) |

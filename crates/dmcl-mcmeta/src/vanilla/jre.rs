@@ -19,12 +19,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::json::JsonMap;
 use crate::macros::string_enum;
 use crate::os::{Arch, Os};
-use crate::source::{templatize_urls, DownloadSource, UrlFields};
 use crate::vanilla::version::Artifact;
+use dmcl_mirror::UrlFields;
 
 /// Mojang 的 Java 运行时产品索引地址。
 pub const JRE_MANIFEST_URL: &str =
-    "${MC_META}/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+    "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 
 /// Mojang 平台名 → mcmeta 平台。
 ///
@@ -87,15 +87,17 @@ impl JreManifest {
     pub fn runtime(&self, component: &str, platform: (Os, Arch)) -> Option<&JreRuntimeEntry> {
         self.runtimes(component, platform)?.first()
     }
+}
 
-    /// 把所有运行时清单的地址归一成模板，返回改写的字段个数。
-    pub fn templatize_urls(&mut self) -> usize {
-        self.platforms
-            .values_mut()
-            .flat_map(|components| components.values_mut())
-            .flatten()
-            .map(templatize_urls)
-            .sum()
+impl UrlFields for JreManifest {
+    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
+        for components in self.platforms.values_mut() {
+            for entries in components.values_mut() {
+                for entry in entries {
+                    entry.for_each_url_mut(f);
+                }
+            }
+        }
     }
 }
 
@@ -128,7 +130,7 @@ impl<'de> Deserialize<'de> for JreManifest {
 pub struct JreRuntimeEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub availability: Option<JreAvailability>,
-    /// 该运行时文件清单的地址（加载后是 URL 模板）。
+    /// 该运行时文件清单的地址。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest: Option<JreManifestRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,7 +147,6 @@ impl UrlFields for JreRuntimeEntry {
     }
 }
 
-/// 运行时条目里的 `availability` 块（Mojang 的预取进度信息）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct JreAvailability {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,7 +160,7 @@ pub struct JreAvailability {
 /// 运行时文件清单的下载信息：地址 + 校验值 + 大小。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct JreManifestRef {
-    /// 加载后是 URL 模板。
+    /// 清单地址。
     #[serde(default)]
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,10 +198,11 @@ pub struct JreRuntimeManifest {
     pub extra: JsonMap,
 }
 
-impl JreRuntimeManifest {
-    /// 把所有下载地址归一成模板，返回改写的字段个数。
-    pub fn templatize_urls(&mut self) -> usize {
-        self.files.values_mut().map(templatize_urls).sum()
+impl UrlFields for JreRuntimeManifest {
+    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
+        for file in self.files.values_mut() {
+            file.for_each_url_mut(f);
+        }
     }
 }
 
@@ -260,29 +262,13 @@ impl UrlFields for JreFileDownloads {
     }
 }
 
-impl DownloadSource {
-    /// 取 Java 运行时产品索引；返回的文档里所有清单地址都已经是模板。
-    pub async fn fetch_jre_manifest(&self) -> Result<JreManifest> {
-        let mut manifest: JreManifest = self.fetch_json(JRE_MANIFEST_URL).await?;
-        manifest.templatize_urls();
-        Ok(manifest)
-    }
-
-    /// 取某个运行时的文件清单（`url` 是产品索引里的模板地址）。
-    pub async fn fetch_jre_runtime_manifest(&self, url: &str) -> Result<JreRuntimeManifest> {
-        let mut manifest: JreRuntimeManifest = self.fetch_json(url).await?;
-        manifest.templatize_urls();
-        Ok(manifest)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn platform_keys_translate_to_os_and_arch() {
-        let mut manifest: JreManifest = serde_json::from_str(
+        let manifest: JreManifest = serde_json::from_str(
             r#"{
                 "linux": {"java-runtime-gamma": [{
                     "manifest": {
@@ -312,18 +298,6 @@ mod tests {
             .runtime("java-runtime-gamma", (Os::Linux, Arch::Aarch64))
             .is_none());
 
-        manifest.templatize_urls();
-        assert_eq!(
-            manifest
-                .runtime("java-runtime-gamma", (Os::Linux, Arch::X86_64))
-                .unwrap()
-                .manifest
-                .as_ref()
-                .unwrap()
-                .url,
-            "${MC_META}/v1/packages/abc/manifest.json"
-        );
-
         // 回写时恢复成 Mojang 的平台键，未建模的键不再写出
         let written = serde_json::to_value(&manifest).unwrap();
         assert!(written.get("linux").is_some());
@@ -333,7 +307,7 @@ mod tests {
 
     #[test]
     fn runtime_files_cover_directories_files_and_links() {
-        let mut manifest: JreRuntimeManifest = serde_json::from_str(
+        let manifest: JreRuntimeManifest = serde_json::from_str(
             r#"{
                 "files": {
                     "bin": {"type": "directory"},
@@ -371,17 +345,6 @@ mod tests {
         assert_eq!(
             manifest.files["unknown"].kind,
             Some(JreFileType::Other("socket".to_string()))
-        );
-
-        manifest.templatize_urls();
-        let downloads = manifest.files["bin/java"].downloads.as_ref().unwrap();
-        assert_eq!(
-            downloads.raw.as_ref().unwrap().url.as_deref(),
-            Some("${MC_DATA}/v1/objects/raw/java")
-        );
-        assert_eq!(
-            downloads.lzma.as_ref().unwrap().url.as_deref(),
-            Some("${MC_DATA}/v1/objects/lzma/java")
         );
     }
 }

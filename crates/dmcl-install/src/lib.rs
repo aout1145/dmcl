@@ -2,7 +2,7 @@
 //!
 //! 这个 crate 只做「把版本装起来」，不做任何决策：
 //!
-//! * 装什么、从哪儿下 → 来自 [`dmcl_mcmeta`]（元数据 + [`dmcl_mcmeta::source::DownloadSource`]）；
+//! * 装什么、从哪儿下 → 来自 [`dmcl_mcmeta`]（元数据）与 `dmcl_mirror::Source`（镜像 + 取数）；
 //! * 怎么并发下 → 来自 [`dmcl_download`]；
 //! * 这个版本应该有哪些文件、怎么补齐 → 来自 [`dmcl_game`]；
 //! * 安装器 processor 用哪个 Java、缺 Java 时怎么装 → 来自 [`dmcl_java`]；
@@ -20,10 +20,11 @@
 //! use dmcl_install::{install_task, InstallOptions, InstallSpec, LoaderKind};
 //! use dmcl_java::{JavaOption, JreAutoInstall};
 //! use dmcl_mcmeta::os::Arch;
-//! use dmcl_mcmeta::source::{DownloadSource, Mirror};
+//! use dmcl_mcmeta::source::download_source;
+//! use dmcl_mirror::MirrorPolicy;
 //!
 //! # async fn run() -> anyhow::Result<()> {
-//! let game = GameFilesOptions::new(DownloadSource::new(Mirror::Bmclapi));
+//! let game = GameFilesOptions::new(download_source(MirrorPolicy::MirrorFirst));
 //! let java = Arc::new(JavaOption {
 //!     path: "/usr/bin/java".into(),
 //!     major: 17,
@@ -50,7 +51,7 @@
 //! ```no_run
 //! use std::sync::Arc;
 //! use dmcl_game::{ensure_files, resolve_version, VersionRef};
-//! use dmcl_mcmeta::source::{DownloadSource, Mirror};
+//! use dmcl_mcmeta::source::official_source;
 //! use dmcl_install::InstallOptions;
 //! use dmcl_java::{JavaOption, JreAutoInstall};
 //! use dmcl_mcmeta::os::Arch;
@@ -64,7 +65,7 @@
 //! });
 //! let options = InstallOptions::new(
 //!     "/tmp/.minecraft",
-//!     dmcl_game::GameFilesOptions::new(DownloadSource::new(Mirror::Official)),
+//!     dmcl_game::GameFilesOptions::new(official_source()),
 //!     java,
 //!     JreAutoInstall::new("/tmp/.minecraft/runtime"),
 //! );

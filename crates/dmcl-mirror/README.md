@@ -1,0 +1,49 @@
+# dmcl-mirror
+
+通用镜像策略、base 分组与带重试的取数层。它**不认识任何具体平台**：有哪些官方 base、
+哪些镜像覆盖它们，都由调用方在构造 `MirrorSet` 时用 `UrlGroup` 传入；镜像策略由调用方
+在展开候选时给出。这个 crate 不下载游戏文件、不读配置、不缓存。
+
+它是 workspace 最底层的叶子 crate，不依赖其他成员 crate。
+
+## 模块布局
+
+```text
+mirror.rs   MirrorPolicy / UrlGroup / MirrorSet / UrlFields / base 匹配
+fetch.rs    FetchOptions / Fetcher（超时、重试、退避、限流、候选轮换）
+source.rs   Source：MirrorSet + 策略 + Fetcher 的组合
+```
+
+## 设计意图
+
+### 根表由调用方提供
+
+`UrlGroup` 描述一组等价的下载根：官方 base 列表（第一个是规范地址，其余是等价域名）与
+按优先级排列的镜像 base。`MirrorSet` 把这些组收在一起，构造一次后复用。`MirrorPolicy`
+只决定官方源放在候选的最前、最后还是只留官方；镜像源之间的顺序就是 `UrlGroup.mirrors`
+的顺序。策略的字符串表示与默认值属于应用配置，不在这个 crate 里。
+
+- `candidates` 只按**官方** base 识别地址：运行时拿到的镜像站点路径（例如 bmclapi 独有的
+  接口）不会因为落在镜像站点根下就被误判成官方地址；官方源的位置由策略决定，结果保序
+  去重；
+- `official_url` / `resolve_official_urls` 会把官方或镜像地址统一还原成官方地址（写盘用），
+  文档里的镜像地址在下载前可以先过这一步；多个组共享同一个镜像 base 时，按 `groups` 的顺序
+  取第一个匹配的组；
+- 认不出任何 base 的地址原样保留（不可镜像）。
+
+### 取数
+
+`Fetcher` 接受按优先级排好的候选地址，第 n 次尝试轮换一个候选（A B A …）。429 / 5xx /
+网络错误按指数退避重试；429 优先遵循 `Retry-After`，bmclapi 的
+`x-ratelimit-reset-short` 作为兜底。非 2xx 错误带上状态码与 URL，方便上层定位。
+
+### Source
+
+`Source` 把调用方构造好的 `MirrorSet`、策略与 `Fetcher` 绑在一起，提供 `candidates`、
+`fetch_meta`、`fetch_json` 和取数配置的 builder，保证同一组请求始终使用同一套根表与镜像
+顺序。具体平台的取数入口（Minecraft 的版本清单、加载器列表等）由上层 crate 的扩展 trait
+提供。
+
+## 相关文档
+
+- 总体结构与依赖关系：[ARCHITECTURE.md](../../ARCHITECTURE.md)

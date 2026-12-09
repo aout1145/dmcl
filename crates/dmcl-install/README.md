@@ -4,9 +4,9 @@
 它只负责「创建版本目录、写元数据、安装加载器」这些安装器才负责的事；版本文件规划、
 完整性检查、补全与 natives 在 `dmcl-game`，Java 解析与 JRE 安装在 `dmcl-java`。
 
-在 workspace 内依赖 `dmcl-game`、`dmcl-java`、`dmcl-mcmeta`、`dmcl-download` 和
-`dmcl-task`。配置（根目录、下载策略、Java 解析器、JRE 安装位置）由调用者通过
-`InstallOptions` 传入，**这个 crate 不读任何配置文件**。
+在 workspace 内依赖 `dmcl-game`、`dmcl-java`、`dmcl-mcmeta`、`dmcl-mirror`、
+`dmcl-download` 和 `dmcl-task`。配置（根目录、下载策略、Java 解析器、JRE 安装位置）由
+调用者通过 `InstallOptions` 传入，**这个 crate 不读任何配置文件**。
 
 ## 模块布局
 
@@ -67,6 +67,6 @@ Forge、Fabric、NeoForge、OptiFine 的顺序重排，OptiFine 在 Forge 是否
 - 总体结构与依赖关系：[ARCHITECTURE.md](../../ARCHITECTURE.md)
 - 版本规划、完整性与 natives：[crates/dmcl-game/README.md](../dmcl-game/README.md)
 - Java / JRE：[crates/dmcl-java/README.md](../dmcl-java/README.md)
-- 元数据、URL 模板与下载源：[crates/dmcl-mcmeta/README.md](../dmcl-mcmeta/README.md)
+- 元数据、地址与镜像：[crates/dmcl-mcmeta/README.md](../dmcl-mcmeta/README.md)
 - 并发下载与校验：[crates/dmcl-download/README.md](../dmcl-download/README.md)
 - 启动流程：[crates/dmcl-launch/README.md](../dmcl-launch/README.md)

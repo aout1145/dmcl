@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use dmcl_mirror::Source;
+
 use crate::hash::Checksum;
 
 /// 一个待下载项。
@@ -9,7 +11,8 @@ use crate::hash::Checksum;
 pub struct DownloadItem {
     /// 候选下载地址，**按优先级排列**（靠前的先试）；至少一个。
     ///
-    /// 不含 URL 模板 —— 模板由上层（安装流程）按镜像解析成候选列表再传进来。
+    /// 可以直接给固定列表，也可以由 [`DownloadItem::from_source`] 从「一个地址 + 镜像」
+    /// 展开。
     pub urls: Vec<String>,
     /// 目标文件路径。
     pub save_to: PathBuf,
@@ -36,6 +39,13 @@ impl DownloadItem {
             size: None,
             name,
         }
+    }
+
+    /// 用**一个地址 + 镜像配置**构造：先按 [`Source::candidates`] 展开成候选列表。
+    ///
+    /// 不可镜像时列表里只有原地址。
+    pub fn from_source(url: impl AsRef<str>, save_to: impl Into<PathBuf>, source: &Source) -> Self {
+        Self::new(source.candidates(url), save_to)
     }
 
     /// 指定校验值（算法随 [`Checksum`]）。
@@ -87,6 +97,29 @@ impl DownloadItem {
 mod tests {
     use super::*;
     use crate::hash::HashAlgorithm;
+    use dmcl_mirror::{FetchOptions, MirrorPolicy, MirrorSet, UrlGroup};
+
+    #[test]
+    fn a_single_url_is_expanded_into_candidates() {
+        let source = Source::new(
+            FetchOptions::default(),
+            MirrorSet::new(vec![UrlGroup::new(
+                ["https://official.example".to_string()],
+                ["https://mirror.example".to_string()],
+            )]),
+            MirrorPolicy::MirrorFirst,
+        );
+
+        let item = DownloadItem::from_source("https://official.example/a.jar", "a.jar", &source);
+        assert_eq!(
+            item.urls,
+            vec![
+                "https://mirror.example/a.jar".to_string(),
+                "https://official.example/a.jar".to_string(),
+            ]
+        );
+        assert_eq!(item.name, "a.jar");
+    }
 
     #[test]
     fn checksums_can_be_attached_with_any_algorithm() {

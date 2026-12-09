@@ -13,7 +13,8 @@ use dmcl_mcmeta::forge::ForgeVersionEntry;
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mcmeta::neoforge::NeoForgeListEntry;
 use dmcl_mcmeta::optifine::OptiFineVersionEntry;
-use dmcl_mcmeta::source::DownloadSource;
+use dmcl_mcmeta::source::McMetaSource;
+use dmcl_mirror::Source;
 
 use crate::config::Config;
 
@@ -143,11 +144,7 @@ async fn remove_existing_version(root_path: &Path, version_name: &str) -> Result
 }
 
 /// 现场查加载器最新版本（install 没给版本时用）。
-async fn latest_loader(
-    source: &DownloadSource,
-    kind: LoaderKind,
-    mc_version: &str,
-) -> Result<String> {
+async fn latest_loader(source: &Source, kind: LoaderKind, mc_version: &str) -> Result<String> {
     let version = match kind {
         LoaderKind::Fabric => latest_fabric(&source.fetch_fabric_loaders(mc_version).await?),
         LoaderKind::Forge => latest_forge(&source.fetch_forge_versions(mc_version).await?),

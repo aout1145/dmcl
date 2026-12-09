@@ -14,6 +14,7 @@ use dmcl::config::{AccountConfig, Config};
 use dmcl_game::{check_integrity, resolve_version, VersionRef};
 use dmcl_java::JavaOption;
 use dmcl_launch::generate_arguments;
+use dmcl_mcmeta::source::McMetaSource;
 use dmcl_task::{task_fn, TaskGraphBuilder};
 
 const VERSION: &str = "1.7.10";
@@ -80,7 +81,7 @@ async fn the_whole_chain_runs_from_a_config_document() {
     let account = chain.account_source.login().await.expect("login");
     let memory = dmcl_launch::resolve_memory(&chain.memory, Some(java.arch));
 
-    // 只装了元数据，完整性检查必须报告缺件，并且给出可用来修复的模板地址
+    // 只装了元数据，完整性检查必须报告缺件，并且给出可用来修复的下载地址
     let version = resolve_version(&VersionRef::new(&root, VERSION))
         .await
         .expect("resolve_version");
@@ -91,14 +92,15 @@ async fn the_whole_chain_runs_from_a_config_document() {
     assert!(status.missing_count() > 0);
     assert!(status.summary().contains("需要修复"));
     assert!(
-        status
-            .missing
-            .iter()
-            .any(|entry| entry.url.as_deref().unwrap_or("").starts_with("${")),
-        "缺失项应当带着 URL 模板，方便交给 dmcl-install 修复"
+        status.missing.iter().any(|entry| entry
+            .url
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("https://")),
+        "缺失项应当带着下载地址，方便交给 dmcl-install 修复"
     );
 
-    // 命令行能生成；所有模板都必须被替换掉。
+    // 命令行能生成；所有参数占位符都必须被替换掉。
     let resolved = Arc::new(version);
     let account = Arc::new(account);
     let mut builder = TaskGraphBuilder::new("生成命令行");
@@ -138,19 +140,29 @@ async fn the_whole_chain_runs_from_a_config_document() {
 #[tokio::test]
 #[ignore = "requires network access"]
 async fn mirror_policy_reaches_the_source_mirrors() {
-    use dmcl_mcmeta::source::{Mirror, MirrorPolicy};
+    use dmcl_mirror::MirrorPolicy;
 
     let root = work_dir();
     let mut config = config_for(root);
 
-    // 策略 → 下载源的镜像优先级列表
+    // 策略 → 候选地址顺序
     config.download.mirror = MirrorPolicy::OfficialOnly;
-    assert_eq!(config.download_source().mirrors(), &[Mirror::Official]);
+    assert_eq!(
+        config
+            .download_source()
+            .candidates("https://libraries.minecraft.net/a.jar"),
+        vec!["https://libraries.minecraft.net/a.jar".to_string()]
+    );
 
     config.download.mirror = MirrorPolicy::MirrorFirst;
     assert_eq!(
-        config.download_source().mirrors(),
-        &[Mirror::Bmclapi, Mirror::ForgeCdn, Mirror::Official]
+        config
+            .download_source()
+            .candidates("https://libraries.minecraft.net/a.jar"),
+        vec![
+            "https://bmclapi2.bangbang93.com/maven/a.jar".to_string(),
+            "https://libraries.minecraft.net/a.jar".to_string(),
+        ]
     );
 
     // 配置里的策略也确实能取到版本列表。

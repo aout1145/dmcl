@@ -5,9 +5,9 @@
 //! 1. **强类型文档** —— 版本 JSON、版本清单、资源索引、安装器档案、模组加载器版本列表、
 //!    Mojang 的 Java 运行时索引与文件清单。
 //!    可写回的文档结构体都带 `#[serde(flatten)] extra`，因此回写时不会丢掉未建模的字段。
-//! 2. **下载源与 URL 模板** —— [`source::DownloadSource`] 把"从哪儿下"从"下什么"里抽出来：
-//!    文档里所有 url 都以 `${MC_MAVEN}` 这样的**模板**形式存在，由 [`source::Root`] +
-//!    [`source::Mirror`] 决定最终解析成官方地址还是镜像地址。
+//! 2. **下载源与镜像** —— [`source::download_source`] 把"从哪儿下"从"下什么"里抽出来：
+//!    文档里所有 url 都是真实地址，由 [`source::Root`] 与 [`source::Mirror`] 描述官方 / 镜像
+//!    base，再交给 `dmcl-mirror` 展开成候选地址或还原成官方地址。
 //! 3. **本地目录布局** —— `versions/<name>/<name>.json` 之类的路径约定（[`layout`]），以及
 //!    读取版本 JSON（含递归 `inheritsFrom` 合并）。
 //!
