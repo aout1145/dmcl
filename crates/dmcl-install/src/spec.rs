@@ -506,6 +506,7 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
                 step,
                 options.clone(),
                 downloads.clone(),
+                resolved.clone(),
                 mc_version,
                 loader_version,
                 has_forge,

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use dmcl_game::{download_planned, plan_libraries, resolve_version, GameFilesOptions, VersionRef};
+use dmcl_install::optifine::{ForgeMode, LaunchWrapper};
 use dmcl_install::InstallOptions;
 use dmcl_java::{resolve_jre_component, JavaOption, JavaRuntimeOptions, JreAutoInstall};
 use dmcl_mcmeta::os::Arch;
@@ -217,7 +218,12 @@ async fn optifine_downloads_extracts_launchwrapper_and_rewrites_the_json() {
             let previous = previous.clone();
             async move {
                 let files = dmcl_install::optifine::download_optifine(
-                    &options, &downloads, "1.12.2", "HD_U_G5", false, &ctx,
+                    &options,
+                    &downloads,
+                    "1.12.2",
+                    "HD_U_G5",
+                    ForgeMode::None,
+                    &ctx,
                 )
                 .await?;
                 let patch = dmcl_install::optifine::install_optifine(&files, false);
@@ -273,6 +279,56 @@ async fn optifine_downloads_extracts_launchwrapper_and_rewrites_the_json() {
         .as_str()
         .unwrap()
         .ends_with("--tweakClass optifine.OptiFineTweaker"));
+}
+
+#[tokio::test]
+#[ignore = "requires network access"]
+async fn optifine_reads_the_launchwrapper_version_from_its_installer() {
+    for (mc, optifine, expected) in [("1.7.2", "HD_U_E7", "1.7"), ("1.12.2", "HD_U_E3", "1.12")] {
+        let root = work_dir(&format!("optifine-launchwrapper-{mc}"));
+        let options = options(root.clone());
+        let mut builder = TaskGraphBuilder::new("安装 OptiFine");
+        let step = builder.step("安装");
+        let downloads = options.game.download_context(builder.progress());
+        let sink = builder.add(
+            step,
+            "安装 OptiFine",
+            (),
+            task_fn({
+                let options = options.clone();
+                let downloads = downloads.clone();
+                let mc = mc.to_string();
+                let optifine = optifine.to_string();
+                move |_: (), ctx| {
+                    let options = options.clone();
+                    let downloads = downloads.clone();
+                    let mc = mc.clone();
+                    let optifine = optifine.clone();
+                    async move {
+                        dmcl_install::optifine::download_optifine(
+                            &options,
+                            &downloads,
+                            &mc,
+                            &optifine,
+                            ForgeMode::None,
+                            &ctx,
+                        )
+                        .await
+                    }
+                }
+            }),
+        );
+        let files = builder.build(sink).unwrap().run(|_| {}).await.unwrap();
+        assert_eq!(
+            files.launchwrapper.as_ref(),
+            Some(&LaunchWrapper::Maven(expected.to_string()))
+        );
+        assert!(root
+            .join(format!(
+                "libraries/net/minecraft/launchwrapper/{expected}/launchwrapper-{expected}.jar"
+            ))
+            .is_file());
+    }
 }
 
 #[tokio::test]

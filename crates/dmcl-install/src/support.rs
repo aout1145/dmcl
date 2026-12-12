@@ -57,7 +57,8 @@ impl LoaderKind {
     }
 }
 
-fn parse_release_date(value: &str) -> Option<Date> {
+/// 解析版本清单的 `releaseTime`（RFC 3339）或界面用的 `YYYY-MM-DD`。
+pub(crate) fn parse_release_date(value: &str) -> Option<Date> {
     if let Ok(datetime) = OffsetDateTime::parse(value, &Rfc3339) {
         return Some(datetime.to_offset(UtcOffset::UTC).date());
     }

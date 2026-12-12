@@ -174,6 +174,7 @@ pub fn update_loaders_task(
                 step,
                 options.clone(),
                 downloads,
+                base.clone(),
                 mc_version,
                 request.version,
                 plan.has_forge,
