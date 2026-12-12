@@ -4,7 +4,8 @@
 //! 载入时扫描本地文件、按哈希识别版本并批量取项目摘要，列表出现时名称、描述和版本已经
 //! 就绪；图标在行进入视口附近后分块下载。清单命中的依赖单独显示在最下面。内容目录用 notify
 //! 监听，增删文件后自动重扫；分类显示时才扫描，jar 解析、图标解码和在线请求都在后台进行，
-//! 避免阻塞主线程。
+//! 避免阻塞主线程。关闭版本隔离时只管理共享的根目录，页面顶部提示未开启，开启后可使用
+//! 完整功能。
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -114,6 +115,8 @@ pub(crate) struct ContentPage {
     spec: ContentSpec,
     /// 当前生效的游戏目录：版本隔离开启时是实例目录，否则是 root。
     game_dir: PathBuf,
+    /// 版本隔离是否开启；关闭时只能管理共享目录，依赖 MC 版本的功能不可用。
+    isolated: bool,
     manager: Arc<ContentManager>,
     source: Source,
     /// 已下载的在线图标，按 URL 缓存。
@@ -153,52 +156,67 @@ impl SimpleComponent for ContentPage {
     type Output = ();
 
     view! {
-        gtk::Stack {
+        gtk::Box {
+            set_orientation: gtk::Orientation::Vertical,
             set_vexpand: true,
 
-            add_named[Some("list")] = &adw::PreferencesPage {
-                #[local_ref]
-                items_group -> adw::PreferencesGroup {},
+            #[local_ref]
+            isolation_banner -> adw::Banner {
+                set_margin_top: 12,
+                set_margin_start: 12,
+                set_margin_end: 12,
 
-                #[local_ref]
-                deps_group -> adw::PreferencesGroup {},
+                #[watch]
+                set_revealed: !model.isolated,
             },
 
-            add_named[Some("loading")] = &gtk::Box {
-                set_orientation: gtk::Orientation::Horizontal,
-                set_spacing: 8,
-                set_halign: gtk::Align::Center,
-                set_valign: gtk::Align::Center,
+            gtk::Stack {
+                set_vexpand: true,
 
-                adw::Spinner {
+                add_named[Some("list")] = &adw::PreferencesPage {
+                    #[local_ref]
+                    items_group -> adw::PreferencesGroup {},
+
+                    #[local_ref]
+                    deps_group -> adw::PreferencesGroup {},
+                },
+
+                add_named[Some("loading")] = &gtk::Box {
+                    set_orientation: gtk::Orientation::Horizontal,
+                    set_spacing: 8,
+                    set_halign: gtk::Align::Center,
                     set_valign: gtk::Align::Center,
+
+                    adw::Spinner {
+                        set_valign: gtk::Align::Center,
+                    },
+
+                    gtk::Label {
+                        add_css_class: "dim-label",
+                        set_label: "正在读取…",
+                    },
                 },
 
-                gtk::Label {
-                    add_css_class: "dim-label",
-                    set_label: "正在读取…",
+                add_named[Some("empty")] = &adw::StatusPage {
+                    #[watch]
+                    set_icon_name: Some(model.empty_icon()),
+                    #[watch]
+                    set_title: model.empty_title(),
+                    #[watch]
+                    set_description: Some(model.empty_description()),
                 },
-            },
 
-            add_named[Some("empty")] = &adw::StatusPage {
                 #[watch]
-                set_icon_name: Some(model.empty_icon()),
-                #[watch]
-                set_title: model.empty_title(),
-                #[watch]
-                set_description: Some(model.empty_description()),
-            },
-
-            #[watch]
-            set_visible_child_name: if model.loading
-                && model.items.is_empty()
-                && model.deps.is_empty()
-            {
-                "loading"
-            } else if model.items.is_empty() && model.deps.is_empty() {
-                "empty"
-            } else {
-                "list"
+                set_visible_child_name: if model.loading
+                    && model.items.is_empty()
+                    && model.deps.is_empty()
+                {
+                    "loading"
+                } else if model.items.is_empty() && model.deps.is_empty() {
+                    "empty"
+                } else {
+                    "list"
+                },
             },
         }
     }
@@ -209,7 +227,7 @@ impl SimpleComponent for ContentPage {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let config = config_store::store().config();
-        let game_dir = effective_game_dir(&config, &init.root_path, &init.name);
+        let (game_dir, isolated) = effective_game_dir(&config, &init.root_path, &init.name);
 
         let source = config.read().download_source();
         let manager = Arc::new(ContentManager::new(Providers::new(vec![(
@@ -243,12 +261,17 @@ impl SimpleComponent for ContentPage {
             )
             .detach();
 
+        let isolation_banner = adw::Banner::builder()
+            .title("版本隔离未开启，开启后可使用完整功能。")
+            .build();
+
         let mut model = Self {
             config,
             root_path: init.root_path,
             name: init.name,
             spec,
             game_dir,
+            isolated,
             manager,
             source,
             icons: Arc::new(Mutex::new(HashMap::new())),
@@ -304,6 +327,13 @@ impl SimpleComponent for ContentPage {
         match message {
             ContentMsg::Shown => {
                 self.visible = true;
+                // 版本隔离可能在「启动」页改过，这里同步一次；目录变了才重扫。
+                let (game_dir, isolated) =
+                    effective_game_dir(&self.config, &self.root_path, &self.name);
+                if isolated != self.isolated || game_dir != self.game_dir {
+                    self.isolated = isolated;
+                    self.stale = true;
+                }
                 if self.stale {
                     self.reload(&sender);
                 }
@@ -369,7 +399,8 @@ impl ContentPage {
     /// 重算游戏目录并扫描；目录变了就换监听目标。
     fn reload(&mut self, sender: &ComponentSender<Self>) {
         self.stale = false;
-        let game_dir = effective_game_dir(&self.config, &self.root_path, &self.name);
+        let (game_dir, isolated) = effective_game_dir(&self.config, &self.root_path, &self.name);
+        self.isolated = isolated;
         if game_dir != self.game_dir {
             self.game_dir = game_dir;
             self.restart_watch(sender.clone());
@@ -589,7 +620,7 @@ impl ContentPage {
 
     /// 用系统文件管理器打开内容目录；目录不存在时退到游戏目录。
     fn open_folder(&self) {
-        let game_dir = effective_game_dir(&self.config, &self.root_path, &self.name);
+        let (game_dir, _) = effective_game_dir(&self.config, &self.root_path, &self.name);
         let content_dir = game_dir.join(self.spec.kind.dir());
         let target = if content_dir.is_dir() {
             content_dir
@@ -629,17 +660,18 @@ impl ContentPage {
 }
 
 /// 实例生效的游戏目录，和启动流程使用同一套版本隔离规则。
-fn effective_game_dir(config: &ConfigRef, root: &Path, name: &str) -> PathBuf {
+fn effective_game_dir(config: &ConfigRef, root: &Path, name: &str) -> (PathBuf, bool) {
     let isolated = config
         .read()
         .load_instance_sync(root, name)
         .launch
         .version_isolation;
-    if isolated {
+    let dir = if isolated {
         version_dir(root, name)
     } else {
         root.to_path_buf()
-    }
+    };
+    (dir, isolated)
 }
 
 /// `versions/<name>/.dmcl/content/<类型>.json`，每类内容各有一份依赖清单。
