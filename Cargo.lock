@@ -742,8 +742,12 @@ name = "dmcl-content"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "dmcl-mirror",
+ "hex",
  "serde",
  "serde_json",
+ "sha1",
  "tokio",
  "toml",
  "zip",

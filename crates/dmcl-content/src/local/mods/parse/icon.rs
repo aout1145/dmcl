@@ -36,7 +36,7 @@ impl IconSpec {
 pub(crate) fn load(
     archive: &mut ZipArchive<File>,
     declared: Option<&str>,
-    id: &str,
+    id: Option<&str>,
 ) -> Option<Vec<u8>> {
     let mut candidates = Vec::with_capacity(11);
     if let Some(path) = declared {
@@ -51,20 +51,23 @@ pub(crate) fn load(
     })
 }
 
-/// 元数据没有给出可用图标时，按常见位置依次查找。
-fn fallback_paths(id: &str) -> Vec<String> {
-    [
-        "icon.png".to_string(),
-        "logo.png".to_string(),
-        format!("assets/{id}/icon.png"),
-        format!("assets/{id}/logo.png"),
-        format!("assets/{id}/textures/icon.png"),
-        format!("assets/{id}/textures/logo.png"),
+/// 元数据没有给出可用图标时，按常见位置依次查找；没有 modId 时跳过资源目录。
+fn fallback_paths(id: Option<&str>) -> Vec<String> {
+    let mut paths = vec!["icon.png".to_string(), "logo.png".to_string()];
+    if let Some(id) = id {
+        paths.extend([
+            format!("assets/{id}/icon.png"),
+            format!("assets/{id}/logo.png"),
+            format!("assets/{id}/textures/icon.png"),
+            format!("assets/{id}/textures/logo.png"),
+        ]);
+    }
+    paths.extend([
         "pack.png".to_string(),
         "META-INF/icon.png".to_string(),
         "META-INF/logo.png".to_string(),
-    ]
-    .into()
+    ]);
+    paths
 }
 
 /// 声明的路径可能是相对 jar 根的路径，也可能省略了 `assets/`（旧版 Forge 的资源路径），

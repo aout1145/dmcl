@@ -1,14 +1,14 @@
 //! 单个实例的设置页：左侧分两组分类，右侧按分类显示实例信息或游戏设置。
 //!
 //! 「实例」分类编辑图标、名称、分类、加载器并删除实例；「启动」复用全局游戏设置
-//! 表单；「模组管理」只读列出游戏目录里的模组。页面是关闭即销毁的一次性标签页；实例文件
+//! 表单；「模组管理」用通用内容页列出游戏目录里的模组。页面是关闭即销毁的一次性标签页；实例文件
 //! 的变化不走全局配置仓库，各子页面自己写盘。同一实例由根组件按 `(root, 实例名)` 去重，
 //! 这个模块只负责页面本身。
 
+mod content;
 mod files;
 mod general;
 mod loaders;
-mod mods;
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -18,6 +18,7 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
+use dmcl_content::ContentType;
 use dmcl_game::{resolve_version, VersionRef};
 
 use crate::gui::gtk4::app::page_host::{Page, PageInit, TabTitle};
@@ -25,10 +26,10 @@ use crate::gui::gtk4::app::{config_store, PageToast, Shell};
 use crate::gui::gtk4::pages::settings::JavaProbeCache;
 
 use super::game::{GameOptionsInit, GameOptionsMsg, GameOptionsPage, InstanceGameOptionsTarget};
+use content::{ContentInit, ContentMsg, ContentPage, ContentSpec};
 use general::{GeneralInit, GeneralOut, GeneralPage};
-use mods::{ModsInit, ModsMsg, ModsPage};
 
-pub(crate) use mods::CSS as MODS_CSS;
+pub(crate) use content::CSS as CONTENT_CSS;
 
 /// 实例设置页发给根组件的动作。
 #[derive(Debug)]
@@ -53,7 +54,7 @@ pub(crate) struct InstancePage {
     target: Rc<InstanceGameOptionsTarget>,
     general: Controller<GeneralPage>,
     game: Controller<GameOptionsPage>,
-    mods: Controller<ModsPage>,
+    content: Controller<ContentPage>,
 }
 
 #[relm4::component(pub(crate))]
@@ -206,14 +207,22 @@ impl SimpleComponent for InstancePage {
         let general_widget = general.widget().clone();
         general_widget.set_vexpand(true);
 
-        let mods = ModsPage::builder()
-            .launch(ModsInit {
+        let content = ContentPage::builder()
+            .launch(ContentInit {
                 root_path: root_path.clone(),
                 name: name.clone(),
+                spec: ContentSpec {
+                    kind: ContentType::Mod,
+                    title: "已安装的模组",
+                    empty_title: "没有安装模组",
+                    empty_description: "把模组文件放进 mods 目录后会自动显示在这里。",
+                    icon_name: "application-x-addon-symbolic",
+                    extensions: &["jar"],
+                },
             })
             .detach();
-        let mods_widget = mods.widget().clone();
-        mods_widget.set_vexpand(true);
+        let content_widget = content.widget().clone();
+        content_widget.set_vexpand(true);
 
         tab.set_title(&instance_tab_title(&name));
 
@@ -239,7 +248,7 @@ impl SimpleComponent for InstancePage {
             target,
             general,
             game,
-            mods,
+            content,
         };
 
         let widgets = view_output!();
@@ -251,7 +260,7 @@ impl SimpleComponent for InstancePage {
             .add_named(model.game.widget(), Some("game"));
         widgets
             .content_stack
-            .add_named(model.mods.widget(), Some("mods"));
+            .add_named(model.content.widget(), Some("content"));
         {
             let stack = widgets.content_stack.clone();
             let tools = widgets.tools_list.clone();
@@ -280,7 +289,7 @@ impl SimpleComponent for InstancePage {
                 }
                 main.unselect_all();
                 // 页面显示时自己重算游戏目录并扫描，版本隔离的变化也会被带上。
-                stack.set_visible_child_name("mods");
+                stack.set_visible_child_name("content");
             });
         }
         // 默认停在「实例」。
@@ -296,12 +305,12 @@ impl SimpleComponent for InstancePage {
         match message {
             InstanceMsg::ConfigChanged => {
                 let _ = self.game.sender().send(GameOptionsMsg::Reload);
-                let _ = self.mods.sender().send(ModsMsg::Reload);
+                let _ = self.content.sender().send(ContentMsg::Reload);
             }
             InstanceMsg::General(GeneralOut::Renamed { old, new }) => {
                 self.target.rename(&new);
                 self.tab.set_title(&instance_tab_title(&new));
-                let _ = self.mods.sender().send(ModsMsg::Renamed(new.clone()));
+                let _ = self.content.sender().send(ContentMsg::Renamed(new.clone()));
                 let _ = sender.output(InstanceOut::Renamed { old, new });
             }
             InstanceMsg::General(GeneralOut::Deleted { name }) => {

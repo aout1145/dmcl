@@ -1,16 +1,18 @@
 //! 扫描 `<game_dir>/mods/` 下的模组文件。
 
+mod meta;
+mod parse;
+#[cfg(test)]
+mod tests;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use sha1::{Digest, Sha1};
 
-use super::meta::ModMeta;
-use super::parse;
-
-/// 一个模组文件：实际路径和解析出的元数据。
-///
-/// multi-loader jar 会返回多条元数据；打不开或解析失败的 jar 返回空 `Vec`。
-pub type ScannedMod = (PathBuf, Vec<ModMeta>);
+use crate::local::{LocalContent, LocalEntry};
+use crate::model::ContentType;
+use meta::ParsedMeta;
 
 /// 并行解析的文件数阈值：文件少时直接顺序处理，省掉线程开销。
 const PARALLEL_THRESHOLD: usize = 8;
@@ -18,9 +20,9 @@ const PARALLEL_THRESHOLD: usize = 8;
 /// 扫描 `<game_dir>/mods/`。
 ///
 /// 只认顶层的 `*.jar` 和 `*.jar.disabled`；`mods/` 不存在时返回空列表。
-/// 目录枚举用 tokio，zip 解析放进阻塞线程池，并在线程池内按文件分片并行。
-pub async fn scan(game_dir: &Path) -> Result<Vec<ScannedMod>> {
-    let mods_dir = game_dir.join("mods");
+/// 目录枚举用 tokio，哈希和 zip 解析放进阻塞线程池，并在线程池内按文件分片并行。
+pub async fn scan(game_dir: &Path) -> Result<Vec<LocalContent>> {
+    let mods_dir = game_dir.join(ContentType::Mod.dir());
     let mut entries = match tokio::fs::read_dir(&mods_dir).await {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -57,7 +59,7 @@ pub async fn scan(game_dir: &Path) -> Result<Vec<ScannedMod>> {
 }
 
 /// 并行解析 jar，结果保持和输入相同的顺序。
-fn parse_files(files: Vec<PathBuf>) -> Vec<ScannedMod> {
+fn parse_files(files: Vec<PathBuf>) -> Vec<LocalContent> {
     let workers = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
@@ -69,7 +71,7 @@ fn parse_files(files: Vec<PathBuf>) -> Vec<ScannedMod> {
     let chunk_size = files.len().div_ceil(workers);
     let mut files = files.into_iter();
     std::thread::scope(|scope| {
-        let mut handles: Vec<std::thread::ScopedJoinHandle<'_, Vec<ScannedMod>>> = Vec::new();
+        let mut handles: Vec<std::thread::ScopedJoinHandle<'_, Vec<LocalContent>>> = Vec::new();
         loop {
             let chunk: Vec<PathBuf> = files.by_ref().take(chunk_size).collect();
             if chunk.is_empty() {
@@ -84,9 +86,28 @@ fn parse_files(files: Vec<PathBuf>) -> Vec<ScannedMod> {
     })
 }
 
-fn parse_file(path: PathBuf) -> ScannedMod {
-    let metadata = parse::parse(&path);
-    (path, metadata)
+fn parse_file(path: PathBuf) -> LocalContent {
+    let sha1 = std::fs::read(&path)
+        .map(|bytes| hex::encode(Sha1::digest(bytes)))
+        .unwrap_or_default();
+    let entries = parse::parse(&path).into_iter().map(entry).collect();
+    LocalContent {
+        path,
+        kind: ContentType::Mod,
+        sha1,
+        entries,
+    }
+}
+
+fn entry(meta: ParsedMeta) -> LocalEntry {
+    LocalEntry {
+        id: meta.id,
+        name: meta.name,
+        version: meta.version,
+        loader: meta.loader,
+        description: meta.description,
+        icon: meta.icon,
+    }
 }
 
 fn is_mod_file_name(name: &str) -> bool {

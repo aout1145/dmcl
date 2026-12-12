@@ -8,7 +8,7 @@
 #   dmcl-account   account snapshots, offline accounts and Microsoft login
 #   dmcl-launch    java selection, command line generation, game monitor
 #   dmcl-crash-analysis  crash cause analysis from game logs (no MC knowledge)
-#   dmcl-content   scan and parse Minecraft mods
+#   dmcl-content   content scan, providers, dependency resolution, install plans
 #   dmcl           the application: config + cli + gui (GTK4, feature-gated)
 #
 # Nothing but `dmcl` itself knows about the config file: every other crate is

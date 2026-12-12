@@ -1,0 +1,536 @@
+//! Modrinth API。
+//!
+//! 只暴露统一的 [`Provider`] 语义；分页、facet 语法、版本级依赖的归一都在这里完成。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Context, Result};
+use async_trait::async_trait;
+use dmcl_mirror::{RequestOptions, Source};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::{
+    encode_component, json_array, Category, IdentifiedFile, Provider, SearchPage, SearchQuery,
+    Sort, VersionFilter,
+};
+use crate::model::{
+    Channel, ContentType, HashKind, Loader, PackageFile, ProjectRef, ProjectSummary,
+    ProjectVersion, ProviderId, Relation, RelationKind,
+};
+
+const BASE: &str = "https://api.modrinth.com/v2";
+/// Modrinth 单页最多返回 100 条。
+const MAX_LIMIT: u32 = 100;
+
+pub struct Modrinth {
+    source: Source,
+}
+
+impl Modrinth {
+    pub fn new(source: Source) -> Self {
+        Self { source }
+    }
+
+    /// 用 `/v2/versions?ids=` 批量补出只有版本 id 的依赖所属项目。
+    async fn versions_by_id(&self, ids: &BTreeSet<String>) -> Result<BTreeMap<String, String>> {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let ids: Vec<_> = ids.iter().cloned().collect();
+        let url = format!(
+            "{BASE}/versions?ids={}",
+            encode_component(&json_array(&ids))
+        );
+        let versions: Vec<WireVersion> = self.source.fetch_json(&url).await?;
+        Ok(versions
+            .into_iter()
+            .map(|version| (version.id, version.project_id))
+            .collect())
+    }
+
+    async fn relations(&self, dependencies: Vec<WireDependency>) -> Result<Vec<Relation>> {
+        let missing: BTreeSet<String> = dependencies
+            .iter()
+            .filter(|dependency| dependency.project_id.is_none())
+            .filter_map(|dependency| dependency.version_id.clone())
+            .collect();
+        let lookup = self.versions_by_id(&missing).await?;
+
+        Ok(dependencies
+            .into_iter()
+            .filter_map(|dependency| {
+                let kind = relation_kind(&dependency.dependency_type)?;
+                let project_id = dependency
+                    .project_id
+                    .or_else(|| lookup.get(dependency.version_id.as_ref()?).cloned())?;
+                Some(Relation {
+                    project: ProjectRef::new(ProviderId::Modrinth, project_id),
+                    version: dependency.version_id,
+                    kind,
+                })
+            })
+            .collect())
+    }
+
+    async fn convert_version(&self, wire: WireVersion) -> Result<ProjectVersion> {
+        let relations = self.relations(wire.dependencies).await?;
+        Ok(ProjectVersion {
+            project: ProjectRef::new(ProviderId::Modrinth, wire.project_id),
+            id: wire.id,
+            version: wire.version_number,
+            channel: channel(&wire.version_type),
+            game_versions: wire.game_versions,
+            loaders: wire.loaders,
+            relations,
+            files: wire.files.into_iter().map(PackageFile::from).collect(),
+        })
+    }
+}
+
+#[async_trait]
+impl Provider for Modrinth {
+    async fn search(&self, query: &SearchQuery) -> Result<SearchPage> {
+        let mut facets = vec![vec![format!("project_type:{}", project_type(query.kind))]];
+        if let Some(game_version) = &query.game_version {
+            facets.push(vec![format!("versions:{game_version}")]);
+        }
+        if let Some(loader) = &query.loader {
+            facets.push(vec![format!("categories:{loader}")]);
+        }
+        if let Some(category) = &query.category {
+            facets.push(vec![format!("categories:{category}")]);
+        }
+        let facets = serde_json::to_string(&facets)?;
+
+        let url = format!(
+            "{BASE}/search?query={}&facets={}&index={}&offset={}&limit={}",
+            encode_component(&query.text),
+            encode_component(&facets),
+            sort_index(query.sort),
+            query.offset,
+            query.limit.clamp(1, MAX_LIMIT),
+        );
+        let fetched = self.source.fetch(&url, &RequestOptions::default()).await?;
+        let total = fetched
+            .headers
+            .get("x-total-hits")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok());
+        let page: WireSearch = fetched.json()?;
+
+        Ok(SearchPage {
+            items: page
+                .hits
+                .into_iter()
+                .filter_map(WireHit::into_summary)
+                .collect(),
+            total,
+        })
+    }
+
+    async fn projects(&self, ids: &[String]) -> Result<Vec<ProjectSummary>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let url = format!("{BASE}/projects?ids={}", encode_component(&json_array(ids)));
+        let projects: Vec<WireProject> = self.source.fetch_json(&url).await?;
+        Ok(projects
+            .into_iter()
+            .filter_map(WireProject::into_summary)
+            .collect())
+    }
+
+    async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<ProjectVersion>> {
+        let mut params = Vec::new();
+        if let Some(game_version) = &filter.game_version {
+            let values = json_array(std::slice::from_ref(game_version));
+            params.push(format!("game_versions={}", encode_component(&values)));
+        }
+        if let Some(loader) = &filter.loader {
+            let values = json_array(std::slice::from_ref(loader));
+            params.push(format!("loaders={}", encode_component(&values)));
+        }
+        let mut url = format!("{BASE}/project/{}/version", encode_component(project));
+        if !params.is_empty() {
+            url.push('?');
+            url.push_str(&params.join("&"));
+        }
+
+        let versions: Vec<WireVersion> = self.source.fetch_json(&url).await?;
+        let limit = filter.limit.max(1) as usize;
+        let mut out = Vec::with_capacity(versions.len().min(limit));
+        for version in versions {
+            if filter
+                .channel
+                .is_some_and(|allowed| channel(&version.version_type) > allowed)
+            {
+                continue;
+            }
+            out.push(self.convert_version(version).await?);
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    async fn version(&self, project: &str, version_id: &str) -> Result<ProjectVersion> {
+        let url = format!(
+            "{BASE}/project/{}/version/{}",
+            encode_component(project),
+            encode_component(version_id)
+        );
+        let version: WireVersion = self
+            .source
+            .fetch_json(&url)
+            .await
+            .with_context(|| format!("{project} 没有版本 {version_id}"))?;
+        self.convert_version(version).await
+    }
+
+    async fn categories(&self, kind: ContentType) -> Result<Vec<Category>> {
+        let tags: Vec<WireCategory> = self
+            .source
+            .fetch_json(&format!("{BASE}/tag/category"))
+            .await?;
+        Ok(tags
+            .into_iter()
+            .filter(|tag| tag.project_type == project_type(kind))
+            .map(|tag| Category {
+                id: tag.name.clone(),
+                name: tag.name,
+            })
+            .collect())
+    }
+
+    async fn loaders(&self, kind: ContentType) -> Result<Vec<Loader>> {
+        let tags: Vec<WireLoader> = self
+            .source
+            .fetch_json(&format!("{BASE}/tag/loader"))
+            .await?;
+        Ok(tags
+            .into_iter()
+            .filter(|tag| {
+                tag.supported_project_types
+                    .iter()
+                    .any(|value| value == project_type(kind))
+            })
+            .map(|tag| Loader {
+                id: tag.name.clone(),
+                name: tag.name,
+            })
+            .collect())
+    }
+
+    fn hash_kind(&self) -> HashKind {
+        HashKind::Sha1
+    }
+
+    async fn identify(&self, hashes: &[String]) -> Result<Vec<IdentifiedFile>> {
+        if hashes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let body = json!({ "hashes": hashes, "algorithm": "sha1" });
+        let request = RequestOptions::post_json(&body)?;
+        let fetched = self
+            .source
+            .fetch(&format!("{BASE}/version_files"), &request)
+            .await?;
+        let found: BTreeMap<String, WireVersion> = fetched.json()?;
+
+        let mut out = Vec::with_capacity(found.len());
+        for (hash, version) in found {
+            out.push(IdentifiedFile {
+                hash,
+                version: self.convert_version(version).await?,
+            });
+        }
+        Ok(out)
+    }
+}
+
+fn project_type(kind: ContentType) -> &'static str {
+    match kind {
+        ContentType::Mod => "mod",
+        ContentType::ResourcePack => "resourcepack",
+        ContentType::ShaderPack => "shader",
+    }
+}
+
+fn content_type(value: &str) -> Option<ContentType> {
+    match value {
+        "mod" => Some(ContentType::Mod),
+        "resourcepack" => Some(ContentType::ResourcePack),
+        "shader" => Some(ContentType::ShaderPack),
+        _ => None,
+    }
+}
+
+fn page_url(kind: ContentType, slug: &str) -> String {
+    format!("https://modrinth.com/{}/{slug}", project_type(kind))
+}
+
+fn sort_index(sort: Sort) -> &'static str {
+    // Modrinth 没有按名字排序，退回相关度。
+    match sort {
+        Sort::Relevance | Sort::Name => "relevance",
+        Sort::Downloads => "downloads",
+        Sort::Updated => "updated",
+    }
+}
+
+fn channel(value: &str) -> Channel {
+    match value {
+        "beta" => Channel::Beta,
+        "alpha" => Channel::Alpha,
+        _ => Channel::Release,
+    }
+}
+
+fn relation_kind(value: &str) -> Option<RelationKind> {
+    match value {
+        "required" => Some(RelationKind::Required),
+        "optional" => Some(RelationKind::Optional),
+        "incompatible" => Some(RelationKind::Incompatible),
+        "embedded" => Some(RelationKind::Bundled),
+        _ => None,
+    }
+}
+
+#[derive(Deserialize)]
+struct WireSearch {
+    #[serde(default)]
+    hits: Vec<WireHit>,
+}
+
+#[derive(Deserialize)]
+struct WireHit {
+    project_id: String,
+    slug: String,
+    title: String,
+    #[serde(default)]
+    description: String,
+    project_type: String,
+    #[serde(default)]
+    icon_url: Option<String>,
+    #[serde(default)]
+    downloads: u64,
+}
+
+impl WireHit {
+    fn into_summary(self) -> Option<ProjectSummary> {
+        let kind = content_type(&self.project_type)?;
+        Some(ProjectSummary {
+            project: ProjectRef::new(ProviderId::Modrinth, self.project_id),
+            page_url: page_url(kind, &self.slug),
+            name: self.title,
+            description: self.description,
+            icon_url: self.icon_url,
+            kind,
+            downloads: self.downloads,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct WireProject {
+    id: String,
+    slug: String,
+    title: String,
+    #[serde(default)]
+    description: String,
+    project_type: String,
+    #[serde(default)]
+    icon_url: Option<String>,
+    #[serde(default)]
+    downloads: u64,
+}
+
+impl WireProject {
+    fn into_summary(self) -> Option<ProjectSummary> {
+        let kind = content_type(&self.project_type)?;
+        Some(ProjectSummary {
+            project: ProjectRef::new(ProviderId::Modrinth, self.id),
+            page_url: page_url(kind, &self.slug),
+            name: self.title,
+            description: self.description,
+            icon_url: self.icon_url,
+            kind,
+            downloads: self.downloads,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct WireVersion {
+    id: String,
+    project_id: String,
+    version_number: String,
+    #[serde(default)]
+    version_type: String,
+    #[serde(default)]
+    game_versions: Vec<String>,
+    #[serde(default)]
+    loaders: Vec<String>,
+    #[serde(default)]
+    dependencies: Vec<WireDependency>,
+    #[serde(default)]
+    files: Vec<WireFile>,
+}
+
+#[derive(Deserialize)]
+struct WireDependency {
+    #[serde(default)]
+    version_id: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    dependency_type: String,
+}
+
+#[derive(Deserialize)]
+struct WireFile {
+    #[serde(default)]
+    hashes: WireHashes,
+    url: String,
+    filename: String,
+    #[serde(default)]
+    primary: bool,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Deserialize, Default)]
+struct WireHashes {
+    #[serde(default)]
+    sha1: Option<String>,
+    #[serde(default)]
+    sha512: Option<String>,
+}
+
+impl From<WireFile> for PackageFile {
+    fn from(file: WireFile) -> Self {
+        Self {
+            filename: file.filename,
+            url: Some(file.url),
+            primary: file.primary,
+            size: file.size,
+            sha1: file.hashes.sha1,
+            sha512: file.hashes.sha512,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct WireCategory {
+    name: String,
+    project_type: String,
+}
+
+#[derive(Deserialize)]
+struct WireLoader {
+    name: String,
+    #[serde(default)]
+    supported_project_types: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use dmcl_mirror::{FetchOptions, MirrorPolicy, MirrorSet};
+
+    use super::*;
+
+    fn provider() -> Modrinth {
+        Modrinth::new(Source::new(
+            FetchOptions::default(),
+            MirrorSet::new(Vec::new()),
+            MirrorPolicy::OfficialFirst,
+        ))
+    }
+
+    fn wire_version(dependencies: Vec<WireDependency>) -> WireVersion {
+        WireVersion {
+            id: "version".to_string(),
+            project_id: "project".to_string(),
+            version_number: "1.0.0".to_string(),
+            version_type: "beta".to_string(),
+            game_versions: vec!["1.20.1".to_string()],
+            loaders: vec!["fabric".to_string()],
+            dependencies,
+            files: vec![WireFile {
+                hashes: WireHashes {
+                    sha1: Some("aa".to_string()),
+                    sha512: None,
+                },
+                url: "https://example.com/file.jar".to_string(),
+                filename: "file.jar".to_string(),
+                primary: true,
+                size: 10,
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn project_level_dependencies_need_no_extra_request() {
+        let version = provider()
+            .convert_version(wire_version(vec![WireDependency {
+                version_id: Some("dep-version".to_string()),
+                project_id: Some("dep".to_string()),
+                dependency_type: "required".to_string(),
+            }]))
+            .await
+            .unwrap();
+
+        assert_eq!(version.channel, Channel::Beta);
+        assert_eq!(version.project.id, "project");
+        assert_eq!(version.relations.len(), 1);
+        assert_eq!(version.relations[0].project.id, "dep");
+        assert_eq!(version.relations[0].version.as_deref(), Some("dep-version"));
+        assert_eq!(version.relations[0].kind, RelationKind::Required);
+        assert_eq!(version.primary_file().unwrap().sha1.as_deref(), Some("aa"));
+    }
+
+    #[tokio::test]
+    async fn embedded_and_unknown_dependency_types_are_mapped() {
+        let version = provider()
+            .convert_version(wire_version(vec![
+                WireDependency {
+                    version_id: None,
+                    project_id: Some("bundled".to_string()),
+                    dependency_type: "embedded".to_string(),
+                },
+                WireDependency {
+                    version_id: None,
+                    project_id: Some("unknown".to_string()),
+                    dependency_type: "unsupported".to_string(),
+                },
+                WireDependency {
+                    version_id: None,
+                    project_id: Some("none".to_string()),
+                    dependency_type: "optional".to_string(),
+                },
+            ]))
+            .await
+            .unwrap();
+
+        assert_eq!(version.relations.len(), 2);
+        assert_eq!(version.relations[0].kind, RelationKind::Bundled);
+        assert_eq!(version.relations[1].kind, RelationKind::Optional);
+    }
+
+    #[test]
+    fn content_types_map_to_modrinth_values() {
+        assert_eq!(content_type("mod"), Some(ContentType::Mod));
+        assert_eq!(
+            content_type("resourcepack"),
+            Some(ContentType::ResourcePack)
+        );
+        assert_eq!(content_type("shader"), Some(ContentType::ShaderPack));
+        assert_eq!(content_type("modpack"), None);
+        assert_eq!(
+            page_url(ContentType::Mod, "sodium"),
+            "https://modrinth.com/mod/sodium"
+        );
+    }
+}

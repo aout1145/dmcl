@@ -2,9 +2,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::meta::{Environment, ModKind, ModMeta};
-use super::parse;
-use super::scan;
+use sha1::{Digest, Sha1};
+
+use super::meta::ParsedMeta;
+use super::{parse, scan};
+use crate::model::ModLoader;
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -33,9 +35,13 @@ fn write_jar(path: &Path, entries: &[(&str, &[u8])]) {
     std::fs::write(path, buffer).unwrap();
 }
 
-fn parse_entries(entries: &[(&str, &[u8])]) -> Vec<ModMeta> {
+fn parse_entries(entries: &[(&str, &[u8])]) -> Vec<ParsedMeta> {
+    parse_named("test.jar", entries)
+}
+
+fn parse_named(file_name: &str, entries: &[(&str, &[u8])]) -> Vec<ParsedMeta> {
     let dir = temp_dir();
-    let path = dir.join("test.jar");
+    let path = dir.join(file_name);
     write_jar(&path, entries);
     let metadata = parse::parse(&path);
     let _ = std::fs::remove_dir_all(&dir);
@@ -43,7 +49,7 @@ fn parse_entries(entries: &[(&str, &[u8])]) -> Vec<ModMeta> {
 }
 
 #[test]
-fn fabric_metadata_is_normalized() {
+fn fabric_metadata_keeps_display_fields_only() {
     let json = r#"{
         "schemaVersion": 1,
         "id": "example",
@@ -55,12 +61,7 @@ fn fabric_metadata_is_normalized() {
         "license": "MIT",
         "icon": {"64": "assets/example/icon_64.png", "128": "assets/example/icon.png"},
         "environment": "client",
-        "depends": {
-            "fabricloader": ">=0.15",
-            "minecraft": ">=1.21",
-            "fabric-api": "*"
-        },
-        "recommends": {"sodium": ">=0.5"},
+        "depends": {"fabricloader": ">=0.15", "minecraft": ">=1.21"},
         "breaks": {"optifine": "*"}
     }"#;
     let metas = parse_entries(&[
@@ -70,46 +71,12 @@ fn fabric_metadata_is_normalized() {
 
     assert_eq!(metas.len(), 1);
     let meta = &metas[0];
-    assert_eq!(meta.kind, ModKind::Fabric);
-    assert_eq!(meta.id, "example");
+    assert_eq!(meta.loader, Some(ModLoader::Fabric));
+    assert_eq!(meta.id.as_deref(), Some("example"));
     assert_eq!(meta.name, "Example");
     assert_eq!(meta.version.as_deref(), Some("1.2.3"));
-    assert_eq!(meta.authors, vec!["Alice".to_string(), "Bob".to_string()]);
-    assert_eq!(meta.homepage.as_deref(), Some("https://example.com"));
-    assert_eq!(meta.environment, Environment::Client);
-    assert_eq!(meta.loader_range.as_deref(), Some(">=0.15"));
-    assert_eq!(meta.minecraft_range.as_deref(), Some(">=1.21"));
-    assert_eq!(meta.dependencies.len(), 2);
-    assert!(meta
-        .dependencies
-        .iter()
-        .any(|dependency| dependency.id == "fabric-api" && dependency.required));
-    assert!(meta
-        .dependencies
-        .iter()
-        .any(|dependency| dependency.id == "sodium" && !dependency.required));
-    assert_eq!(meta.conflicts[0].id, "optifine");
+    assert_eq!(meta.description.as_deref(), Some("A test mod"));
     assert_eq!(meta.icon.as_deref(), Some(&b"icon"[..]));
-}
-
-#[test]
-fn fabric_dependency_ranges_accept_arrays() {
-    let json = r#"{
-        "schemaVersion": 1,
-        "id": "ranges",
-        "version": "1",
-        "depends": {
-            "minecraft": [">=1.20", "<1.21"],
-            "other": ["a", "b"]
-        }
-    }"#;
-    let metas = parse_entries(&[("fabric.mod.json", json.as_bytes())]);
-
-    assert_eq!(metas[0].minecraft_range.as_deref(), Some(">=1.20 || <1.21"));
-    assert_eq!(
-        metas[0].dependencies[0].version_range.as_deref(),
-        Some("a || b")
-    );
 }
 
 #[test]
@@ -216,7 +183,7 @@ fn declared_logo_drops_the_leading_slash() {
 }
 
 #[test]
-fn forge_metadata_reads_multiple_mods_and_dependencies() {
+fn forge_metadata_reads_multiple_mods() {
     let toml = r#"
         modLoader = "javafml"
         loaderVersion = "[47,)"
@@ -240,97 +207,38 @@ fn forge_metadata_reads_multiple_mods_and_dependencies() {
         modId = "forge"
         mandatory = true
         versionRange = "[47,)"
-        ordering = "NONE"
-        side = "BOTH"
-
-        [[dependencies.alpha]]
-        modId = "minecraft"
-        mandatory = true
-        versionRange = "[1.20.1,1.21)"
-        ordering = "NONE"
-        side = "BOTH"
-
-        [[dependencies.alpha]]
-        modId = "other"
-        mandatory = false
-        versionRange = "[1.0,2.0)"
-        ordering = "NONE"
-        side = "CLIENT"
     "#;
     let metas = parse_entries(&[("META-INF/mods.toml", toml.as_bytes())]);
 
     assert_eq!(metas.len(), 2);
-    let alpha = metas.iter().find(|meta| meta.id == "alpha").expect("alpha");
-    assert_eq!(alpha.kind, ModKind::Forge);
-    assert_eq!(alpha.authors, vec!["Alice".to_string(), "Bob".to_string()]);
-    assert_eq!(alpha.loader_range.as_deref(), Some("[47,)"));
-    assert_eq!(alpha.minecraft_range.as_deref(), Some("[1.20.1,1.21)"));
-    assert_eq!(alpha.dependencies.len(), 1);
-    assert_eq!(alpha.dependencies[0].id, "other");
-    assert!(!alpha.dependencies[0].required);
-    assert_eq!(alpha.dependencies[0].side, Some(Environment::Client));
+    let alpha = metas
+        .iter()
+        .find(|meta| meta.id.as_deref() == Some("alpha"))
+        .expect("alpha");
+    assert_eq!(alpha.loader, Some(ModLoader::Forge));
+    assert_eq!(alpha.name, "Alpha");
+    assert_eq!(alpha.version.as_deref(), Some("1.0.0"));
+    assert_eq!(alpha.description.as_deref(), Some("First"));
 
-    let beta = metas.iter().find(|meta| meta.id == "beta").expect("beta");
+    let beta = metas
+        .iter()
+        .find(|meta| meta.id.as_deref() == Some("beta"))
+        .expect("beta");
     assert_eq!(beta.name, "Beta");
-    assert!(beta.dependencies.is_empty());
 }
 
 #[test]
-fn forge_authors_accept_arrays() {
+fn neoforge_file_uses_neoforge_loader() {
     let toml = r#"
-        [[mods]]
-        modId = "array-authors"
-        authors = ["Alice", "Bob"]
-    "#;
-    let metas = parse_entries(&[("META-INF/mods.toml", toml.as_bytes())]);
-
-    assert_eq!(
-        metas[0].authors,
-        vec!["Alice".to_string(), "Bob".to_string()]
-    );
-}
-
-#[test]
-fn neoforge_metadata_uses_dependency_types() {
-    let toml = r#"
-        modLoader = "javafml"
-        loaderVersion = "[2,)"
-
         [[mods]]
         modId = "neo"
         version = "1.0.0"
         displayName = "Neo"
-
-        [[dependencies.neo]]
-        modId = "neoforge"
-        type = "required"
-        versionRange = "[2,)"
-        ordering = "NONE"
-        side = "BOTH"
-
-        [[dependencies.neo]]
-        modId = "minecraft"
-        type = "required"
-        versionRange = "[1.21,1.22)"
-        ordering = "NONE"
-        side = "BOTH"
-
-        [[dependencies.neo]]
-        modId = "broken"
-        type = "incompatible"
-        versionRange = "[1,2)"
-        ordering = "NONE"
-        side = "BOTH"
     "#;
     let metas = parse_entries(&[("META-INF/neoforge.mods.toml", toml.as_bytes())]);
 
     assert_eq!(metas.len(), 1);
-    let meta = &metas[0];
-    assert_eq!(meta.kind, ModKind::NeoForge);
-    assert_eq!(meta.loader_range.as_deref(), Some("[2,)"));
-    assert_eq!(meta.minecraft_range.as_deref(), Some("[1.21,1.22)"));
-    assert_eq!(meta.conflicts.len(), 1);
-    assert_eq!(meta.conflicts[0].id, "broken");
+    assert_eq!(metas[0].loader, Some(ModLoader::NeoForge));
 }
 
 #[test]
@@ -347,11 +255,11 @@ fn forge_file_with_neoforge_dependency_is_marked_neoforge() {
     "#;
     let metas = parse_entries(&[("META-INF/mods.toml", toml.as_bytes())]);
 
-    assert_eq!(metas[0].kind, ModKind::NeoForge);
+    assert_eq!(metas[0].loader, Some(ModLoader::NeoForge));
 }
 
 #[test]
-fn legacy_info_is_parsed_and_fills_missing_forge_fields() {
+fn legacy_info_fills_missing_forge_fields() {
     let forge = r#"
         [[mods]]
         modId = "legacy"
@@ -361,12 +269,7 @@ fn legacy_info_is_parsed_and_fills_missing_forge_fields() {
         "name": "Legacy Name",
         "description": "Old description",
         "version": "1.7.10-1.0",
-        "mcversion": "1.7.10",
-        "authorList": ["Alice"],
-        "url": "https://example.com/legacy",
-        "logoFile": "legacy.png",
-        "dependencies": ["base"],
-        "requiredMods": ["other:1.0"]
+        "logoFile": "legacy.png"
     }]"#;
     let metas = parse_entries(&[
         ("META-INF/mods.toml", forge.as_bytes()),
@@ -376,19 +279,10 @@ fn legacy_info_is_parsed_and_fills_missing_forge_fields() {
 
     assert_eq!(metas.len(), 1);
     let meta = &metas[0];
-    assert_eq!(meta.kind, ModKind::Forge);
+    assert_eq!(meta.loader, Some(ModLoader::Forge));
     assert_eq!(meta.name, "Legacy Name");
     assert_eq!(meta.description.as_deref(), Some("Old description"));
     assert_eq!(meta.version.as_deref(), Some("1.7.10-1.0"));
-    assert_eq!(meta.minecraft_range.as_deref(), Some("1.7.10"));
-    assert_eq!(meta.authors, vec!["Alice".to_string()]);
-    assert_eq!(meta.homepage.as_deref(), Some("https://example.com/legacy"));
-    assert_eq!(meta.dependencies.len(), 2);
-    assert!(meta
-        .dependencies
-        .iter()
-        .any(|dependency| dependency.id == "other"
-            && dependency.version_range.as_deref() == Some("1.0")));
     assert_eq!(meta.icon.as_deref(), Some(&b"icon"[..]));
 }
 
@@ -401,12 +295,12 @@ fn legacy_info_accepts_the_mod_list_object() {
     let metas = parse_entries(&[("mcmod.info", legacy.as_bytes())]);
 
     assert_eq!(metas.len(), 1);
-    assert_eq!(metas[0].id, "old");
-    assert_eq!(metas[0].kind, ModKind::Forge);
+    assert_eq!(metas[0].id.as_deref(), Some("old"));
+    assert_eq!(metas[0].loader, Some(ModLoader::Forge));
 }
 
 #[test]
-fn quilt_metadata_is_parsed() {
+fn quilt_metadata_keeps_display_fields_only() {
     let json = r#"{
         "schema_version": 1,
         "quilt_loader": {
@@ -422,8 +316,7 @@ fn quilt_metadata_is_parsed() {
             },
             "depends": [
                 {"id": "quilt_loader", "versions": ">=0.20"},
-                {"id": "minecraft", "versions": ">=1.20"},
-                {"id": "qsl", "versions": ">=1.0"}
+                {"id": "minecraft", "versions": ">=1.20"}
             ],
             "breaks": [{"id": "bad", "versions": "<1.0"}]
         },
@@ -433,17 +326,11 @@ fn quilt_metadata_is_parsed() {
 
     assert_eq!(metas.len(), 1);
     let meta = &metas[0];
-    assert_eq!(meta.kind, ModKind::Quilt);
-    assert_eq!(meta.id, "qmod");
+    assert_eq!(meta.loader, Some(ModLoader::Quilt));
+    assert_eq!(meta.id.as_deref(), Some("qmod"));
     assert_eq!(meta.name, "Quilt Mod");
-    assert_eq!(meta.authors, vec!["Alice".to_string(), "Bob".to_string()]);
-    assert_eq!(meta.license.as_deref(), Some("MIT"));
-    assert_eq!(meta.environment, Environment::Client);
-    assert_eq!(meta.loader_range.as_deref(), Some(">=0.20"));
-    assert_eq!(meta.minecraft_range.as_deref(), Some(">=1.20"));
-    assert_eq!(meta.dependencies.len(), 1);
-    assert_eq!(meta.dependencies[0].id, "qsl");
-    assert_eq!(meta.conflicts[0].id, "bad");
+    assert_eq!(meta.version.as_deref(), Some("1.0.0"));
+    assert_eq!(meta.description.as_deref(), Some("Test"));
     assert_eq!(meta.icon.as_deref(), Some(&b"icon"[..]));
 }
 
@@ -457,12 +344,172 @@ fn multi_loader_jar_returns_one_meta_per_format() {
     ]);
 
     assert_eq!(metas.len(), 2);
-    assert!(metas.iter().any(|meta| meta.kind == ModKind::Fabric));
-    assert!(metas.iter().any(|meta| meta.kind == ModKind::Forge));
+    assert!(metas
+        .iter()
+        .any(|meta| meta.loader == Some(ModLoader::Fabric)));
+    assert!(metas
+        .iter()
+        .any(|meta| meta.loader == Some(ModLoader::Forge)));
+}
+
+#[test]
+fn fml_service_provider_without_metadata_is_a_forge_mod() {
+    let metas = parse_named(
+        "renamed.jar",
+        &[(
+            "META-INF/services/cpw.mods.modlauncher.api.ITransformationService",
+            b"example.TransformationService",
+        )],
+    );
+
+    assert_eq!(metas.len(), 1);
+    assert_eq!(metas[0].loader, Some(ModLoader::Forge));
+    assert_eq!(metas[0].id, None);
+    assert_eq!(metas[0].name, "renamed");
+}
+
+#[test]
+fn coremod_manifest_marker_is_a_forge_mod() {
+    for manifest in [
+        "Manifest-Version: 1.0\nTweakClass: example.Tweaker\n",
+        "Manifest-Version: 1.0\nFMLCorePlugin: example.Core\n",
+    ] {
+        let metas = parse_named(
+            "coremod.jar.disabled",
+            &[("META-INF/MANIFEST.MF", manifest.as_bytes())],
+        );
+
+        assert_eq!(metas.len(), 1, "{manifest}");
+        assert_eq!(metas[0].loader, Some(ModLoader::Forge));
+        assert_eq!(metas[0].name, "coremod");
+    }
+}
+
+#[test]
+fn optifine_version_comes_from_the_jar_not_the_file_name() {
+    let metas = parse_named(
+        "renamed.jar",
+        &[
+            (
+                "META-INF/MANIFEST.MF",
+                b"Manifest-Version: 1.0\nTweakClass: optifine.OptiFineForgeTweaker\n",
+            ),
+            ("Config.class", b"\x01\x00\x16OptiFine_1.12.2_HD_U_G5\x00"),
+        ],
+    );
+
+    assert_eq!(metas.len(), 1);
+    let meta = &metas[0];
+    assert_eq!(meta.loader, Some(ModLoader::Forge));
+    assert_eq!(meta.id.as_deref(), Some("optifine"));
+    assert_eq!(meta.name, "OptiFine");
+    assert_eq!(meta.version.as_deref(), Some("1.12.2_HD_U_G5"));
+    assert!(meta.icon.as_ref().is_some_and(|icon| !icon.is_empty()));
+}
+
+#[test]
+fn optifine_replaces_the_useless_mods_toml_version() {
+    let toml = "[[mods]]\nmodId = \"optifine\"\nversion = \"1.0.0\"\ndisplayName = \"OptiFine\"\n";
+    let metas = parse_named(
+        "OptiFine_1.20.1_HD_U_I6.jar",
+        &[
+            ("META-INF/mods.toml", toml.as_bytes()),
+            (
+                "META-INF/services/cpw.mods.modlauncher.api.ITransformationService",
+                b"optifine.OptiFineTransformationService",
+            ),
+            (
+                "srg/net/optifine/Config.class",
+                b"\x01\x00\x16OptiFine_1.20.1_HD_U_I6\x00",
+            ),
+        ],
+    );
+
+    assert_eq!(metas.len(), 1);
+    let meta = &metas[0];
+    assert_eq!(meta.id.as_deref(), Some("optifine"));
+    assert_eq!(meta.name, "OptiFine");
+    assert_eq!(meta.version.as_deref(), Some("1.20.1_HD_U_I6"));
+}
+
+#[test]
+fn optifine_without_forge_support_has_no_loader() {
+    // 1.13.2 的 OptiFine 只用于原版：Forge 1.13 起改用 ModLauncher，不再读取 TweakClass。
+    let metas = parse_named(
+        "OptiFine_1.13.2_HD_U_E7.jar",
+        &[
+            (
+                "META-INF/MANIFEST.MF",
+                b"Manifest-Version: 1.0\nTweakClass: optifine.OptiFineForgeTweaker\n",
+            ),
+            ("Config.class", b"\x01\x00\x16OptiFine_1.13.2_HD_U_E7\x00"),
+        ],
+    );
+
+    assert_eq!(metas.len(), 1);
+    let meta = &metas[0];
+    assert_eq!(meta.loader, None);
+    assert_eq!(meta.id.as_deref(), Some("optifine"));
+    assert_eq!(meta.name, "OptiFine");
+    assert_eq!(meta.version.as_deref(), Some("1.13.2_HD_U_E7"));
+    assert!(meta.icon.as_ref().is_some_and(|icon| !icon.is_empty()));
+}
+
+#[test]
+fn optifine_is_detected_without_any_fml_declaration() {
+    let metas = parse_named(
+        "renamed.jar",
+        &[("Config.class", b"\x01\x00\x16OptiFine_1.13.2_HD_U_E7\x00")],
+    );
+
+    assert_eq!(metas.len(), 1);
+    assert_eq!(metas[0].name, "OptiFine");
+    assert_eq!(metas[0].version.as_deref(), Some("1.13.2_HD_U_E7"));
+    assert_eq!(metas[0].loader, None);
+}
+
+#[test]
+fn optifine_without_a_version_class_keeps_the_display_fields() {
+    let metas = parse_named(
+        "OptiFine.jar",
+        &[(
+            "META-INF/services/cpw.mods.modlauncher.api.ITransformationService",
+            b"optifine.OptiFineTransformationService",
+        )],
+    );
+
+    assert_eq!(metas.len(), 1);
+    let meta = &metas[0];
+    assert_eq!(meta.name, "OptiFine");
+    assert_eq!(meta.version, None);
+    assert!(meta.icon.as_ref().is_some_and(|icon| !icon.is_empty()));
+}
+
+#[test]
+fn empty_manifest_marker_is_ignored() {
+    let metas = parse_named(
+        "plain.jar",
+        &[(
+            "META-INF/MANIFEST.MF",
+            b"Manifest-Version: 1.0\nTweakClass:\n",
+        )],
+    );
+
+    assert!(metas.is_empty());
+}
+
+#[test]
+fn unrelated_service_is_ignored() {
+    let metas = parse_named(
+        "library.jar",
+        &[("META-INF/services/com.example.Service", b"example.Impl")],
+    );
+
+    assert!(metas.is_empty());
 }
 
 #[tokio::test]
-async fn scan_lists_top_level_jar_files() {
+async fn scan_lists_top_level_jar_files_with_sha1() {
     let dir = temp_dir();
     let mods = dir.join("mods");
     std::fs::create_dir_all(&mods).unwrap();
@@ -492,15 +539,28 @@ async fn scan_lists_top_level_jar_files() {
     );
     std::fs::write(mods.join("broken.jar"), b"not a zip").unwrap();
 
-    let scanned = scan::scan(&dir).await.unwrap();
+    let scanned = scan(&dir).await.unwrap();
     let names: Vec<_> = scanned
         .iter()
-        .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned())
+        .map(|content| {
+            content
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
     assert_eq!(names, ["a.jar", "b.jar.disabled", "broken.jar"]);
-    assert_eq!(scanned[0].1[0].id, "a");
-    assert_eq!(scanned[1].1[0].id, "b");
-    assert!(scanned[2].1.is_empty());
+
+    let a = &scanned[0];
+    assert_eq!(a.entries[0].id.as_deref(), Some("a"));
+    assert_eq!(a.entries[0].loader, Some(ModLoader::Fabric));
+    let expected = hex::encode(Sha1::digest(std::fs::read(&a.path).unwrap()));
+    assert_eq!(a.sha1, expected);
+
+    assert_eq!(scanned[1].entries[0].id.as_deref(), Some("b"));
+    assert!(scanned[2].entries.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -509,7 +569,7 @@ async fn scan_lists_top_level_jar_files() {
 async fn scan_missing_mods_dir_is_empty() {
     let dir = temp_dir();
 
-    assert!(scan::scan(&dir).await.unwrap().is_empty());
+    assert!(scan(&dir).await.unwrap().is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -527,10 +587,10 @@ async fn scan_keeps_file_order_when_parsing_in_parallel() {
         );
     }
 
-    let scanned = scan::scan(&dir).await.unwrap();
+    let scanned = scan(&dir).await.unwrap();
     let ids: Vec<_> = scanned
         .iter()
-        .map(|(_, metas)| metas[0].id.as_str())
+        .map(|content| content.entries[0].id.as_deref().unwrap())
         .collect();
     let expected: Vec<String> = (0..12).map(|index| format!("mod{index}")).collect();
     assert_eq!(ids, expected);
