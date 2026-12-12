@@ -226,7 +226,7 @@ async fn optifine_downloads_extracts_launchwrapper_and_rewrites_the_json() {
                     &ctx,
                 )
                 .await?;
-                let patch = dmcl_install::optifine::install_optifine(&files, false);
+                let patch = dmcl_install::optifine::install_optifine(&files)?;
                 let mut document = dmcl_mcpatch::VersionJson {
                     version: previous.json.clone(),
                     patches: previous.patches.clone(),
@@ -282,6 +282,48 @@ async fn optifine_downloads_extracts_launchwrapper_and_rewrites_the_json() {
         .as_str()
         .unwrap()
         .ends_with("--tweakClass optifine.OptiFineTweaker"));
+}
+
+#[tokio::test]
+#[ignore = "requires network access"]
+async fn optifine_for_1_16_5_is_a_classpath_library_without_a_tweaker() {
+    let root = work_dir("optifine-classpath");
+    let options = options(root.clone());
+    let mut builder = TaskGraphBuilder::new("安装 OptiFine");
+    let step = builder.step("安装");
+    let downloads = options.game.download_context(builder.progress());
+    let sink = builder.add(
+        step,
+        "安装 OptiFine",
+        (),
+        task_fn(move |_: (), ctx| {
+            let options = options.clone();
+            let downloads = downloads.clone();
+            async move {
+                let files = dmcl_install::optifine::download_optifine(
+                    &options,
+                    &downloads,
+                    "1.16.5",
+                    "HD_U_G8",
+                    ForgeMode::ModlauncherClasspath,
+                    &ctx,
+                )
+                .await?;
+                dmcl_install::optifine::install_optifine(&files)
+            }
+        }),
+    );
+    let patch = builder.build(sink).unwrap().run(|_| {}).await.unwrap();
+
+    assert!(root
+        .join("libraries/optifine/OptiFine/1.16.5_HD_U_G8/OptiFine-1.16.5_HD_U_G8.jar")
+        .is_file());
+    assert!(patch
+        .libraries
+        .iter()
+        .any(|library| library.name == "optifine:OptiFine:1.16.5_HD_U_G8"));
+    assert!(patch.tweakers.is_empty());
+    assert!(patch.main_class.is_none());
 }
 
 #[tokio::test]

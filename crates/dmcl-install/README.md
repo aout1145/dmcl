@@ -46,18 +46,22 @@ NeoForge 只有现代式。需要跑 processor 时，由安装图按需选择 Ja
 
 ### OptiFine
 
-OptiFine 是叠加在原版或 Forge 上的 tweaker，拆成「下载」与「安装」两个节点：下载依赖
-版本列表、原版版本 JSON 与共享的 `libraries/`，可以和其它下载并行；安装生成 patch，
-负责 tweaker、launchwrapper 与主类调整。
+OptiFine 是叠加在原版或 Forge 上的改造层（旧版用 launchwrapper tweaker，新版是
+ModLauncher 转换服务），拆成「下载」与「安装」两个节点：下载依赖版本列表、原版版本
+JSON 与共享的 `libraries/`，可以和其它下载并行；安装生成 patch，负责 tweaker、
+launchwrapper、classpath 库与主类调整。
 
 没有内置 launchwrapper 的旧版 OptiFine 不自带启动器，官方安装器把要用的
 `net.minecraft:launchwrapper:<版本>` 写死在 `optifine/Installer.class` 的常量池里
 （1.7 或 1.12 随构建而变）；安装时读取该常量并从 Mojang Maven 下载，不去猜版本号。
 
 1.13 之前的 Forge 仍由 launchwrapper 承载，OptiFine 用 `OptiFineForgeTweaker` 叠加。
-1.13 及以后 Forge 改用 ModLauncher，OptiFine 需要作为带 `META-INF/mods.toml` 的模组
-放进 `mods/`；当前安装流程还没有实现 mods 落地。为避免装出一个完全不生效的版本，
-1.13+ 中不带 `mods.toml` 的组合（如 1.13.x、1.14.4 F2/F3）会在安装时直接报错。
+1.14.4 F4–1.17 的 Forge 使用 ModLauncher（9.1 之前），转换服务仍从系统 classpath 扫描：
+OptiFine 只需作为 `optifine:OptiFine` 库进 classpath，不加 tweaker、不改主类。
+1.18 起 ModLauncher 9.1 只从 `<gameDir>/mods` 构建 SERVICE layer，classpath 不再生效；
+Dacite 暂不支持自动安装这个组合，安装时直接报错。1.13.x、1.14.4 F2/F3 这类没有
+`META-INF/services/cpw.mods.modlauncher.api.ITransformationService` 的 OptiFine
+同样会在安装时报错。
 
 ### 加载器支持范围
 
