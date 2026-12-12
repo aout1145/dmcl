@@ -607,7 +607,7 @@ impl SimpleComponent for GeneralPage {
         if supported {
             for &kind in LOADER_KINDS {
                 let select = VersionSelect::builder()
-                    .launch(loader_init(kind, source.clone()))
+                    .launch(loader_init(kind, source.clone(), true))
                     .forward(sender.input_sender(), move |out| {
                         GeneralMsg::LoaderChanged {
                             slot: loaders_index(kind),

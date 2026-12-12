@@ -21,6 +21,7 @@ serde_json.workspace = true
 zip.workspace = true
 anyhow.workspace = true
 sanitize-filename.workspace = true
+time.workspace = true
 
 [lints]
 workspace = true

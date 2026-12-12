@@ -6,7 +6,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 
 use dmcl_install::{
-    default_version_name, install_task, validate_version_name, InstallSpec, LoaderKind,
+    default_version_name, install_task, validate_version_name, InstallSpec, LoaderAvailability,
+    LoaderKind,
 };
 use dmcl_mcmeta::fabric::FabricLoaderEntry;
 use dmcl_mcmeta::forge::ForgeVersionEntry;
@@ -72,6 +73,37 @@ fn check_loaders(loaders: &[(LoaderKind, Option<&str>)]) -> Result<()> {
     Ok(())
 }
 
+/// 从版本清单取某个 Minecraft 版本的发布时间。
+async fn release_date(source: &Source, version_id: &str) -> Result<String> {
+    let manifest = source.fetch_version_manifest().await?;
+    manifest
+        .find(version_id)
+        .and_then(|entry| entry.release_time.clone())
+        .with_context(|| format!("版本列表里没有 Minecraft {version_id} 的发布时间"))
+}
+
+/// 加载器组合里只要有一个当前不能自动安装，就把原因说清楚再退出。
+fn check_availability(
+    loaders: &[(LoaderKind, String)],
+    version_id: &str,
+    release_date: &str,
+) -> Result<()> {
+    for (kind, _) in loaders {
+        match kind.availability(release_date) {
+            LoaderAvailability::Auto => {}
+            LoaderAvailability::ManualOnly => anyhow::bail!(
+                "Minecraft {version_id} 不支持自动安装 {}",
+                kind.display_name()
+            ),
+            LoaderAvailability::Unsupported => anyhow::bail!(
+                "{} 不支持 Minecraft {version_id}（发布时间 {release_date}）",
+                kind.display_name()
+            ),
+        }
+    }
+    Ok(())
+}
+
 /// `dacite install <mc-version-id> [version-name] [--forge …]`。
 pub(crate) async fn run(args: InstallArgs, config: &Config, root_path: &Path) -> Result<()> {
     let source = config.download_source();
@@ -87,6 +119,10 @@ pub(crate) async fn run(args: InstallArgs, config: &Config, root_path: &Path) ->
             None => latest_loader(&source, kind, &args.version_id).await?,
         };
         loaders.push((kind, version));
+    }
+    if !loaders.is_empty() {
+        let date = release_date(&source, &args.version_id).await?;
+        check_availability(&loaders, &args.version_id, &date)?;
     }
 
     let version_name = match &args.name {

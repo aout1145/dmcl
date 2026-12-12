@@ -103,6 +103,7 @@ pub mod io;
 mod loader;
 pub mod options;
 pub mod spec;
+mod support;
 mod update;
 pub mod vanilla;
 
@@ -113,5 +114,6 @@ pub use spec::{
     default_version_name, install_task, validate_version_name, InstallOutcome, InstallSpec,
     LoaderKind, LoaderRequest,
 };
+pub use support::LoaderAvailability;
 pub use update::{update_loaders_task, LoaderUpdate};
 pub use vanilla::{download_vanilla, generate_launcher_profiles, LAUNCHER_PROFILES_JSON};

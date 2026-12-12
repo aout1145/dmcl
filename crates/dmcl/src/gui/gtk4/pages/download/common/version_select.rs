@@ -110,6 +110,27 @@ where
     Arc::new(Adapter(f))
 }
 
+/// 页面算出的行可用性。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SelectAvailability {
+    /// 正常显示，可展开 / 可选择。
+    Shown,
+    /// 显示但禁用，副标题给出原因（如「该版本不支持自动安装」）。
+    Unavailable(String),
+    /// 整行不显示（加载器不支持当前 MC 版本，或还没选 MC 版本）。
+    Hidden,
+}
+
+impl SelectAvailability {
+    fn is_visible(&self) -> bool {
+        !matches!(self, Self::Hidden)
+    }
+
+    fn is_enabled(&self) -> bool {
+        matches!(self, Self::Shown)
+    }
+}
+
 /// 组件 Init。
 pub(crate) struct VersionSelectInit {
     /// 行标题，如「Forge 版本」。
@@ -123,6 +144,8 @@ pub(crate) struct VersionSelectInit {
     pub(crate) allow_none: bool,
     /// 第一次变为可展开时是否自动展开（MC 行 = true；加载器行 = false）。
     pub(crate) initially_expanded: bool,
+    /// 初始是否显示；新建实例页的加载器行要等选了 MC 版本再显示。
+    pub(crate) initially_visible: bool,
 }
 
 /// 组件输入。
@@ -133,6 +156,8 @@ pub(crate) enum SelectIn {
     SetContext(Option<String>),
     /// 同组已有别的加载器被选中：`Some("Forge")` → 副标题显示「与 Forge 冲突」并禁用本行。
     SetConflict(Option<String>),
+    /// 页面按 MC 版本算出的行可用性；不可用 / 隐藏时清掉当前选择。
+    SetAvailability(SelectAvailability),
     /// 外部给定的当前选择（实例设置页展示已安装的加载器）。
     ///
     /// 与用户选择不同，取数结果里没有这个条目时也保留它——旧加载器版本可能已经不在
@@ -193,6 +218,8 @@ pub(crate) struct VersionSelect {
     fetch: FetchVersions,
     chips: Vec<KindChip>,
     allow_none: bool,
+    /// 页面算出的行可用性（未选 MC 版本时隐藏、旧版加载器置灰等）。
+    availability: SelectAvailability,
     /// 同组已选加载器的名字；`Some` 时本行禁用并显示冲突提示。
     conflict: Option<String>,
     /// 首次可展开时自动展开；消费一次后置 false，避免用户手动收起又被状态同步展开。
@@ -224,8 +251,13 @@ pub(crate) struct VersionSelect {
 }
 
 impl VersionSelect {
-    /// 行副标题（冲突提示 / 当前选择 / 状态文案）。
+    /// 行副标题（可用性 / 冲突提示 / 当前选择 / 状态文案）。
     fn display_text(&self) -> String {
+        match &self.availability {
+            SelectAvailability::Hidden => return String::new(),
+            SelectAvailability::Unavailable(reason) => return reason.clone(),
+            SelectAvailability::Shown => {}
+        }
         if let Some(conflict) = &self.conflict {
             return format!("与 {conflict} 冲突");
         }
@@ -251,7 +283,8 @@ impl VersionSelect {
     /// 可用版本）/ 冲突时整行禁用；Loading / Failed 仍可展开看进度与错误。已经选中过
     /// 条目时仍保持可用，否则用户无法清掉一个远程列表里已经消失的旧版本。
     fn is_enabled(&self) -> bool {
-        self.conflict.is_none()
+        self.availability.is_enabled()
+            && self.conflict.is_none()
             && (self.selected.is_some()
                 || !matches!(self.state, LoadState::Idle | LoadState::Empty))
     }
@@ -564,6 +597,8 @@ impl SimpleComponent for VersionSelect {
             // 版本文案来自远端列表，不能按 Pango 标记解析。
             set_use_markup: false,
             #[watch]
+            set_visible: model.availability.is_visible(),
+            #[watch]
             set_sensitive: model.is_enabled(),
             #[watch]
             set_subtitle: &model.display_text(),
@@ -607,6 +642,7 @@ impl SimpleComponent for VersionSelect {
             show_search,
             allow_none,
             initially_expanded,
+            initially_visible,
         } = init;
 
         let pinned_rows = FactoryVecDeque::builder()
@@ -744,6 +780,11 @@ impl SimpleComponent for VersionSelect {
             fetch,
             chips,
             allow_none,
+            availability: if initially_visible {
+                SelectAvailability::Shown
+            } else {
+                SelectAvailability::Hidden
+            },
             conflict: None,
             expand_on_first_show: initially_expanded,
             context: None,
@@ -795,6 +836,16 @@ impl SimpleComponent for VersionSelect {
             }
             SelectIn::SetConflict(conflict) => {
                 self.conflict = conflict;
+                self.sync_view();
+            }
+            SelectIn::SetAvailability(availability) => {
+                self.availability = availability;
+                if !self.availability.is_enabled() && self.selected.is_some() {
+                    self.selected = None;
+                    self.keep_selection_on_load = false;
+                    self.refresh_selection_flags();
+                    let _ = sender.output(SelectOut::Changed(None));
+                }
                 self.sync_view();
             }
             SelectIn::SetInitialSelection(item) => {

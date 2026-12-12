@@ -83,6 +83,7 @@ keyring = "4.2"
 clap = { version = "4", features = ["derive"] }
 dialoguer = "0.12"
 version-compare = "0.2"
+time = { version = "0.3", features = ["parsing", "macros"] }
 regex = "1"
 os_info = "3"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }

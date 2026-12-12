@@ -14,6 +14,7 @@
 vanilla.rs    原版元数据落盘、launcher_profiles.json
 loader/       fabric / forge / neoforge / optifine / xforge（Forge 与 NeoForge 共用工具）
 spec.rs       顶层任务图 install_task、InstallSpec / InstallOutcome / LoaderKind
+support.rs    加载器对 MC 版本的支持范围与能否自动安装
 update.rs     调整已安装实例的加载器：update_loaders_task / LoaderUpdate
 options.rs    InstallOptions
 archive.rs    读安装器 jar / zip 内的条目
@@ -47,6 +48,13 @@ processor 时，由安装图按需选择 Java，JRE 下载复用同一份下载�
 OptiFine 是叠加在原版或 Forge 上的 tweaker，拆成「下载」与「安装」两个节点：下载只依赖
 版本列表，可以和其它下载并行；安装生成 patch，负责 tweaker、launchwrapper 与主类调整。
 是否兼容由调用方决定，`dmcl-install` 不检查组合，只按调用方给的加载器顺序生成并应用 patch。
+
+### 加载器支持范围
+
+`LoaderKind::availability` 只按 MC 版本的发布时间判断三种状态：不支持的隐藏、支持但
+不能自动安装的置灰、可以自动安装。发布时间由调用方从版本清单传入，预发布版和快照因此
+和正式版落在同一条时间轴上，不需要解析版本号。1.6 之前的版本仍是旧式文件覆盖安装，
+Forge / OptiFine 即使自身支持也只会返回「不能自动安装」。
 
 ### 调整已安装实例的加载器
 

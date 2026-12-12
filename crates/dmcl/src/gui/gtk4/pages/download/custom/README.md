@@ -9,7 +9,7 @@
 ```text
 mod.rs        页面组件、状态、init / update 与安装流程
 message.rs    CustomMsg
-loaders.rs    LoaderDef / LOADER_DEFS、运行时 LoaderSlot 与 loader_init
+loaders.rs    LOADER_KINDS、运行时 LoaderSlot 与 loader_init
 versions.rs   各数据源的取数器与 VersionItem 适配
 ```
 
@@ -27,8 +27,12 @@ versions.rs   各数据源的取数器与 VersionItem 适配
   草方块。用户改过名称 / 图标后不再自动覆盖。
 - **名称校验**：格式校验、`versions/<名称>` 冲突检查与按钮可用性都在 `InstanceSummary`
   内完成；最终的同名 / 非法名称仍由 `install_task` 把关。
-- **加载器互斥**：`LOADER_DEFS` 用互斥组描述组合关系，两行共享任意组就冲突。Forge 可与
-  OptiFine 叠加，Fabric / NeoForge 与两者都冲突；调整组合只改表。
+- **加载器显示范围**：没选 MC 版本时四行全部隐藏；选中后按 `LoaderKind::availability`
+  （只看版本发布时间）决定：不支持的隐藏，支持但不能自动安装的保留并置灰，只有能自动
+  安装的行才去取版本列表。1.6 之前的 Forge / OptiFine 属于后一种。
+- **加载器互斥**：`LoaderKind::conflict_groups` 用互斥组描述组合关系，两行共享任意组就
+  冲突。Forge 可与 OptiFine 叠加，Fabric / NeoForge 与两者都冲突；调整组合只改
+  `dmcl-install` 里的表。
 - **版本适配**：`versions.rs` 里的纯函数把各数据源转成统一的 `VersionItem`，负责最新 /
   推荐徽标、MC 类型合并、Forge 展示版本与安装 id 的区分等。空列表是常态，走「无可用版本」
   而不是错误。

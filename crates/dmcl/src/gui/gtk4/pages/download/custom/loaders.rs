@@ -28,7 +28,11 @@ pub(crate) struct LoaderSlot {
 }
 
 /// 加载器下拉的 Init（取数器捕获下载源，按上下文取列表）。
-pub(crate) fn loader_init(kind: LoaderKind, source: Source) -> VersionSelectInit {
+pub(crate) fn loader_init(
+    kind: LoaderKind,
+    source: Source,
+    initially_visible: bool,
+) -> VersionSelectInit {
     match kind {
         // Forge：列表新→旧；推荐版本来自 `branch == "recommended"`。
         // 类别 chips 留给后续（TODO）。
@@ -46,6 +50,7 @@ pub(crate) fn loader_init(kind: LoaderKind, source: Source) -> VersionSelectInit
             show_search: false,
             allow_none: true,
             initially_expanded: false,
+            initially_visible,
         },
         // Fabric：不区分版本类型；第一条「最新版本」，第一条 stable「推荐版本」。
         LoaderKind::Fabric => VersionSelectInit {
@@ -62,6 +67,7 @@ pub(crate) fn loader_init(kind: LoaderKind, source: Source) -> VersionSelectInit
             show_search: false,
             allow_none: true,
             initially_expanded: false,
+            initially_visible,
         },
         // NeoForge：只有 1.20.1 之后的版本，空列表是常态（Empty 状态）。
         LoaderKind::NeoForge => VersionSelectInit {
@@ -78,6 +84,7 @@ pub(crate) fn loader_init(kind: LoaderKind, source: Source) -> VersionSelectInit
             show_search: false,
             allow_none: true,
             initially_expanded: false,
+            initially_visible,
         },
         // OptiFine：稳定版 / 预览版都可以选，最新两种各自置顶。
         LoaderKind::OptiFine => VersionSelectInit {
@@ -97,6 +104,7 @@ pub(crate) fn loader_init(kind: LoaderKind, source: Source) -> VersionSelectInit
             show_search: false,
             allow_none: true,
             initially_expanded: false,
+            initially_visible,
         },
     }
 }

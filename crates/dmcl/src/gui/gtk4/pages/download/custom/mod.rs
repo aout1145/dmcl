@@ -27,7 +27,7 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use dmcl_install::{default_version_name, InstallSpec, LoaderKind};
+use dmcl_install::{default_version_name, InstallSpec, LoaderAvailability, LoaderKind};
 use dmcl_mcmeta::layout::version_dir;
 
 use crate::gui::gtk4::app::page_host::{Page, PageInit, TabTitle};
@@ -36,7 +36,8 @@ use crate::gui::gtk4::pages::download::common::instance_summary::{
     InstanceSummary, SummaryIn, SummaryInit, SummaryOut,
 };
 use crate::gui::gtk4::pages::download::common::version_select::{
-    KindChip, SelectIn, SelectOut, VersionItem, VersionSelect, VersionSelectInit,
+    KindChip, SelectAvailability, SelectIn, SelectOut, VersionItem, VersionSelect,
+    VersionSelectInit,
 };
 use crate::gui::gtk4::widgets::instance_icon::{save_png, IconKind, InstanceIcon};
 
@@ -85,6 +86,38 @@ impl CustomPage {
                     .then(|| other.kind.display_name().to_string())
                 });
             let _ = slot.select.sender().send(SelectIn::SetConflict(conflict));
+        }
+    }
+
+    /// 按当前 MC 版本的发布时间重算每行加载器的显示状态。
+    ///
+    /// 没选 MC 版本、或版本清单里没有发布时间时全部隐藏；加载器本身不支持的隐藏，
+    /// 支持但不能自动安装的保留行并置灰，能自动安装的行才给取数上下文。
+    fn refresh_loader_availability(&mut self) {
+        let mc = self
+            .mc_version
+            .as_ref()
+            .map(|item| (item.id.clone(), item.detail.clone()));
+        for slot in &mut self.loaders {
+            let (availability, context) = match &mc {
+                Some((id, Some(date))) => match slot.kind.availability(date) {
+                    LoaderAvailability::Auto => (SelectAvailability::Shown, Some(id.clone())),
+                    LoaderAvailability::ManualOnly => (
+                        SelectAvailability::Unavailable("该版本不支持自动安装".to_string()),
+                        None,
+                    ),
+                    LoaderAvailability::Unsupported => (SelectAvailability::Hidden, None),
+                },
+                _ => (SelectAvailability::Hidden, None),
+            };
+            if !matches!(availability, SelectAvailability::Shown) {
+                slot.selection = None;
+            }
+            let _ = slot
+                .select
+                .sender()
+                .send(SelectIn::SetAvailability(availability));
+            let _ = slot.select.sender().send(SelectIn::SetContext(context));
         }
     }
 
@@ -270,6 +303,7 @@ impl SimpleComponent for CustomPage {
                 show_search: true,
                 allow_none: false,
                 initially_expanded: true,
+                initially_visible: true,
             })
             .forward(sender.input_sender(), |out| {
                 CustomMsg::McChanged(take_selection(out))
@@ -279,7 +313,7 @@ impl SimpleComponent for CustomPage {
         let mut loaders = Vec::new();
         for (slot, &kind) in LOADER_KINDS.iter().enumerate() {
             let select = VersionSelect::builder()
-                .launch(loader_init(kind, source.clone()))
+                .launch(loader_init(kind, source.clone(), false))
                 .forward(sender.input_sender(), move |out| CustomMsg::LoaderChanged {
                     slot,
                     item: take_selection(out),
@@ -303,7 +337,7 @@ impl SimpleComponent for CustomPage {
         // 打开页面时：MC 版本清单先取起来（不依赖上下文）。
         let _ = mc.sender().send(SelectIn::SetContext(Some(String::new())));
 
-        let model = CustomPage {
+        let mut model = CustomPage {
             tab,
             shell,
             page_toast,
@@ -316,6 +350,7 @@ impl SimpleComponent for CustomPage {
             name: String::new(),
         };
         model.tab.set_title(&install_tab_title(""));
+        model.refresh_loader_availability();
 
         let widgets = view_output!();
         ComponentParts { model, widgets }
@@ -331,11 +366,8 @@ impl SimpleComponent for CustomPage {
                 if old_context != context {
                     for slot in &mut self.loaders {
                         slot.selection = None;
-                        let _ = slot
-                            .select
-                            .sender()
-                            .send(SelectIn::SetContext(context.clone()));
                     }
+                    self.refresh_loader_availability();
                     self.refresh_loader_conflicts();
                 }
                 self.refresh_auto();
