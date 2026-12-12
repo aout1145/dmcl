@@ -116,7 +116,7 @@ fn ui_version(kind: LoaderKind, mc_version: &str, version: &str) -> (String, Str
 mod tests {
     use super::*;
     use dmcl_mcmeta::layout::version_dir;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     fn root(tag: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(
