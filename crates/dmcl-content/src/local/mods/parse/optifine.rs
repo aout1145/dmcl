@@ -8,8 +8,9 @@ use std::fs::File;
 use zip::ZipArchive;
 
 use super::fml::Declarations;
-use super::{read_entry, ParsedMod};
+use super::ParsedMod;
 use crate::local::mods::meta::ParsedMeta;
+use crate::local::read_entry;
 use crate::model::ModLoader;
 
 /// OptiFine 自己声明版本号的类；不同安装方式放在不同目录。

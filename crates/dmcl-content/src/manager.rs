@@ -63,7 +63,7 @@ impl ContentManager {
     ) -> Resolution {
         let mut roots = roots.to_vec();
         for item in installed {
-            if item.managed {
+            if item.managed || item.content.kind != kind {
                 continue;
             }
             let Some(version) = &item.identified else {

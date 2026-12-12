@@ -10,12 +10,12 @@ mod quilt;
 mod xforge;
 
 use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use zip::ZipArchive;
 
 use super::meta::ParsedMeta;
+use crate::local::read_entry;
 use crate::model::ModLoader;
 
 /// 单个元数据文件允许的最大解压大小。
@@ -108,24 +108,6 @@ fn is_optifine_meta(meta: &ParsedMod) -> bool {
             .id
             .as_deref()
             .is_some_and(|id| id.eq_ignore_ascii_case("optifine"))
-}
-
-pub(crate) fn read_entry(
-    archive: &mut ZipArchive<File>,
-    name: &str,
-    limit: u64,
-) -> Option<Vec<u8>> {
-    let mut entry = archive.by_name(name).ok()?;
-    if entry.size() > limit {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    entry
-        .by_ref()
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
 pub(crate) fn read_text(archive: &mut ZipArchive<File>, name: &str, limit: u64) -> Option<String> {

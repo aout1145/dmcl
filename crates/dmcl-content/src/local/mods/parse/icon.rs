@@ -6,7 +6,7 @@ use std::fs::File;
 use serde::Deserialize;
 use zip::ZipArchive;
 
-use super::read_entry;
+use crate::local::read_entry;
 
 /// 图标允许的最大解压大小。
 const MAX_ICON_BYTES: u64 = 2 * 1024 * 1024;

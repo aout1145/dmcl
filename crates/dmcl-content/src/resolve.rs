@@ -168,6 +168,7 @@ pub async fn resolve(
 
     let installed_projects: BTreeSet<ProjectRef> = installed
         .iter()
+        .filter(|item| item.content.kind == kind)
         .filter_map(|item| {
             item.identified
                 .as_ref()
@@ -466,6 +467,39 @@ mod tests {
 
         assert_eq!(resolution.conflicts.len(), 1);
         assert_eq!(resolution.conflicts[0].with.id, "c");
+    }
+
+    #[tokio::test]
+    async fn installed_projects_of_other_types_are_ignored() {
+        let mut a = version("a", "1");
+        a.relations.push(Relation {
+            project: project("c"),
+            version: None,
+            kind: RelationKind::Incompatible,
+        });
+        let providers = Fake::new(BTreeMap::from([("a".to_string(), vec![a])])).providers();
+        let installed = vec![InstalledContent {
+            content: crate::local::LocalContent {
+                path: "c.zip".into(),
+                kind: ContentType::ResourcePack,
+                sha1: "11".repeat(20),
+                entries: Vec::new(),
+            },
+            managed: false,
+            identified: Some(version("c", "1")),
+        }];
+
+        let resolution = resolve(
+            &providers,
+            ProviderId::Modrinth,
+            ContentType::Mod,
+            &[project("a")],
+            &VersionFilter::default(),
+            &installed,
+        )
+        .await;
+
+        assert!(resolution.conflicts.is_empty());
     }
 
     #[tokio::test]

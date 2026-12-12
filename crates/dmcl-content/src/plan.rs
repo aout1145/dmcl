@@ -32,7 +32,7 @@ pub struct PlannedFile {
 /// 按内容哈希生成计划，不比较版本号。
 ///
 /// `新增 = 闭包文件 \ 磁盘文件`，`删除 = 清单哈希 \ 闭包文件`；只有本次求解覆盖了
-/// 所有已装根时才自动删除，否则放进 `review`。
+/// 所有已装根时才自动删除，否则放进 `review`。清单和已装文件都只算同一内容类型。
 pub fn plan(
     game_dir: &Path,
     installed: &[InstalledContent],
@@ -49,6 +49,11 @@ pub fn plan(
         warnings: resolution.warnings.clone(),
     };
 
+    // 清单和计划都是按内容类型分开的：其它类型的文件不参与这一轮的去重、清理和完整性判断。
+    let installed: Vec<&InstalledContent> = installed
+        .iter()
+        .filter(|item| item.content.kind == resolution.kind)
+        .collect();
     let disk: BTreeMap<&str, &PathBuf> = installed
         .iter()
         .filter(|item| !item.content.sha1.is_empty())
@@ -277,6 +282,55 @@ mod tests {
         );
         assert!(incomplete.remove.is_empty());
         assert_eq!(incomplete.review, [PathBuf::from("/game/mods/stale.jar")]);
+    }
+
+    #[test]
+    fn files_of_other_types_are_not_treated_as_installed() {
+        let pack = InstalledContent {
+            content: LocalContent {
+                path: PathBuf::from("/game/resourcepacks/a.zip"),
+                kind: ContentType::ResourcePack,
+                sha1: "aa".to_string(),
+                entries: Vec::new(),
+            },
+            managed: false,
+            identified: Some(version("some-pack", Vec::new())),
+        };
+
+        let plan = plan(
+            Path::new("/game"),
+            &[pack],
+            &resolution(vec![version("a", vec![file("a.jar", "aa")])], Vec::new()),
+            &Manifest::default(),
+        );
+
+        assert_eq!(plan.install.len(), 1);
+    }
+
+    #[test]
+    fn other_content_types_do_not_block_cleanup() {
+        let mut manifest = Manifest::default();
+        manifest.dependencies.insert("bb".to_string());
+
+        let pack = InstalledContent {
+            content: LocalContent {
+                path: PathBuf::from("/game/resourcepacks/unknown.zip"),
+                kind: ContentType::ResourcePack,
+                sha1: "cc".to_string(),
+                entries: Vec::new(),
+            },
+            managed: false,
+            identified: None,
+        };
+
+        let plan = plan(
+            Path::new("/game"),
+            &[installed("/game/mods/stale.jar", "bb", true, true), pack],
+            &resolution(vec![version("a", vec![file("a.jar", "aa")])], Vec::new()),
+            &manifest,
+        );
+
+        assert_eq!(plan.remove, [PathBuf::from("/game/mods/stale.jar")]);
     }
 
     #[test]
