@@ -10,7 +10,7 @@
 
 ```text
 mirror.rs   MirrorPolicy / UrlGroup / MirrorSet / UrlFields / base 匹配
-fetch.rs    FetchOptions / Fetcher（超时、重试、退避、限流、候选轮换）
+fetch.rs    FetchOptions / Fetcher / RequestOptions（超时、重试、退避、限流、候选轮换）
 source.rs   Source：MirrorSet + 策略 + Fetcher 的组合
 ```
 
@@ -37,10 +37,14 @@ source.rs   Source：MirrorSet + 策略 + Fetcher 的组合
 网络错误按指数退避重试；429 优先遵循 `Retry-After`，bmclapi 的
 `x-ratelimit-reset-short` 作为兜底。非 2xx 错误带上状态码与 URL，方便上层定位。
 
+`RequestOptions` 给单次请求加额外请求头或 JSON body（有 body 时改用 POST），重试与退避对
+两种方法一视同仁；`fetch_with` 返回 `Fetched`，同时带回响应头和正文，响应头里的总数一类的
+信息不必再单独请求。
+
 ### Source
 
 `Source` 把调用方构造好的 `MirrorSet`、策略与 `Fetcher` 绑在一起，提供 `candidates`、
-`fetch_meta`、`fetch_json` 和取数配置的 builder，保证同一组请求始终使用同一套根表与镜像
+`fetch`、`fetch_meta`、`fetch_json` 和取数配置的 builder，保证同一组请求始终使用同一套根表与镜像
 顺序。具体平台的取数入口（Minecraft 的版本清单、加载器列表等）由上层 crate 的扩展 trait
 提供。
 

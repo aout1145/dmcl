@@ -15,8 +15,8 @@ pub mod mirror;
 pub mod source;
 
 pub use fetch::{
-    candidate_index, ensure_success, retry_after, retry_delay, FetchOptions, Fetcher,
-    HttpStatusError, DEFAULT_USER_AGENT, MAX_RETRY_AFTER,
+    candidate_index, ensure_success, retry_after, retry_delay, FetchOptions, Fetched, Fetcher,
+    HttpStatusError, RequestOptions, DEFAULT_USER_AGENT, MAX_RETRY_AFTER,
 };
 pub use mirror::{MirrorPolicy, MirrorSet, UrlFields, UrlGroup};
 pub use source::Source;

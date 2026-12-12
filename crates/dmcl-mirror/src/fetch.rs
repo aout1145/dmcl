@@ -59,6 +59,40 @@ impl Default for FetchOptions {
     }
 }
 
+/// 单次请求的额外参数。
+#[derive(Debug, Clone, Default)]
+pub struct RequestOptions {
+    /// 额外请求头，例如 CurseForge 的 `x-api-key`。
+    pub headers: reqwest::header::HeaderMap,
+    /// 非空时改用 POST，并按 `application/json` 发送。
+    pub body: Option<Vec<u8>>,
+}
+
+impl RequestOptions {
+    /// 以 JSON body 发起 POST。
+    pub fn post_json<T: serde::Serialize>(body: &T) -> Result<Self> {
+        Ok(Self {
+            headers: reqwest::header::HeaderMap::new(),
+            body: Some(serde_json::to_vec(body)?),
+        })
+    }
+}
+
+/// 一次成功取数的结果。
+#[derive(Debug)]
+pub struct Fetched {
+    /// 真正成功的候选地址。
+    pub url: String,
+    pub headers: reqwest::header::HeaderMap,
+    pub text: String,
+}
+
+impl Fetched {
+    pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
+        serde_json::from_str(&self.text).with_context(|| format!("解析 {} 的 JSON 失败", self.url))
+    }
+}
+
 /// 复用连接池的 HTTP 取数器。
 #[derive(Debug, Clone)]
 pub struct Fetcher {
@@ -84,19 +118,27 @@ impl Fetcher {
     /// 按候选顺序取一份文本：第 n 次尝试轮换一个候选（A B A …），第一个成功的响应体
     /// （UTF-8 文本）即返回。
     pub async fn fetch_text(&self, candidates: &[String]) -> Result<String> {
-        self.fetch_text_with_url(candidates)
-            .await
-            .map(|(_, body)| body)
+        Ok(self
+            .fetch_with(candidates, &RequestOptions::default())
+            .await?
+            .text)
     }
 
     /// 取一份 JSON：`fetch_text` + 反序列化。
     pub async fn fetch_json<T: DeserializeOwned>(&self, candidates: &[String]) -> Result<T> {
-        let (url, body) = self.fetch_text_with_url(candidates).await?;
-        serde_json::from_str(&body).with_context(|| format!("解析 {url} 的 JSON 失败"))
+        self.fetch_with(candidates, &RequestOptions::default())
+            .await?
+            .json()
     }
 
-    /// 取一份文本，并带回真正成功的那个候选地址（轮换后可能与第一个不同）。
-    async fn fetch_text_with_url(&self, candidates: &[String]) -> Result<(String, String)> {
+    /// 按候选顺序发一次请求，带回响应头与正文。
+    ///
+    /// `request` 带 body 时改用 POST；重试和退避对两种方法一视同仁。
+    pub async fn fetch_with(
+        &self,
+        candidates: &[String],
+        request: &RequestOptions,
+    ) -> Result<Fetched> {
         if candidates.is_empty() {
             return Err(anyhow!("没有可用的下载地址"));
         }
@@ -105,8 +147,8 @@ impl Fetcher {
         let attempts = self.options.max_retries.saturating_add(1);
         for attempt in 1..=attempts {
             let candidate = &candidates[candidate_index(candidates.len(), attempt)];
-            match self.fetch_one(candidate).await {
-                Ok(body) => return Ok((candidate.clone(), body)),
+            match self.fetch_one(candidate, request).await {
+                Ok(fetched) => return Ok(fetched),
                 Err(err) => {
                     // 429 等限流响应会给出明确的等待时间，优先照它等；
                     // 其它错误按指数退避，避免所有请求同时重试把源打满。
@@ -136,11 +178,30 @@ impl Fetcher {
         )
     }
 
-    /// 单次 GET（响应体按 UTF-8 文本返回）；重试由 [`Fetcher::fetch_text`] 负责。
-    async fn fetch_one(&self, url: &str) -> Result<String> {
-        let response = ensure_success(self.client.get(url).send().await?, url)?;
+    /// 单次请求（响应体按 UTF-8 文本返回）；重试由 [`Fetcher::fetch_with`] 负责。
+    async fn fetch_one(&self, url: &str, request: &RequestOptions) -> Result<Fetched> {
+        let mut builder = match request.body {
+            Some(_) => self.client.post(url),
+            None => self.client.get(url),
+        };
+        if request.body.is_some() {
+            builder = builder.header(reqwest::header::CONTENT_TYPE, "application/json");
+        }
+        builder = builder.headers(request.headers.clone());
+        if let Some(body) = &request.body {
+            builder = builder.body(body.clone());
+        }
+
+        let response = ensure_success(builder.send().await?, url)?;
+        let headers = response.headers().clone();
         let bytes = response.bytes().await?;
-        String::from_utf8(bytes.to_vec()).with_context(|| format!("{url} 的响应不是合法 UTF-8"))
+        let text = String::from_utf8(bytes.to_vec())
+            .with_context(|| format!("{url} 的响应不是合法 UTF-8"))?;
+        Ok(Fetched {
+            url: url.to_string(),
+            headers,
+            text,
+        })
     }
 }
 

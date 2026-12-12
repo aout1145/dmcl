@@ -6,7 +6,7 @@
 use anyhow::Result;
 use serde::de::DeserializeOwned;
 
-use crate::fetch::{FetchOptions, Fetcher};
+use crate::fetch::{FetchOptions, Fetched, Fetcher, RequestOptions};
 use crate::mirror::{MirrorPolicy, MirrorSet};
 
 /// 一组镜像 + 取数客户端。
@@ -52,6 +52,12 @@ impl Source {
     /// 按镜像策略展开成候选链接（保序去重）。
     pub fn candidates(&self, url: impl AsRef<str>) -> Vec<String> {
         self.mirror_set.candidates(self.policy, url.as_ref())
+    }
+
+    /// 按候选顺序发一次请求，带回响应头与正文。
+    pub async fn fetch(&self, url: &str, request: &RequestOptions) -> Result<Fetched> {
+        let candidates = self.candidates(url);
+        self.fetcher.fetch_with(&candidates, request).await
     }
 
     /// 按候选顺序取一份文本。
