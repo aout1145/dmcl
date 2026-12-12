@@ -15,7 +15,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use dmcl_game::{main_jar_path, ResolvedVersion};
 use dmcl_java::JavaOption;
-use dmcl_mcmeta::layout::natives_dir;
+use dmcl_mcmeta::layout::{assets_dir, assets_virtual_dir, natives_dir, resources_dir};
 use dmcl_mcmeta::maven::{lib_name_get_name, lib_name_get_version, lib_name_to_path};
 use dmcl_mcmeta::os::{classpath_separator, Os};
 use dmcl_mcmeta::vanilla::{rules_allow, Argument, RuleContext, VersionJson};
@@ -115,6 +115,11 @@ pub async fn generate_arguments(
     options: &GameLaunchOptions,
     ctx: &TaskContext,
 ) -> Result<Vec<String>> {
+    if game_dir != resolved.reference.root.as_path() && resolved.json.asset_index_id() == "pre-1.6"
+    {
+        ctx.confirm("该版本可能不支持版本隔离。").await?;
+    }
+
     if memory.min > memory.max {
         ctx.log(format!(
             "警告：Xms（{} MiB）大于 Xmx（{} MiB），游戏可能无法启动",
@@ -321,15 +326,13 @@ fn apply_templates(
         .to_string_lossy()
         .into_owned();
     let asset_index_id = resolved.json.asset_index_id().to_string();
-    let game_assets = if asset_index_id == "legacy" {
-        resolved
-            .reference
-            .root
-            .join("assets")
-            .join("virtual")
-            .join("legacy")
-    } else {
-        resolved.reference.root.join("assets")
+    let game_assets = match asset_index_id.as_str() {
+        // pre-1.6 的 `map_to_resources` 索引铺在根目录的 resources，
+        // 旧版游戏和 launchwrapper 都从这里找贴图 / 声音。
+        "pre-1.6" => resources_dir(&resolved.reference.root),
+        // `legacy` 等 virtual 索引用虚拟资源目录。
+        "legacy" => assets_virtual_dir(&resolved.reference.root, "legacy"),
+        _ => assets_dir(&resolved.reference.root),
     }
     .to_string_lossy()
     .into_owned();
@@ -514,7 +517,15 @@ mod tests {
         let mut builder = TaskGraphBuilder::new("测试");
         let step = builder.step("测试");
         let sink = builder.add(step, "测试", (), task_fn(move |_: (), ctx| f(ctx)));
-        builder.build(sink).unwrap().run(|_| {}).await
+        builder
+            .build(sink)
+            .unwrap()
+            .run(|event| {
+                if let TaskEvent::Warning { decision, .. } = event {
+                    decision.accept();
+                }
+            })
+            .await
     }
 
     fn test_resolved(json: VersionJson, root: &Path) -> ResolvedVersion {
@@ -522,6 +533,58 @@ mod tests {
             reference: VersionRef::new(root, "1.0"),
             json,
         }
+    }
+
+    /// 生成参数并收集途中的警告（自动选择继续）。
+    async fn run_args_collecting_warnings(
+        resolved: ResolvedVersion,
+        game_dir: PathBuf,
+    ) -> Vec<String> {
+        let account = test_account();
+        let java = test_java();
+        let options = GameLaunchOptions::default();
+        let mut builder = TaskGraphBuilder::new("生成参数");
+        let step = builder.step("步骤");
+        let sink = builder.add(
+            step,
+            "生成参数",
+            (),
+            task_fn(move |_: (), ctx| {
+                let resolved = resolved.clone();
+                let account = account.clone();
+                let java = java.clone();
+                let game_dir = game_dir.clone();
+                let options = options.clone();
+                async move {
+                    generate_arguments(
+                        &resolved,
+                        &account,
+                        &java,
+                        &game_dir,
+                        MemorySize { min: 512, max: 512 },
+                        &options,
+                        &ctx,
+                    )
+                    .await
+                }
+            }),
+        );
+        let graph = builder.build(sink).unwrap();
+        let warnings = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let warnings_for_callback = warnings.clone();
+        graph
+            .run(move |event| {
+                if let TaskEvent::Warning {
+                    message, decision, ..
+                } = event
+                {
+                    warnings_for_callback.lock().unwrap().push(message);
+                    decision.accept();
+                }
+            })
+            .await
+            .unwrap();
+        Arc::try_unwrap(warnings).unwrap().into_inner().unwrap()
     }
 
     fn test_account() -> Account {
@@ -764,6 +827,84 @@ mod tests {
             .any(|arg| arg.contains("ignoreInvalidMinecraftCertificates")));
         // 调用者追加的额外 JVM 参数原样带上
         assert!(args.contains(&"-Ddmcl.test.extra=1.0".to_string()));
+    }
+
+    #[tokio::test]
+    async fn pre_1_6_launch_uses_the_resources_directory() {
+        let root = std::env::temp_dir().join(format!("dmcl-args-old-{}", std::process::id()));
+        let json: VersionJson = serde_json::from_str(
+            r#"{
+                "id": "1.5.2",
+                "mainClass": "net.minecraft.launchwrapper.Launch",
+                "assetIndex": {"id": "pre-1.6"},
+                "minecraftArguments": "--username ${auth_player_name} --assetsDir ${game_assets}"
+            }"#,
+        )
+        .unwrap();
+
+        let resolved = test_resolved(json, &root);
+        let account = test_account();
+        let java = test_java();
+        let game_dir = root.join("versions").join("1.5.2");
+        let options = GameLaunchOptions::default();
+
+        let args = run_node(move |ctx| {
+            let resolved = resolved.clone();
+            let account = account.clone();
+            let java = java.clone();
+            let game_dir = game_dir.clone();
+            let options = options.clone();
+            async move {
+                generate_arguments(
+                    &resolved,
+                    &account,
+                    &java,
+                    &game_dir,
+                    MemorySize { min: 512, max: 512 },
+                    &options,
+                    &ctx,
+                )
+                .await
+            }
+        })
+        .await
+        .unwrap();
+
+        let index = args
+            .iter()
+            .position(|arg| arg == "--assetsDir")
+            .expect("旧版参数里应当有 --assetsDir");
+        let expected = resources_dir(&root).to_string_lossy().into_owned();
+        assert_eq!(args[index + 1], expected);
+    }
+
+    #[tokio::test]
+    async fn pre_1_6_warns_about_version_isolation_only_off_the_root_game_dir() {
+        let root = std::env::temp_dir().join(format!("dmcl-args-old-warn-{}", std::process::id()));
+        let json: VersionJson = serde_json::from_str(
+            r#"{
+                "id": "1.5.2",
+                "mainClass": "net.minecraft.launchwrapper.Launch",
+                "assetIndex": {"id": "pre-1.6"},
+                "minecraftArguments": "--assetsDir ${game_assets}"
+            }"#,
+        )
+        .unwrap();
+
+        let isolated = run_args_collecting_warnings(
+            test_resolved(json.clone(), &root),
+            root.join("versions").join("1.5.2"),
+        )
+        .await;
+        assert_eq!(isolated.len(), 1, "{isolated:?}");
+        assert!(
+            isolated[0].contains("可能不支持版本隔离"),
+            "{}",
+            isolated[0]
+        );
+
+        let shared = run_args_collecting_warnings(test_resolved(json, &root), root.clone()).await;
+        assert!(shared.is_empty(), "{shared:?}");
     }
 
     #[tokio::test]

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use dmcl_download::{Checksum, DownloadItem};
 use dmcl_mcmeta::layout::{
-    assets_index_path, assets_objects_dir, assets_virtual_dir, libraries_dir,
+    assets_index_path, assets_objects_dir, assets_virtual_dir, libraries_dir, resources_dir,
 };
 use dmcl_mcmeta::maven::lib_name_to_path;
 use dmcl_mcmeta::os::{Arch, Os};
@@ -269,9 +269,12 @@ pub fn plan_asset_objects(
         let Some(relative) = asset.path() else {
             continue;
         };
-        // 1.6 及更早用虚拟目录，其余用 objects 目录
+        // `virtual` 索引用虚拟目录，`map_to_resources`（pre-1.6）用根目录的
+        // `resources`，其余用 objects 目录。
         let save_to = if index.is_virtual() {
             virtual_dir.join(key)
+        } else if index.is_map_to_resources() {
+            resources_dir(&reference.root).join(key)
         } else {
             objects_dir.join(&relative)
         };
@@ -599,6 +602,20 @@ mod tests {
         assert_eq!(
             planned[0].save_to,
             PathBuf::from("/mc/assets/objects/aa/aa11")
+        );
+
+        // pre-1.6 的资源要铺到根目录的 resources，旧版游戏才能找到贴图与声音
+        let index: AssetIndexFile = serde_json::from_str(
+            r#"{"map_to_resources": true, "objects": {
+                "icons/icon_16x16.png": {"hash": "bb22", "size": 2}
+            }}"#,
+        )
+        .unwrap();
+        let planned = plan_asset_objects(&reference, "pre-1.6", &index, &options);
+        assert_eq!(planned.len(), 1);
+        assert_eq!(
+            planned[0].save_to,
+            PathBuf::from("/mc/resources/icons/icon_16x16.png")
         );
     }
 

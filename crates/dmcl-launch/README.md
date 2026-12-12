@@ -49,7 +49,12 @@ Java 后按它的架构调用 `resolve_memory`，把确定下来的 `MemorySize`
 
 `GameLauncher` 已删除，启动参数由自由函数 `generate_arguments` 生成，`GenerateArgsTask` 只是
 任务适配器。它拼 classpath、主类、JVM / 游戏参数、快速游玩与窗口参数，并替换模板；需要用户
-确认的警告（库版本无法比较、Xms 大于 Xmx）通过 `TaskContext` 上报。
+确认的警告（库版本无法比较、Xms 大于 Xmx）通过 `TaskContext` 上报。`${game_assets}` 与安装
+时的资源目录保持一致：virtual 索引（如 `legacy`）指向 `assets/virtual/<id>`，pre-1.6 的
+`map_to_resources` 索引指向根目录的 `resources`。
+
+1.6 之前的版本按游戏目录查找 `resources`，因此开启版本隔离（`game_dir` 不在根目录）时，
+`generate_arguments` 会先弹一条警告，说明该版本可能不支持版本隔离，由用户决定是否继续。
 
 ### 进程与快速游玩
 

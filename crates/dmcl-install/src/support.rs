@@ -20,7 +20,7 @@ pub enum LoaderAvailability {
     Auto,
 }
 
-/// 1.6 之前的版本使用旧式文件覆盖安装，没有现代版本 JSON / 资源索引。
+/// 1.6 之前的 Forge / OptiFine 是旧式文件覆盖安装，没有可自动执行的安装器。
 const AUTO_INSTALL_SINCE: Date = date!(2013 - 06 - 25);
 /// Forge 从 1.1 开始。
 const FORGE_SINCE: Date = date!(2012 - 01 - 12);

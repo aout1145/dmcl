@@ -116,9 +116,14 @@ pub fn assets_objects_dir(root_path: &Path) -> PathBuf {
     assets_dir(root_path).join("objects")
 }
 
-/// `assets/virtual/<id>` —— 1.6 及更早版本用的虚拟资源目录。
+/// `assets/virtual/<id>` —— `virtual` 索引（`legacy`）铺开的资源目录。
 pub fn assets_virtual_dir(root_path: &Path, asset_index_id: &str) -> PathBuf {
     assets_dir(root_path).join("virtual").join(asset_index_id)
+}
+
+/// `resources` —— `map_to_resources` 索引（`pre-1.6`）铺开的资源目录。
+pub fn resources_dir(root_path: &Path) -> PathBuf {
+    root_path.join("resources")
 }
 
 /// natives 解压目录（放在临时目录里）。
@@ -242,6 +247,7 @@ mod tests {
             assets_virtual_dir(root, "legacy"),
             Path::new("/mc/assets/virtual/legacy")
         );
+        assert_eq!(resources_dir(root), Path::new("/mc/resources"));
     }
 
     #[test]

@@ -35,6 +35,10 @@ extract.rs    薄 extract_zip（zip 9 的安全解压）
 的 URL 是真实地址，真正下载时才按 `dmcl_mirror::Source` 展开候选地址。这样安装、启动与
 加载器安装可以复用同一套规划，也可以只取其中一部分。
 
+资源对象的落盘位置由索引本身决定：`virtual` 索引（如 `legacy`）铺到
+`assets/virtual/<id>`，`map_to_resources` 索引（pre-1.6）铺到根目录的 `resources`，其余
+索引用 `assets/objects`。旧版游戏和 launchwrapper 只认 `resources`，不能只下到 objects。
+
 ### 完整性与补全
 
 `check_integrity` 只回答「完整吗？缺什么？」，不下载任何东西，也不检查 natives（natives
