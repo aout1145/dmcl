@@ -10,7 +10,7 @@
 //!
 //! 全局配置分为 `launch` / `accounts` / `javas` / `minecraft_roots` / `minecraft_root` /
 //! `download` / `gtk4` 七部分；每个实例还可以在
-//! `<minecraft_root>/versions/<version_name>/dmcl.json` 里写 `launch` 覆盖层和 `instance`
+//! `<minecraft_root>/versions/<version_name>/.dmcl/dmcl.json` 里写 `launch` 覆盖层和 `instance`
 //! 元数据（目前是分类 `instance.category`）。
 //!
 //! ```json

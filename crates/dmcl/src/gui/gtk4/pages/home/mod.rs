@@ -784,7 +784,7 @@ fn watch_target(versions: &Path) -> Option<PathBuf> {
 }
 
 /// 只关心直接改变 `versions` 子项的事件：创建 / 删除 / 重命名；此外实例自己的
-/// `dmcl.json` 变化（分类可能被手改或安装完成后写入）、`<name>/<name>.json`
+/// `.dmcl/dmcl.json` 变化（分类可能被手改或安装完成后写入）、`<name>/<name>.json`
 /// 写入（目录到这时才算已安装版本）和 `logo.png` 写入（自定义图标）也要刷新列表。
 ///
 /// 版本目录内部的其它文件写入、目录 metadata 变化、访问事件都不算列表变化。即使某个平台
@@ -838,17 +838,26 @@ fn is_instance_logo(path: &Path, versions: &Path) -> bool {
         && path.parent().and_then(Path::parent) == Some(versions)
 }
 
-/// `versions/<name>/dmcl.json`：实例自己的配置，分类变化要反映到分组。
+/// `versions/<name>/.dmcl/dmcl.json`：实例自己的配置，分类变化要反映到分组。
 ///
-/// 写入时会先写同目录的 `.dmcl-<pid>.json.tmp` 再 rename；不同平台的 watcher 对 rename
-/// 事件给出的路径不完全一致，所以临时文件的事件也算，debounce 之后读到的是最终文件。
+/// `.dmcl` 目录本身出现或消失时也要同步监听集合。写入时会先写同目录的
+/// `.dmcl-<pid>.json.tmp` 再 rename；不同平台的 watcher 对 rename 事件给出的路径不完全
+/// 一致，所以临时文件的事件也算，debounce 之后读到的是最终文件。
 fn is_instance_config(path: &Path, versions: &Path) -> bool {
+    let Some(dir) = path.parent() else {
+        return false;
+    };
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
+    if name == ".dmcl" {
+        return dir.parent() == Some(versions);
+    }
     let is_config =
         name == "dmcl.json" || (name.starts_with(".dmcl-") && name.ends_with(".json.tmp"));
-    is_config && path.parent().and_then(Path::parent) == Some(versions)
+    is_config
+        && dir.file_name().is_some_and(|name| name == ".dmcl")
+        && dir.parent().and_then(Path::parent) == Some(versions)
 }
 
 /// watch 版本目录；出现变更事件后重新扫描，不做固定轮询。
@@ -870,7 +879,7 @@ async fn watch_versions(root: PathBuf, sender: ComponentSender<HomePage>) {
     };
 
     let mut watched: Option<PathBuf> = None;
-    let mut watched_versions: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut watched_dirs: BTreeSet<PathBuf> = BTreeSet::new();
     loop {
         let target = watch_target(&versions_dir);
         if target != watched {
@@ -878,7 +887,7 @@ async fn watch_versions(root: PathBuf, sender: ComponentSender<HomePage>) {
                 let _ = watcher.unwatch(&old);
             }
             // 换监听目标时旧版本目录的监听一并撤掉；当前目标是 `versions` 时再重建。
-            for dir in std::mem::take(&mut watched_versions) {
+            for dir in std::mem::take(&mut watched_dirs) {
                 let _ = watcher.unwatch(&dir);
             }
             match target {
@@ -899,7 +908,7 @@ async fn watch_versions(root: PathBuf, sender: ComponentSender<HomePage>) {
                 }
             }
             if watched.as_deref() == Some(versions_dir.as_path()) {
-                sync_version_watches(&mut watcher, &versions_dir, &mut watched_versions, &sender);
+                sync_version_watches(&mut watcher, &versions_dir, &mut watched_dirs, &sender);
             }
         }
 
@@ -913,10 +922,10 @@ async fn watch_versions(root: PathBuf, sender: ComponentSender<HomePage>) {
             continue;
         }
 
-        // 新版本目录出现后要马上把它的 `dmcl.json` 也挂上，否则安装完成后写入的分类
-        // 会漏掉。这里不等待 debounce，先同步监听集合。
-        if touches_version_list(&event, watched_path) {
-            sync_version_watches(&mut watcher, &versions_dir, &mut watched_versions, &sender);
+        // 新版本目录或 `.dmcl` 目录出现后要马上挂上监听，否则安装完成后写入的分类会漏掉。
+        // 这里不等待 debounce，先同步监听集合。
+        if touches_version_list(&event, watched_path) || touches_version_dir(&event, watched_path) {
+            sync_version_watches(&mut watcher, &versions_dir, &mut watched_dirs, &sender);
         }
 
         // 安装器一次会制造一串事件，合并成一次 Reload。
@@ -936,14 +945,22 @@ fn touches_version_list(event: &Event, versions: &Path) -> bool {
         .any(|path| path == versions || path.parent() == Some(versions))
 }
 
-/// 让每个版本目录也被非递归监听，用于接收 `versions/<name>/dmcl.json` 的变化。
+/// 事件是否发生在某个版本目录这一层（`.dmcl` 出现 / 消失）。
+fn touches_version_dir(event: &Event, versions: &Path) -> bool {
+    event
+        .paths
+        .iter()
+        .any(|path| path.parent().and_then(Path::parent) == Some(versions))
+}
+
+/// 让每个版本目录和它的 `.dmcl` 目录被非递归监听，用于接收实例配置的变化。
 fn sync_version_watches(
     watcher: &mut notify::RecommendedWatcher,
     versions: &Path,
     watched: &mut BTreeSet<PathBuf>,
     sender: &ComponentSender<HomePage>,
 ) {
-    let current = version_dirs(versions);
+    let current = watched_version_dirs(versions);
 
     let stale: Vec<PathBuf> = watched.difference(&current).cloned().collect();
     for dir in stale {
@@ -966,6 +983,19 @@ fn sync_version_watches(
             }
         }
     }
+}
+
+/// 需要监听的版本目录及其 `.dmcl` 子目录。
+fn watched_version_dirs(versions: &Path) -> BTreeSet<PathBuf> {
+    let mut dirs = BTreeSet::new();
+    for version in version_dirs(versions) {
+        let config = version.join(".dmcl");
+        if config.is_dir() {
+            dirs.insert(config);
+        }
+        dirs.insert(version);
+    }
+    dirs
 }
 
 /// `versions/` 下的版本目录集合；目录不存在或读不了时为空。
@@ -1058,6 +1088,25 @@ mod tests {
     }
 
     #[test]
+    fn version_watches_include_the_dmcl_directory() {
+        let root =
+            std::env::temp_dir().join(format!("dmcl-home-watch-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let versions = root.join("versions");
+        let configured = version_dir(&root, "configured");
+        let plain = version_dir(&root, "plain");
+        std::fs::create_dir_all(configured.join(".dmcl")).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+
+        assert_eq!(
+            watched_version_dirs(&versions),
+            BTreeSet::from([configured.clone(), configured.join(".dmcl"), plain])
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn watcher_only_cares_about_direct_version_entries() {
         use notify::event::{CreateKind, DataChange, MetadataKind, RenameMode};
 
@@ -1073,13 +1122,18 @@ mod tests {
 
         // 实例自己的 dmcl.json 写入（例如分类变化）要刷新分组，即使只是数据修改。
         let config = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
-            .add_path(version.join("dmcl.json"));
+            .add_path(version.join(".dmcl/dmcl.json"));
         assert!(event_changes_versions(&config, versions));
 
         // 分类写入用的临时文件也接受：rename 事件在不同平台给出的路径不一样。
         let temp = Event::new(EventKind::Create(CreateKind::File))
-            .add_path(version.join(".dmcl-1234.json.tmp"));
+            .add_path(version.join(".dmcl/.dmcl-1234.json.tmp"));
         assert!(event_changes_versions(&temp, versions));
+
+        // `.dmcl` 目录出现 / 消失要同步监听集合。
+        let config_dir =
+            Event::new(EventKind::Create(CreateKind::Folder)).add_path(version.join(".dmcl"));
+        assert!(event_changes_versions(&config_dir, versions));
 
         // 自定义图标写入也要刷新磁贴。
         let logo =

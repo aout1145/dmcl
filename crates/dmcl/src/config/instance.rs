@@ -1,4 +1,4 @@
-//! 实例 `dmcl.json` 的路径、`instance` 段与分类。
+//! 实例 `.dmcl/dmcl.json` 的路径、`instance` 段与分类。
 //!
 //! 实例配置除了启动覆盖 `launch`，还可以有独立的 `instance` 段。分类只由
 //! `instance.category` 决定：值就是分类名，缺省 / 空白表示未分类。清空分类用
@@ -16,9 +16,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
 
-/// 实例配置文件路径：`<root>/versions/<version_name>/dmcl.json`。
+/// 实例配置文件路径：`<root>/versions/<version_name>/.dmcl/dmcl.json`。
 pub fn instance_config_path(root: &Path, version_name: &str) -> PathBuf {
-    dmcl_mcmeta::layout::version_dir(root, version_name).join("dmcl.json")
+    dmcl_mcmeta::layout::version_dir(root, version_name)
+        .join(".dmcl")
+        .join("dmcl.json")
 }
 
 /// 分类名归一化：去掉首尾空白，只剩空白时视为未分类。
@@ -53,7 +55,7 @@ fn category_from_text(text: &str) -> Option<String> {
     normalize_category(Some(category.to_string()))
 }
 
-/// 把分类写进实例的 `dmcl.json`，保留文件里已有的其它配置。
+/// 把分类写进实例的 `.dmcl/dmcl.json`，保留文件里已有的其它配置。
 ///
 /// 分类为空时不写文件：缺省字段本身就是「未分类」。
 pub async fn write_instance_category(
@@ -115,7 +117,7 @@ pub async fn clear_instance_category(root: &Path, version_name: &str) -> Result<
     .await
 }
 
-/// 按字段名修改实例 `dmcl.json` 的 `launch` 覆盖层。
+/// 按字段名修改实例 `.dmcl/dmcl.json` 的 `launch` 覆盖层。
 ///
 /// `set` 里的字段写入、`remove` 里的字段删除，其它 `launch` 字段和整份文档的其它段原样
 /// 保留；`launch` 变空时删掉整个段。字段名由调用方（GUI）决定。
@@ -157,7 +159,7 @@ pub async fn write_instance_launch(
     .await
 }
 
-/// 读取、修改并原子写回实例 `dmcl.json`；`edit` 只负责改文档内容。
+/// 读取、修改并原子写回实例配置；`edit` 只负责改文档内容。
 async fn edit_instance_document(
     root: &Path,
     version_name: &str,
@@ -177,14 +179,19 @@ async fn edit_instance_document(
     };
     edit(&path, &mut document)?;
 
-    if let Some(parent) = path.parent() {
-        if !tokio::fs::metadata(parent)
-            .await
-            .is_ok_and(|metadata| metadata.is_dir())
-        {
-            bail!("实例目录不存在：{}", parent.display());
-        }
+    // 不能替用户重建实例目录；`.dmcl` 属于 dmcl 自己的数据目录，可以按需创建。
+    let config_dir = path.parent().context("实例配置路径没有父目录")?;
+    let instance_dir = config_dir.parent().context("实例配置路径没有实例目录")?;
+    if !tokio::fs::metadata(instance_dir)
+        .await
+        .is_ok_and(|metadata| metadata.is_dir())
+    {
+        bail!("实例目录不存在：{}", instance_dir.display());
     }
+    tokio::fs::create_dir_all(config_dir)
+        .await
+        .with_context(|| format!("无法创建 {}", config_dir.display()))?;
+
     let text = format!("{}\n", serde_json::to_string_pretty(&document)?);
     let temp = path.with_file_name(format!(".dmcl-{}.json.tmp", std::process::id()));
     let result = async {
@@ -209,7 +216,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("versions").join("1.20.1")).unwrap();
+        std::fs::create_dir_all(root.join("versions").join("1.20.1").join(".dmcl")).unwrap();
         root
     }
 

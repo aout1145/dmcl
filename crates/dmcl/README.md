@@ -37,7 +37,7 @@ gui/           mod.rs 前端分派；gtk4/ GTK4 + libadwaita 前端（见其 REA
 汇总成 `ConfigError`，CLI 当错误处理，GUI 备份原文件、写回修复结果并提示用户。微软凭据
 存在系统钥匙串，配置里只写玩家名与 uuid。
 
-实例配置位于 `versions/<version_name>/dmcl.json`，`launch` 以全局配置为底逐字段覆盖，
+实例配置位于 `versions/<version_name>/.dmcl/dmcl.json`，`launch` 以全局配置为底逐字段覆盖，
 `instance.category` 记录分类。实例配置由 GUI 在新建实例成功后写入分类，其它字段不会被
 自动改写；读取时的账户 / Java 失效项会回退并警告。
 

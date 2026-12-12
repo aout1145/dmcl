@@ -1,7 +1,7 @@
 //! 单个实例的设置页：左侧分两组分类，右侧按分类显示实例信息或游戏设置。
 //!
 //! 「实例」分类编辑图标、名称、分类、加载器并删除实例；「启动」复用全局游戏设置
-//! 表单；「模组管理」用通用内容页列出游戏目录里的模组。页面是关闭即销毁的一次性标签页；实例文件
+//! 表单；「模组」「资源包」「光影包」用通用内容页列出游戏目录里的对应内容。页面是关闭即销毁的一次性标签页；实例文件
 //! 的变化不走全局配置仓库，各子页面自己写盘。同一实例由根组件按 `(root, 实例名)` 去重，
 //! 这个模块只负责页面本身。
 
@@ -54,7 +54,9 @@ pub(crate) struct InstancePage {
     target: Rc<InstanceGameOptionsTarget>,
     general: Controller<GeneralPage>,
     game: Controller<GameOptionsPage>,
-    content: Controller<ContentPage>,
+    mods: Controller<ContentPage>,
+    resource_packs: Controller<ContentPage>,
+    shader_packs: Controller<ContentPage>,
 }
 
 #[relm4::component(pub(crate))]
@@ -115,7 +117,7 @@ impl SimpleComponent for InstancePage {
                             set_selection_mode: gtk::SelectionMode::Single,
 
                             append = &adw::ActionRow {
-                                set_title: "模组管理",
+                                set_title: "模组",
                                 set_activatable: true,
                                 add_prefix = &gtk::Image {
                                     set_icon_name: Some("application-x-addon-symbolic"),
@@ -123,17 +125,23 @@ impl SimpleComponent for InstancePage {
                             },
 
                             append = &adw::ActionRow {
-                                set_title: "资源包管理",
-                                set_subtitle: "尚未实现",
-                                set_activatable: false,
-                                set_sensitive: false,
+                                set_title: "资源包",
+                                set_activatable: true,
                                 add_prefix = &gtk::Image {
                                     set_icon_name: Some("image-x-generic-symbolic"),
                                 },
                             },
 
                             append = &adw::ActionRow {
-                                set_title: "存档管理",
+                                set_title: "光影包",
+                                set_activatable: true,
+                                add_prefix = &gtk::Image {
+                                    set_icon_name: Some("applications-graphics-symbolic"),
+                                },
+                            },
+
+                            append = &adw::ActionRow {
+                                set_title: "存档",
                                 set_subtitle: "尚未实现",
                                 set_activatable: false,
                                 set_sensitive: false,
@@ -207,22 +215,44 @@ impl SimpleComponent for InstancePage {
         let general_widget = general.widget().clone();
         general_widget.set_vexpand(true);
 
-        let content = ContentPage::builder()
-            .launch(ContentInit {
-                root_path: root_path.clone(),
-                name: name.clone(),
-                spec: ContentSpec {
-                    kind: ContentType::Mod,
-                    title: "已安装的模组",
-                    empty_title: "没有安装模组",
-                    empty_description: "把模组文件放进 mods 目录后会自动显示在这里。",
-                    icon_name: "application-x-addon-symbolic",
-                    extensions: &["jar"],
-                },
-            })
-            .detach();
-        let content_widget = content.widget().clone();
-        content_widget.set_vexpand(true);
+        let content_page = |spec: ContentSpec| {
+            let page = ContentPage::builder()
+                .launch(ContentInit {
+                    root_path: root_path.clone(),
+                    name: name.clone(),
+                    spec,
+                })
+                .detach();
+            page.widget().set_vexpand(true);
+            page
+        };
+        let mods = content_page(ContentSpec {
+            kind: ContentType::Mod,
+            title: "已安装的模组",
+            empty_title: "没有安装模组",
+            empty_description: "把模组文件放进 mods 目录后会自动显示在这里。",
+            icon_name: "application-x-addon-symbolic",
+            extensions: &["jar"],
+            directories: false,
+        });
+        let resource_packs = content_page(ContentSpec {
+            kind: ContentType::ResourcePack,
+            title: "已安装的资源包",
+            empty_title: "没有安装资源包",
+            empty_description: "把资源包文件或目录放进 resourcepacks 目录后会自动显示在这里。",
+            icon_name: "image-x-generic-symbolic",
+            extensions: &["zip"],
+            directories: true,
+        });
+        let shader_packs = content_page(ContentSpec {
+            kind: ContentType::ShaderPack,
+            title: "已安装的光影包",
+            empty_title: "没有安装光影包",
+            empty_description: "把光影包文件或目录放进 shaderpacks 目录后会自动显示在这里。",
+            icon_name: "applications-graphics-symbolic",
+            extensions: &["zip"],
+            directories: true,
+        });
 
         tab.set_title(&instance_tab_title(&name));
 
@@ -248,7 +278,9 @@ impl SimpleComponent for InstancePage {
             target,
             general,
             game,
-            content,
+            mods,
+            resource_packs,
+            shader_packs,
         };
 
         let widgets = view_output!();
@@ -260,7 +292,13 @@ impl SimpleComponent for InstancePage {
             .add_named(model.game.widget(), Some("game"));
         widgets
             .content_stack
-            .add_named(model.content.widget(), Some("content"));
+            .add_named(model.mods.widget(), Some("mods"));
+        widgets
+            .content_stack
+            .add_named(model.resource_packs.widget(), Some("resource-packs"));
+        widgets
+            .content_stack
+            .add_named(model.shader_packs.widget(), Some("shader-packs"));
         {
             let stack = widgets.content_stack.clone();
             let tools = widgets.tools_list.clone();
@@ -284,12 +322,15 @@ impl SimpleComponent for InstancePage {
                 let Some(row) = row else {
                     return;
                 };
-                if row.index() != 0 {
-                    return;
-                }
+                let page = match row.index() {
+                    0 => "mods",
+                    1 => "resource-packs",
+                    2 => "shader-packs",
+                    _ => return,
+                };
                 main.unselect_all();
                 // 页面显示时自己重算游戏目录并扫描，版本隔离的变化也会被带上。
-                stack.set_visible_child_name("content");
+                stack.set_visible_child_name(page);
             });
         }
         // 默认停在「实例」。
@@ -305,12 +346,16 @@ impl SimpleComponent for InstancePage {
         match message {
             InstanceMsg::ConfigChanged => {
                 let _ = self.game.sender().send(GameOptionsMsg::Reload);
-                let _ = self.content.sender().send(ContentMsg::Reload);
+                for page in [&self.mods, &self.resource_packs, &self.shader_packs] {
+                    let _ = page.sender().send(ContentMsg::Reload);
+                }
             }
             InstanceMsg::General(GeneralOut::Renamed { old, new }) => {
                 self.target.rename(&new);
                 self.tab.set_title(&instance_tab_title(&new));
-                let _ = self.content.sender().send(ContentMsg::Renamed(new.clone()));
+                for page in [&self.mods, &self.resource_packs, &self.shader_packs] {
+                    let _ = page.sender().send(ContentMsg::Renamed(new.clone()));
+                }
                 let _ = sender.output(InstanceOut::Renamed { old, new });
             }
             InstanceMsg::General(GeneralOut::Deleted { name }) => {

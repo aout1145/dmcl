@@ -1,7 +1,7 @@
 //! 实例目录的重命名与删除。
 //!
 //! 重命名会同时改版本目录、`<名称>.json` / `<名称>.jar` 的文件名，以及版本 JSON 里等于
-//! 旧名称的 `id` / `jar`。`dmcl.json`、`logo.png` 等其它文件跟着目录一起移动；其它版本
+//! 旧名称的 `id` / `jar`。`.dmcl/dmcl.json`、`logo.png` 等其它文件跟着目录一起移动；其它版本
 //! 写在 `inheritsFrom` 里的引用不会跟着改。
 
 use std::path::Path;
@@ -110,14 +110,15 @@ mod tests {
             json!({"id": "old", "jar": "old", "mainClass": "A"}),
         );
         std::fs::write(dir.join("old.jar"), b"jar").unwrap();
-        std::fs::write(dir.join("dmcl.json"), r#"{"launch":{}}"#).unwrap();
+        std::fs::create_dir_all(dir.join(".dmcl")).unwrap();
+        std::fs::write(dir.join(".dmcl/dmcl.json"), r#"{"launch":{}}"#).unwrap();
         std::fs::write(dir.join("logo.png"), b"png").unwrap();
 
         rename_instance(&root, "old", "new").await.unwrap();
 
         assert!(!dir.exists());
         let new_dir = version_dir(&root, "new");
-        assert!(new_dir.join("dmcl.json").is_file());
+        assert!(new_dir.join(".dmcl/dmcl.json").is_file());
         assert!(new_dir.join("logo.png").is_file());
         assert!(new_dir.join("new.jar").is_file());
         assert!(!new_dir.join("old.json").exists());

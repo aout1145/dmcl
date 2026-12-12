@@ -1,9 +1,10 @@
 //! 实例设置页的通用内容管理分类：列出游戏目录里某一类内容。
 //!
 //! 模组、资源包、光影共用这一个页面，由 [`ContentType`] 决定目录、文件后缀和文案。
-//! 先显示本地解析出的兜底信息，再异步用在线渠道的名称 / 描述 / 图标更新；清单命中的
-//! 依赖单独显示在最下面。内容目录用 notify 监听，增删文件后自动重扫；分类显示时才扫描，
-//! jar 解析、图标解码和在线请求都在后台进行，避免阻塞主线程。
+//! 载入时扫描本地文件、按哈希识别版本并批量取项目摘要，列表出现时名称、描述和版本已经
+//! 就绪；图标在行进入视口附近后分块下载。清单命中的依赖单独显示在最下面。内容目录用 notify
+//! 监听，增删文件后自动重扫；分类显示时才扫描，jar 解析、图标解码和在线请求都在后台进行，
+//! 避免阻塞主线程。
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -26,6 +27,7 @@ use relm4::gtk;
 use relm4::gtk::gdk;
 use relm4::gtk::glib;
 use relm4::prelude::*;
+use tokio::sync::Notify;
 
 use crate::gui::gtk4::app::{config_store, ConfigRef};
 
@@ -43,8 +45,8 @@ type IconCache = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 /// 还在等在线信息的行：`(是否依赖, 组内下标)`。
 type RowKey = (bool, usize);
 
-/// 同时进行的在线图标请求数。
-const ONLINE_CONCURRENCY: usize = 3;
+/// 图标预取范围：视口上下各多半屏，更远的等滚到附近再取。
+const ICON_PREFETCH_SCREENS: f32 = 0.5;
 
 pub(crate) struct ContentInit {
     pub root_path: PathBuf,
@@ -64,6 +66,8 @@ pub(crate) struct ContentSpec {
     pub icon_name: &'static str,
     /// 认作该类内容的扩展名（不含点）。
     pub extensions: &'static [&'static str],
+    /// 目录本身也可以是一类内容（资源包 / 光影可以是未打包目录）。
+    pub directories: bool,
 }
 
 /// 「内容管理」分类收到的消息。
@@ -84,25 +88,16 @@ pub(crate) enum ContentMsg {
     },
     /// 滚动位置变了：重新计算可视行。
     ViewportChanged,
-    /// 某一行在线信息取回；只更新这一行。
-    RowUpdate {
+    /// 某一行在线图标取回；名称、描述和版本早已就绪，只替换图标。
+    RowIconUpdate {
         generation: u64,
         deps: bool,
         index: usize,
-        row: ContentRowInit,
+        icon: gdk::Texture,
+        icon_digest: u64,
     },
     /// 实例改名了，游戏目录可能跟着变。
     Renamed(String),
-}
-
-/// 一行待取的在线信息。
-struct OnlineItem {
-    content: LocalContent,
-    managed: bool,
-    summary: Option<ProjectSummary>,
-    /// 在线识别到的版本号；本地元数据没有版本时用它兜底。
-    version: Option<String>,
-    icon_url: Option<String>,
 }
 
 /// 两个分组的结果：用户内容与依赖。
@@ -123,17 +118,23 @@ pub(crate) struct ContentPage {
     source: Source,
     /// 已下载的在线图标，按 URL 缓存。
     icons: IconCache,
-    /// 当前可视行，在线信息优先取这些行；由页面按滚动位置刷新。
+    /// 视口附近的行；图标只取这些行，由页面按滚动位置刷新。
     priority: Arc<Mutex<VecDeque<RowKey>>>,
+    /// 视口附近的行变化时唤醒图标任务。
+    icon_notify: Arc<Notify>,
     items: FactoryVecDeque<ContentRow>,
     deps: FactoryVecDeque<ContentRow>,
     /// 页面当前是否显示；隐藏时忽略后台触发的重扫。
     visible: bool,
     /// 首次扫描还没完成；列表为空时用它显示载入状态。
     loading: bool,
+    /// 内容目录在隐藏期间变过，下次显示时重新扫描。
+    stale: bool,
     error: Option<String>,
     generation: u64,
     watch_task: Option<TaskGuard>,
+    /// 当前载入 / 图标任务；重扫或页面销毁时中止。
+    reload_task: Option<TaskGuard>,
 }
 
 /// 组件里的后台任务；drop 时主动中止。
@@ -175,7 +176,7 @@ impl SimpleComponent for ContentPage {
 
                 gtk::Label {
                     add_css_class: "dim-label",
-                    set_label: "正在读取模组…",
+                    set_label: "正在读取…",
                 },
             },
 
@@ -252,20 +253,23 @@ impl SimpleComponent for ContentPage {
             source,
             icons: Arc::new(Mutex::new(HashMap::new())),
             priority: Arc::new(Mutex::new(VecDeque::new())),
+            icon_notify: Arc::new(Notify::new()),
             items,
             deps,
             visible: false,
             loading: true,
+            stale: true,
             error: None,
             generation: 0,
             watch_task: None,
+            reload_task: None,
         };
         let items_group = model.items.widget();
         let deps_group = model.deps.widget();
         deps_group.set_visible(false);
         let widgets = view_output!();
 
-        // 滚动时重算可视行，在线请求优先处理看得见的行。
+        // 滚动时重算视口附近的行，图标只取这些行。
         if let Some(scrolled) = items_group
             .ancestor(gtk::ScrolledWindow::static_type())
             .and_then(|widget| widget.downcast::<gtk::ScrolledWindow>().ok())
@@ -300,11 +304,14 @@ impl SimpleComponent for ContentPage {
         match message {
             ContentMsg::Shown => {
                 self.visible = true;
-                self.reload(&sender);
+                if self.stale {
+                    self.reload(&sender);
+                }
             }
             ContentMsg::Hidden => self.visible = false,
             ContentMsg::OpenFolder => self.open_folder(),
             ContentMsg::Reload => {
+                self.stale = true;
                 if self.visible {
                     self.reload(&sender);
                 }
@@ -324,26 +331,32 @@ impl SimpleComponent for ContentPage {
                         });
                     }
                     // StatusPage 的描述按 Pango 标记解析，错误里的路径可能含 `&`。
-                    Err(err) => self.error = Some(glib::markup_escape_text(&err).to_string()),
+                    Err(err) => {
+                        // 下次显示时再试一次。
+                        self.stale = true;
+                        self.error = Some(glib::markup_escape_text(&err).to_string());
+                    }
                 }
             }
             ContentMsg::ViewportChanged => self.refresh_priority(),
-            ContentMsg::RowUpdate {
+            ContentMsg::RowIconUpdate {
                 generation,
                 deps,
                 index,
-                row,
+                icon,
+                icon_digest,
             } => {
                 if generation != self.generation {
                     return;
                 }
                 let factory = if deps { &self.deps } else { &self.items };
                 if index < factory.len() {
-                    factory.send(index, ContentRowMsg::Update(row));
+                    factory.send(index, ContentRowMsg::Icon { icon, icon_digest });
                 }
             }
             ContentMsg::Renamed(name) => {
                 self.name = name;
+                self.stale = true;
                 if self.visible {
                     self.reload(&sender);
                 }
@@ -355,6 +368,7 @@ impl SimpleComponent for ContentPage {
 impl ContentPage {
     /// 重算游戏目录并扫描；目录变了就换监听目标。
     fn reload(&mut self, sender: &ComponentSender<Self>) {
+        self.stale = false;
         let game_dir = effective_game_dir(&self.config, &self.root_path, &self.name);
         if game_dir != self.game_dir {
             self.game_dir = game_dir;
@@ -365,16 +379,18 @@ impl ContentPage {
         self.loading = true;
         self.error = None;
         let generation = self.generation;
+        let concurrency = self.config.read().download.max_connections.max(1);
         let game_dir = self.game_dir.clone();
         let spec = self.spec;
         let manager = Arc::clone(&self.manager);
         let source = self.source.clone();
         let icons = Arc::clone(&self.icons);
         let priority = Arc::clone(&self.priority);
-        let manifest_file = manifest_path(&self.root_path, &self.name);
+        let notify = Arc::clone(&self.icon_notify);
+        let manifest_file = manifest_path(&self.root_path, &self.name, spec.kind);
         let sender = sender.clone();
 
-        relm4::spawn(async move {
+        let task = relm4::spawn(async move {
             let contents = match local::scan(&game_dir, spec.kind).await {
                 Ok(contents) => contents,
                 Err(err) => {
@@ -386,23 +402,14 @@ impl ContentPage {
                 }
             };
 
-            // 先用本地兜底立即显示。
+            // 哈希识别和项目摘要在载入阶段一次取完；列表出现时名称、描述和版本已是最终值，
+            // 只有图标随后按可视范围补。
             let manifest = load_manifest(&manifest_file);
-            let result = decode_entries(local_entries(&contents, &manifest, spec)).await;
-            if sender
-                .input_sender()
-                .send(ContentMsg::Loaded { generation, result })
-                .is_err()
-            {
-                return;
-            }
-
-            // 在线信息按可视范围优先、分块并发地取；每取到一行就更新一行。
             let installed = manager.identify(contents, &manifest).await;
             let summaries = load_summaries(&manager, &installed).await;
 
-            let mut items: HashMap<RowKey, OnlineItem> = HashMap::new();
-            let mut pending: Vec<RowKey> = Vec::new();
+            let mut entries = Vec::with_capacity(installed.len());
+            let mut icon_urls = HashMap::new();
             let mut user_index = 0;
             let mut deps_index = 0;
             for item in installed {
@@ -415,75 +422,81 @@ impl ContentPage {
                     user_index += 1;
                     index
                 };
-                let key = (item.managed, index);
                 let summary = item
                     .identified
                     .as_ref()
                     .and_then(|version| summaries.get(&version.project))
                     .cloned();
-                let icon_url = summary
-                    .as_ref()
-                    .and_then(|summary| summary.icon_url.clone());
-                if summary.is_some() {
-                    pending.push(key);
-                }
                 let version = item
                     .identified
                     .as_ref()
                     .map(|version| version.version.clone());
-                items.insert(
-                    key,
-                    OnlineItem {
-                        content: item.content,
-                        managed: item.managed,
-                        summary,
-                        version,
-                        icon_url,
-                    },
-                );
+                if let Some(url) = summary
+                    .as_ref()
+                    .and_then(|summary| summary.icon_url.clone())
+                {
+                    icon_urls.insert((item.managed, index), url);
+                }
+                entries.push(ContentEntry::from_content(
+                    &item.content,
+                    item.managed,
+                    summary.as_ref(),
+                    version.as_deref(),
+                    None,
+                    spec.icon_name,
+                ));
             }
 
+            let result = decode_entries(entries).await;
+            if sender
+                .input_sender()
+                .send(ContentMsg::Loaded { generation, result })
+                .is_err()
+            {
+                return;
+            }
+
+            // 只取视口附近的图标；滚动到新行时由 refresh_priority 唤醒。
             let mut tasks = tokio::task::JoinSet::new();
             loop {
-                while tasks.len() < ONLINE_CONCURRENCY {
-                    let Some(key) = take_next(&priority, &mut pending) else {
+                while tasks.len() < concurrency {
+                    let Some(key) = pop_visible(&priority) else {
                         break;
                     };
-                    let Some(item) = items.remove(&key) else {
+                    let Some(url) = icon_urls.remove(&key) else {
                         continue;
                     };
                     let source = source.clone();
                     let icons = Arc::clone(&icons);
                     tasks.spawn(async move {
-                        let online_icon = match &item.icon_url {
-                            Some(url) => fetch_icon(&source, &icons, url).await,
-                            None => None,
-                        };
-                        let entry = ContentEntry::from_content(
-                            &item.content,
-                            item.managed,
-                            item.summary.as_ref(),
-                            item.version.as_deref(),
-                            online_icon.as_deref(),
-                            spec.icon_name,
-                        );
-                        (key, decode_entry(entry).await)
+                        let bytes = fetch_icon(&source, &icons, &url).await?;
+                        Some((key, decode_icon(bytes).await?))
                     });
+                }
+
+                if tasks.is_empty() {
+                    // 先建立等待再检查队列，避免检查之后、await 之前到达的通知丢掉。
+                    let notified = notify.notified();
+                    if !has_visible(&priority) {
+                        notified.await;
+                    }
+                    continue;
                 }
 
                 let Some(joined) = tasks.join_next().await else {
                     break;
                 };
-                let Ok((key, Some(row))) = joined else {
+                let Ok(Some((key, (icon_digest, icon)))) = joined else {
                     continue;
                 };
                 if sender
                     .input_sender()
-                    .send(ContentMsg::RowUpdate {
+                    .send(ContentMsg::RowIconUpdate {
                         generation,
                         deps: key.0,
                         index: key.1,
-                        row,
+                        icon,
+                        icon_digest,
                     })
                     .is_err()
                 {
@@ -491,6 +504,7 @@ impl ContentPage {
                 }
             }
         });
+        self.reload_task = Some(TaskGuard(task));
     }
 
     fn apply_rows(&mut self, rows: Rows) {
@@ -527,7 +541,7 @@ impl ContentPage {
         self.refresh_priority();
     }
 
-    /// 重新计算可视行，供在线请求优先处理。
+    /// 重新计算视口附近的行，图标任务只处理这些行。
     fn refresh_priority(&self) {
         let Some(scrolled) = self
             .items
@@ -538,7 +552,8 @@ impl ContentPage {
             return;
         };
         let page_size = scrolled.vadjustment().page_size() as f32;
-        let mut visible = VecDeque::new();
+        let margin = page_size * ICON_PREFETCH_SCREENS;
+        let mut nearby = VecDeque::new();
         for (deps, group) in [(false, self.items.widget()), (true, self.deps.widget())] {
             if !group.is_visible() {
                 continue;
@@ -550,8 +565,8 @@ impl ContentPage {
             let mut child = list.first_child();
             while let Some(row) = child {
                 if let Some(bounds) = row.compute_bounds(&scrolled) {
-                    if bounds.y() < page_size && bounds.y() + bounds.height() > 0.0 {
-                        visible.push_back((deps, index));
+                    if bounds.y() < page_size + margin && bounds.y() + bounds.height() > -margin {
+                        nearby.push_back((deps, index));
                     }
                 }
                 index += 1;
@@ -559,8 +574,9 @@ impl ContentPage {
             }
         }
         if let Ok(mut priority) = self.priority.lock() {
-            *priority = visible;
+            *priority = nearby;
         }
+        self.icon_notify.notify_one();
     }
 
     fn restart_watch(&mut self, sender: ComponentSender<Self>) {
@@ -626,11 +642,12 @@ fn effective_game_dir(config: &ConfigRef, root: &Path, name: &str) -> PathBuf {
     }
 }
 
-/// `versions/<name>/.dmcl/content.json`。
-fn manifest_path(root_path: &Path, version_name: &str) -> PathBuf {
+/// `versions/<name>/.dmcl/content/<类型>.json`，每类内容各有一份依赖清单。
+fn manifest_path(root_path: &Path, version_name: &str, kind: ContentType) -> PathBuf {
     version_dir(root_path, version_name)
         .join(".dmcl")
-        .join("content.json")
+        .join("content")
+        .join(format!("{}.json", kind.dir()))
 }
 
 /// 读取依赖清单；文件不存在或解析失败时按空清单处理。
@@ -797,9 +814,7 @@ impl ContentRowInit {
             managed: _,
             icon_name,
         } = entry;
-        let icon_digest = icon.as_deref().map(hash_icon).unwrap_or(0);
-        let icon =
-            icon.and_then(|bytes| gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok());
+        let (icon_digest, icon) = icon.map(decode_texture).unwrap_or((0, None));
 
         Self {
             title: title_markup(&title, version.as_deref()),
@@ -817,6 +832,13 @@ fn hash_icon(bytes: &[u8]) -> u64 {
     let mut hasher = DefaultHasher::new();
     bytes.hash(&mut hasher);
     hasher.finish()
+}
+
+/// 解码图标字节；摘要即使解码失败也返回，用来判断图标有没有变化。
+fn decode_texture(bytes: Vec<u8>) -> (u64, Option<gdk::Texture>) {
+    let digest = hash_icon(&bytes);
+    let texture = gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok();
+    (digest, texture)
 }
 
 /// 在后台线程解码图标；文件少时顺序处理，否则分片并行并保持原顺序。
@@ -865,27 +887,6 @@ async fn decode_entries(entries: Vec<ContentEntry>) -> Result<Rows, String> {
     })
     .await
     .map_err(|err| format!("图标解码任务崩溃：{err}"))
-}
-
-/// 本地兜底：只用扫描结果和清单归属。
-fn local_entries(
-    contents: &[LocalContent],
-    manifest: &Manifest,
-    spec: ContentSpec,
-) -> Vec<ContentEntry> {
-    contents
-        .iter()
-        .map(|content| {
-            ContentEntry::from_content(
-                content,
-                manifest.is_managed(&content.sha1),
-                None,
-                None,
-                None,
-                spec.icon_name,
-            )
-        })
-        .collect()
 }
 
 /// 按提供方批量取项目摘要；单个源失败时保留本地兜底。
@@ -942,11 +943,15 @@ async fn fetch_icon(source: &Source, cache: &IconCache, url: &str) -> Option<Vec
     bytes
 }
 
-/// 解码单行图标；失败时丢弃这一行的在线更新。
-async fn decode_entry(entry: ContentEntry) -> Option<ContentRowInit> {
-    relm4::spawn_blocking(move || ContentRowInit::from_entry(entry))
-        .await
-        .ok()
+/// 解码在线图标；下载失败或图片损坏时保持本地图标。
+async fn decode_icon(bytes: Vec<u8>) -> Option<(u64, gdk::Texture)> {
+    relm4::spawn_blocking(move || {
+        let (digest, texture) = decode_texture(bytes);
+        Some((digest, texture?))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// 列表里的一行：图标、名称、描述与加载器徽章。
@@ -975,7 +980,11 @@ impl ContentRow {
 /// 单行的在线更新。
 #[derive(Debug)]
 pub(crate) enum ContentRowMsg {
-    Update(ContentRowInit),
+    /// 在线图标取回；其它字段已经就绪，只替换图标。
+    Icon {
+        icon: gdk::Texture,
+        icon_digest: u64,
+    },
 }
 
 #[relm4::factory(pub(crate))]
@@ -1024,8 +1033,8 @@ impl FactoryComponent for ContentRow {
                 gtk::Image {
                     set_icon_name: Some(self.icon_name),
                     set_pixel_size: 28,
-                    // 与真实图标占同样的 40px 槽位，图标在槽位里居中。
-                    set_size_request: (40, -1),
+                    // 与真实图标占同样的 40px 槽位；GtkImage 会把 28px 图标居中画在槽位里。
+                    set_size_request: (40, 40),
                     add_css_class: "dim-label",
                     #[watch]
                     set_visible: self.icon.is_none(),
@@ -1064,23 +1073,9 @@ impl FactoryComponent for ContentRow {
 
     fn update(&mut self, message: Self::Input, _sender: FactorySender<Self>) {
         match message {
-            ContentRowMsg::Update(init) => {
-                let ContentRowInit {
-                    title,
-                    description,
-                    icon,
-                    icon_digest,
-                    kinds,
-                    tooltip,
-                    icon_name,
-                } = init;
-                self.title = title;
-                self.description = description;
-                self.icon = icon;
+            ContentRowMsg::Icon { icon, icon_digest } => {
+                self.icon = Some(icon);
                 self.icon_digest = icon_digest;
-                self.kinds = kinds;
-                self.tooltip = tooltip;
-                self.icon_name = icon_name;
             }
         }
     }
@@ -1198,7 +1193,7 @@ fn event_changes_content(event: &Event, content_dir: &Path, spec: ContentSpec) -
             || (path.parent() == Some(content_dir)
                 && path
                     .file_name()
-                    .is_some_and(|name| is_content_file_name(&name.to_string_lossy(), spec)))
+                    .is_some_and(|name| is_content_entry_name(&name.to_string_lossy(), spec)))
     });
     if !touches_content {
         return false;
@@ -1228,16 +1223,22 @@ fn is_content_file_name(name: &str, spec: ContentSpec) -> bool {
         })
 }
 
-/// 从优先队列里取下一行：可视行优先，没有就按原顺序。
-fn take_next(priority: &Arc<Mutex<VecDeque<RowKey>>>, pending: &mut Vec<RowKey>) -> Option<RowKey> {
-    if let Ok(mut priority) = priority.lock() {
-        while let Some(key) = priority.pop_front() {
-            if let Some(position) = pending.iter().position(|candidate| *candidate == key) {
-                return Some(pending.remove(position));
-            }
-        }
+/// 目录包在删除事件里已经看不到目录本身，无法只靠扩展名区分，因此这类内容只排除临时文件。
+fn is_content_entry_name(name: &str, spec: ContentSpec) -> bool {
+    if spec.directories {
+        !name.starts_with('.') && !name.ends_with(".part") && !name.ends_with(".tmp")
+    } else {
+        is_content_file_name(name, spec)
     }
-    (!pending.is_empty()).then(|| pending.remove(0))
+}
+
+/// 取一个视口附近的行；更远的行不会进队。
+fn pop_visible(priority: &Mutex<VecDeque<RowKey>>) -> Option<RowKey> {
+    priority.lock().ok()?.pop_front()
+}
+
+fn has_visible(priority: &Mutex<VecDeque<RowKey>>) -> bool {
+    priority.lock().is_ok_and(|queue| !queue.is_empty())
 }
 
 /// 找到 `AdwPreferencesGroup` 内部的 `GtkListBox`，用来判断哪些行可见。
@@ -1299,6 +1300,7 @@ mod tests {
             empty_description: "把模组文件放进 mods 目录后会自动显示在这里。",
             icon_name: "application-x-addon-symbolic",
             extensions: &["jar"],
+            directories: false,
         }
     }
 
@@ -1402,10 +1404,25 @@ mod tests {
         let mut manifest = Manifest::default();
         manifest.dependencies.insert(source.sha1.clone());
 
-        let entries = local_entries(std::slice::from_ref(&source), &manifest, spec());
+        let managed = ContentEntry::from_content(
+            &source,
+            manifest.is_managed(&source.sha1),
+            None,
+            None,
+            None,
+            spec().icon_name,
+        );
+        let user = ContentEntry::from_content(
+            &source,
+            Manifest::default().is_managed(&source.sha1),
+            None,
+            None,
+            None,
+            spec().icon_name,
+        );
 
-        assert!(entries[0].managed);
-        assert!(!local_entries(&[source], &Manifest::default(), spec())[0].managed);
+        assert!(managed.managed);
+        assert!(!user.managed);
     }
 
     #[test]
@@ -1417,6 +1434,23 @@ mod tests {
         assert_eq!(single_line("普通描述"), "普通描述");
         // 空描述用不换行空格占位，保持行高一致。
         assert_eq!(single_line(" \n\t"), "\u{a0}");
+    }
+
+    #[test]
+    fn manifests_are_split_by_content_type() {
+        let root = Path::new("/root");
+
+        for kind in [
+            ContentType::Mod,
+            ContentType::ResourcePack,
+            ContentType::ShaderPack,
+        ] {
+            let expected = version_dir(root, "1.20.1")
+                .join(".dmcl")
+                .join("content")
+                .join(format!("{}.json", kind.dir()));
+            assert_eq!(manifest_path(root, "1.20.1", kind), expected);
+        }
     }
 
     #[test]
@@ -1448,8 +1482,6 @@ mod tests {
         let packs = Path::new("/game/resourcepacks");
         let pack = Event::new(EventKind::Create(CreateKind::File))
             .add_path(PathBuf::from("/game/resourcepacks/pack.zip"));
-        let jar = Event::new(EventKind::Create(CreateKind::File))
-            .add_path(PathBuf::from("/game/resourcepacks/pack.jar"));
         let pack_spec = ContentSpec {
             kind: ContentType::ResourcePack,
             title: "已安装的资源包",
@@ -1457,8 +1489,14 @@ mod tests {
             empty_description: "",
             icon_name: "image-x-generic-symbolic",
             extensions: &["zip"],
+            directories: true,
         };
+        let pack_dir = Event::new(EventKind::Create(CreateKind::Folder))
+            .add_path(PathBuf::from("/game/resourcepacks/My.Pack"));
+        let partial_pack = Event::new(EventKind::Create(CreateKind::File))
+            .add_path(PathBuf::from("/game/resourcepacks/pack.zip.part"));
         assert!(event_changes_content(&pack, packs, pack_spec));
-        assert!(!event_changes_content(&jar, packs, pack_spec));
+        assert!(event_changes_content(&pack_dir, packs, pack_spec));
+        assert!(!event_changes_content(&partial_pack, packs, pack_spec));
     }
 }
