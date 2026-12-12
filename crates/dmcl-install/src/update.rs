@@ -11,7 +11,7 @@ use std::sync::Arc;
 use anyhow::{bail, Context, Result};
 use dmcl_game::{ResolvedVersion, VersionRef};
 use dmcl_mcmeta::layout::version_json_path;
-use dmcl_mcmeta::vanilla::{VersionJson, VersionJsonPatch};
+use dmcl_mcpatch::{VersionJson, VersionJsonPatch};
 use dmcl_task::{task_fn, TaskGraph, TaskGraphBuilder};
 
 use crate::io::write_json_safe;
@@ -201,10 +201,13 @@ pub fn update_loaders_task(
                 let mirrors = mirrors.clone();
                 async move {
                     let patches = collect_patches(&reused, &generated)?;
-                    let mut json = base.json.clone();
-                    json.apply_patches(&patches)?;
-                    finish_version_json(&mut json, &version_name, &mirrors);
-                    write_json_safe(&base.reference.json_path(), &json).await?;
+                    let mut document = VersionJson {
+                        version: base.json.clone(),
+                        patches: Vec::new(),
+                    };
+                    document.apply_patches(&patches)?;
+                    finish_version_json(&mut document, &version_name, &mirrors);
+                    write_json_safe(&base.reference.json_path(), &document).await?;
                     ctx.log(format!("加载器已更新（{} 个 patch）", patches.len()));
                     Ok(InstallOutcome {
                         version: base.reference.clone(),
@@ -256,17 +259,18 @@ fn plan_update(root: &Path, update: &LoaderUpdate) -> Result<UpdatePlan> {
     let path = version_json_path(root, &update.version_name);
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("无法读取版本 JSON {}", path.display()))?;
-    let json: VersionJson = serde_json::from_str(&text)
+    let document: VersionJson = serde_json::from_str(&text)
         .with_context(|| format!("无法解析版本 JSON {}", path.display()))?;
 
-    if json.dmcl_patches.is_empty() {
+    if document.patches.is_empty() {
         bail!(
             "实例「{}」不是由 Dacite 创建的，无法调整加载器",
             update.version_name
         );
     }
 
-    let base: VersionJson = serde_json::from_value(json.dmcl_patches[0].clone())
+    let base = document
+        .base()
         .with_context(|| format!("无法解析 {} 的 dmcl-patches[0]", path.display()))?;
     let mc_version = base
         .id
@@ -284,9 +288,7 @@ fn plan_update(root: &Path, update: &LoaderUpdate) -> Result<UpdatePlan> {
 
     let mut unknown = Vec::new();
     let mut existing = Vec::new();
-    for value in &json.dmcl_patches[1..] {
-        let patch: VersionJsonPatch = serde_json::from_value(value.clone())
-            .with_context(|| "无法解析已应用的加载器 patch")?;
+    for patch in document.applied_patches()? {
         match LoaderKind::from_patch_name(&patch.name) {
             Some(kind) => {
                 if existing
@@ -335,6 +337,7 @@ fn plan_update(root: &Path, update: &LoaderUpdate) -> Result<UpdatePlan> {
         base: ResolvedVersion {
             reference: VersionRef::new(root, &update.version_name),
             json: base,
+            patches: Vec::new(),
         },
         mc_version,
         has_forge,

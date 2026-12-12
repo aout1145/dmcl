@@ -9,7 +9,7 @@ Minecraft 的根 / 镜像数据。
 ## 模块布局
 
 ```text
-vanilla/     version.rs  merge.rs  patch.rs  manifest.rs  asset.rs  rules.rs  urls.rs  jre.rs
+vanilla/     version.rs  merge.rs  manifest.rs  asset.rs  rules.rs  urls.rs  jre.rs
 fabric/      类型 + 地址 + fetch
 forge/       mod.rs + install_profile.rs
 neoforge/    mod.rs + install_profile.rs
@@ -30,12 +30,11 @@ macros.rs    string_enum! 内部宏
 会被写回的文档必须能往返：未知字段原样保留，未知枚举值有兜底分支，可选字段不写出 `null`。
 这样 Dacite 不会因为 Mojang 或加载器新增字段而丢数据。
 
-### 版本合并与 patch
+### 版本合并
 
 版本 JSON 通过 `inheritsFrom` 沿祖先链逐层合并；`VersionJson::merge` 负责父子版本的字段、
-参数、库与未建模字段的合并。加载器安装不直接改写版本 JSON，而是产出 `VersionJsonPatch`，
-由上层按顺序统一应用。`dmcl-patches` 保留原版快照与已应用的 patch，便于显示或回退；没有加载器
-的原版安装也会在写盘前把原版文档记为 `dmcl-patches[0]`。
+参数、库与未建模字段的合并。加载器安装产出的 patch、`dmcl-patches` 历史与落盘的
+`dmcl_mcpatch::VersionJson` 属于 Dacite 扩展，在 `dmcl-mcpatch` 里。
 
 ### 下载源与镜像
 
@@ -55,9 +54,9 @@ macros.rs    string_enum! 内部宏
 ### 本地目录布局
 
 `layout.rs` 约定 `versions/<name>/<name>.json`、`libraries/`、`assets/`、旧版资源目录
-`resources/` 以及 natives 解压目录的位置，并提供读取版本 JSON 的入口。列举已安装版本时只认包含
-`<name>.json` 的目录；安装未完成或残留的目录不算版本。这里只算路径、读文档，不写盘；真正的
-落盘在 `dmcl-game` / `dmcl-install`。
+`resources/` 以及 natives 解压目录的位置。列举已安装版本时只认包含 `<name>.json` 的目录；
+安装未完成或残留的目录不算版本。这里只算路径，读写版本 JSON 在 `dmcl-mcpatch`，真正落盘在
+`dmcl-game` / `dmcl-install`。
 
 ## 相关文档
 

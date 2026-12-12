@@ -9,7 +9,8 @@ use dmcl_download::DownloadContext;
 use dmcl_game::{ResolvedVersion, VersionRef};
 use dmcl_mcmeta::layout::libraries_dir;
 use dmcl_mcmeta::neoforge::{neoforge_installer_url, InstallProfile};
-use dmcl_mcmeta::vanilla::{VersionJson, VersionJsonPatch};
+use dmcl_mcmeta::vanilla::VersionJson;
+use dmcl_mcpatch::VersionJsonPatch;
 use dmcl_task::{task_fn, Handle, StepId, TaskContext, TaskGraphBuilder};
 
 use crate::archive::{has_entry, open_archive, read_entry};

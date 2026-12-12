@@ -13,8 +13,8 @@
 //!
 //! 模块按"域"划分：[`vanilla`]（原版）、[`fabric`]、[`forge`]、[`neoforge`]、[`optifine`]；
 //! [`source`] / [`os`] / [`maven`] / [`layout`] / [`json`] 是各域共用的底座。
-//! 版本合并与 patch 应用在 [`vanilla::version::VersionJson`] 上，分别由
-//! `vanilla::merge` 与 `vanilla::patch` 实现。
+//! 版本合并由 [`vanilla::VersionJson::merge`] 实现；Dacite 自己的 patch 与 patch
+//! 历史不在这里，见 `dmcl-mcpatch`。
 //!
 //! 这个 crate **不读配置文件**：`root_path`、镜像、并发度等一律由调用者通过参数传入。
 

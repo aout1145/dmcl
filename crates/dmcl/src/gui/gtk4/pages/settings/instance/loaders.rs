@@ -7,7 +7,7 @@ use std::path::Path;
 
 use dmcl_install::LoaderKind;
 use dmcl_mcmeta::layout::version_json_path;
-use serde_json::Value;
+use dmcl_mcpatch::VersionJson;
 
 /// 当前已安装的一个加载器。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,35 +43,33 @@ fn read_support(root: &Path, name: &str) -> anyhow::Result<LoaderSupport> {
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(LoaderSupport::Unsupported("无法读取版本 JSON".to_string()));
     };
-    let Ok(document) = serde_json::from_str::<Value>(&text) else {
+    let Ok(document) = serde_json::from_str::<VersionJson>(&text) else {
         return Ok(LoaderSupport::Unsupported("无法解析版本 JSON".to_string()));
     };
-    let Some(patches) = document.get("dmcl-patches").and_then(Value::as_array) else {
-        return Ok(LoaderSupport::Unsupported(
-            "此实例不是由 Dacite 创建的，无法调整加载器".to_string(),
-        ));
-    };
-    if patches.is_empty() {
+    if document.patches.is_empty() {
         return Ok(LoaderSupport::Unsupported(
             "此实例不是由 Dacite 创建的，无法调整加载器".to_string(),
         ));
     }
-    let Some(mc_version) = patches[0]
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-    else {
+    let Ok(base) = document.base() else {
+        return Ok(LoaderSupport::Unsupported(
+            "无法解析 dmcl-patches[0]".to_string(),
+        ));
+    };
+    let Some(mc_version) = base.id.as_deref().filter(|id| !id.is_empty()) else {
         return Ok(LoaderSupport::Unsupported(
             "无法从 dmcl-patches 判断 Minecraft 版本".to_string(),
         ));
     };
+    let Ok(patches) = document.applied_patches() else {
+        return Ok(LoaderSupport::Unsupported(
+            "无法解析已应用的加载器 patch".to_string(),
+        ));
+    };
 
     let mut loaders: Vec<CurrentLoader> = Vec::new();
-    for patch in &patches[1..] {
-        let Some(patch_name) = patch.get("name").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(kind) = LoaderKind::from_patch_name(patch_name) else {
+    for patch in patches {
+        let Some(kind) = LoaderKind::from_patch_name(&patch.name) else {
             continue;
         };
         if loaders.iter().any(|loader| loader.kind == kind) {
@@ -80,11 +78,7 @@ fn read_support(root: &Path, name: &str) -> anyhow::Result<LoaderSupport> {
                 kind.display_name()
             )));
         }
-        let version = patch
-            .get("version")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let (id, label) = ui_version(kind, mc_version, version);
+        let (id, label) = ui_version(kind, mc_version, &patch.version);
         loaders.push(CurrentLoader { kind, id, label });
     }
 

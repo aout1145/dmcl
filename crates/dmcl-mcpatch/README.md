@@ -1,0 +1,60 @@
+# dmcl-mcpatch
+
+Dacite 对版本 JSON 的扩展：加载器 patch、patch 历史与 `versions/<name>/<name>.json`
+的读写。Mojang 的元数据停在 `dmcl-mcmeta`；这里只放 Dacite 自己加的那一层。
+
+## 职责
+
+- **patch 文档**（`VersionJsonPatch`）：加载器安装产出的「要改什么」，包含库、主类、
+  启动参数、tweaker，以及只用于显示的 `type` / `releaseTime`。
+- **应用规则**：把 patch 按顺序叠加到原版版本 JSON；同键 + 同 rules 的库由后应用的
+  patch 覆盖，其余仍按 maven 版本号高者胜出。
+- **patch 历史**：应用过的 patch 写进 `dmcl-patches`，`[0]` 永远是应用前的原版快照。
+  没有这条历史就说明版本不是 Dacite 安装的。
+- **版本文档**（`VersionJson`）：原版版本 JSON + `dmcl-patches` 的落盘形态，
+  并负责 `inheritsFrom` 链的读取与合并。
+
+## 文件布局
+
+```text
+src/lib.rs       公开类型与模块入口
+src/patch.rs     VersionJsonPatch、apply_patch(es) 与参数 / tweaker 合并
+src/version_json.rs  VersionJson、路径读取、继承链解析、URL 归一化
+```
+
+## 设计意图
+
+### 为什么不放在 dmcl-mcmeta
+
+`dmcl-mcmeta` 的定位是「Minecraft 是什么」：版本文档、清单、资源索引、镜像与布局。
+`dmcl-patches` 是 Dacite 自己的约定，不属于任何 Mojang 文档；把它留在 `vanilla/` 会让
+「原版文档」和「启动器扩展」混在一起，也容易误用 `extra` 的 flatten 语义存私有字段。
+独立 crate 后，`dmcl_mcmeta::vanilla::VersionJson` 只映射 Mojang 的字段，扩展字段由
+`dmcl_mcpatch::VersionJson` 承载。
+
+### patch 与应用
+
+加载器不改写版本 JSON，而是产出 `VersionJsonPatch`，由安装流程最后一步统一应用。
+这样安装图里的各个加载器步骤可以并行，也不会互相看到对方改到一半的文档。
+
+`dmcl-patches` 这个键刻意避开 `patches`：HMCL 会在版本 JSON 里写同名字段，两者不能
+互相覆盖。读取时 `VersionJson` 只认 `dmcl-patches`，其它同名字段留在原版文档的
+`extra` 里。
+
+### 继承链
+
+`read_resolved_version_json` 沿 `inheritsFrom` 从根祖先逐层合并到叶子；原版字段
+复用 `dmcl_mcmeta::vanilla::VersionJson::merge`，`dmcl-patches` 不合并历史、只采用叶子文档的值。完全解析后
+清空 `inheritsFrom`，没有 `jar` 时回退到根祖先的版本名。
+
+### URL 归一化
+
+写盘前，`VersionJson` 的 `UrlFields` 实现会同时处理原版字段与 patch 历史里的 URL，
+把镜像地址还原成官方地址；这样 `.minecraft` 里的内容与官方启动器通用。
+
+## 相关文档
+
+- 原版元数据与目录布局：[crates/dmcl-mcmeta/README.md](../dmcl-mcmeta/README.md)
+- 谁产出 patch：[crates/dmcl-install/README.md](../dmcl-install/README.md)
+- 谁读取 patch 识别加载器：[crates/dmcl-game/README.md](../dmcl-game/README.md)
+- 总体结构与依赖关系：[ARCHITECTURE.md](../../ARCHITECTURE.md)

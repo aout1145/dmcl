@@ -713,6 +713,7 @@ dependencies = [
  "dmcl-java",
  "dmcl-launch",
  "dmcl-mcmeta",
+ "dmcl-mcpatch",
  "dmcl-mirror",
  "dmcl-task",
  "indexmap",
@@ -790,6 +791,7 @@ dependencies = [
  "anyhow",
  "dmcl-download",
  "dmcl-mcmeta",
+ "dmcl-mcpatch",
  "dmcl-mirror",
  "dmcl-task",
  "serde_json",
@@ -806,6 +808,7 @@ dependencies = [
  "dmcl-game",
  "dmcl-java",
  "dmcl-mcmeta",
+ "dmcl-mcpatch",
  "dmcl-mirror",
  "dmcl-task",
  "sanitize-filename",
@@ -866,6 +869,18 @@ dependencies = [
  "serde_json",
  "tokio",
  "version-compare",
+]
+
+[[package]]
+name = "dmcl-mcpatch"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "dmcl-mcmeta",
+ "dmcl-mirror",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

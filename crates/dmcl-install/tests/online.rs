@@ -227,16 +227,19 @@ async fn optifine_downloads_extracts_launchwrapper_and_rewrites_the_json() {
                 )
                 .await?;
                 let patch = dmcl_install::optifine::install_optifine(&files, false);
-                let mut json = previous.json.clone();
-                json.apply_patch(&patch)?;
+                let mut document = dmcl_mcpatch::VersionJson {
+                    version: previous.json.clone(),
+                    patches: previous.patches.clone(),
+                };
+                document.apply_patch(&patch)?;
                 options
                     .game
                     .source
                     .mirror_set()
-                    .resolve_official_urls(&mut json);
+                    .resolve_official_urls(&mut document);
                 tokio::fs::write(
                     dmcl_mcmeta::layout::version_json_path(&previous.reference.root, &version_name),
-                    serde_json::to_vec(&json)?,
+                    serde_json::to_vec(&document)?,
                 )
                 .await?;
                 Ok(())

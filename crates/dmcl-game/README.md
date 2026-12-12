@@ -3,8 +3,8 @@
 一个已安装 Minecraft 版本的领域对象与文件物化：版本引用 / 解析、文件规划、完整性检查、
 补全缺件、natives 下载与解压。
 
-在 workspace 内依赖 `dmcl-mcmeta`、`dmcl-mirror`、`dmcl-download` 和 `dmcl-task`。
-配置（下载源、并发策略、是否跳过音乐）由调用者通过 `GameFilesOptions` 传入，
+在 workspace 内依赖 `dmcl-mcmeta`、`dmcl-mcpatch`、`dmcl-mirror`、`dmcl-download` 和
+`dmcl-task`。配置（下载源、并发策略、是否跳过音乐）由调用者通过 `GameFilesOptions` 传入，
 **这个 crate 不读任何配置文件**。
 
 ## 模块布局
@@ -25,9 +25,9 @@ extract.rs    薄 extract_zip（zip 9 的安全解压）
 
 ### 版本描述不内嵌资源索引
 
-`ResolvedVersion` 只保存版本引用与版本 JSON；资源索引是独立文档，可能不存在、未下载或已
-损坏，因此由完整性检查 / 补全流程按需读取。只看 Java 版本等信息的调用方不必为几 MB 的
-索引付 I/O 成本。
+`ResolvedVersion` 只保存版本引用、已合并的原版文档与 `dmcl-patches` 历史；资源索引是独立
+文档，可能不存在、未下载或已损坏，因此由完整性检查 / 补全流程按需读取。只看 Java 版本等
+信息的调用方不必为几 MB 的索引付 I/O 成本。
 
 ### 规划与下载分离
 

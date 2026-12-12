@@ -11,7 +11,8 @@ use dmcl_game::{base_name, ResolvedVersion, VersionRef};
 use dmcl_mcmeta::forge::{forge_installer_url, InstallProfile};
 use dmcl_mcmeta::layout::libraries_dir;
 use dmcl_mcmeta::maven::lib_name_to_path;
-use dmcl_mcmeta::vanilla::{VersionJson, VersionJsonPatch};
+use dmcl_mcmeta::vanilla::VersionJson;
+use dmcl_mcpatch::VersionJsonPatch;
 use dmcl_task::{task_fn, Handle, StepId, TaskContext, TaskGraphBuilder};
 
 use crate::archive::{has_entry, open_archive, read_entry};

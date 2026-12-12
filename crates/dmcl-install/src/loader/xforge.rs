@@ -18,7 +18,8 @@ use dmcl_mcmeta::json::JsonMap;
 use dmcl_mcmeta::layout::{libraries_dir, version_jar_path};
 use dmcl_mcmeta::maven::lib_name_to_path;
 use dmcl_mcmeta::os::classpath_separator;
-use dmcl_mcmeta::vanilla::{Library, VersionJson, VersionJsonPatch};
+use dmcl_mcmeta::vanilla::{Library, VersionJson};
+use dmcl_mcpatch::VersionJsonPatch;
 use dmcl_task::{task_fn, CommandTask, StepId, Task, TaskContext};
 
 use crate::archive::{main_class_of, open_archive};

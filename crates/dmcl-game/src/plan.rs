@@ -632,6 +632,7 @@ mod tests {
                     }
                 }"#,
             ),
+            patches: Vec::new(),
         };
         let files = plan_files(&resolved, None, &options());
         assert_eq!(files.len(), 1);

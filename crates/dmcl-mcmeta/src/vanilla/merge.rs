@@ -11,8 +11,7 @@ impl VersionJson {
     ///
     /// * 标量 / 可选块：子版本有值就覆盖，没有就保留父版本；
     /// * `arguments`：每个 key 父在前、子在后追加；
-    /// * `libraries`：子版本库在前、父版本追加在后，同键 + 同 rules 时版本号高者胜出；
-    /// * `dmcl-patches`：不合并历史，直接采用子版本的值（子版本没有就清空）。
+    /// * `libraries`：子版本库在前、父版本追加在后，同键 + 同 rules 时版本号高者胜出。
     pub fn merge(&mut self, child: &VersionJson) {
         replace_if_some(&mut self.id, &child.id);
         replace_if_some(&mut self.jar, &child.jar);
@@ -37,9 +36,6 @@ impl VersionJson {
 
         let parent_libraries = std::mem::take(&mut self.libraries);
         self.libraries = merge_libraries(&parent_libraries, &child.libraries);
-
-        // dmcl-patches 不合并历史：子版本有什么就用什么，没有就清空
-        self.dmcl_patches = child.dmcl_patches.clone();
 
         merge_json_map(&mut self.extra, &child.extra);
     }
@@ -75,9 +71,11 @@ fn append_arguments(target: &mut Option<Vec<Argument>>, source: &Option<Vec<Argu
     }
 }
 
-/// 共同核心：child（子版本 / 新 patch）库在前，parent（父版本 / 当前值）追加在后。
-/// 同键 + 同 rules 命中时，由 `parent_wins` 决定是否用 parent 替换 child。
-pub(super) fn combine_libraries(
+/// 合并两组库：child（子版本 / 新 patch）在前，parent（父版本 / 当前值）追加在后。
+///
+/// 同键 + 同 rules 命中时由 `parent_wins` 决定是否用 parent 替换 child；不相同时两条
+/// 都保留。互补的重复条目（一条带 artifact、一条带 natives / classifiers）会合并成一条。
+pub fn combine_libraries(
     parent: &[Library],
     child: &[Library],
     parent_wins: impl Fn(&Library, &Library) -> bool,
@@ -191,11 +189,13 @@ fn merge_libraries(parent: &[Library], child: &[Library]) -> Vec<Library> {
     })
 }
 
-pub(super) fn same_rules(a: &Option<Vec<Rule>>, b: &Option<Vec<Rule>>) -> bool {
+/// 两组 `rules` 是否等价：都为空也视为等价。
+pub fn same_rules(a: &Option<Vec<Rule>>, b: &Option<Vec<Rule>>) -> bool {
     a.as_deref().unwrap_or(&[]) == b.as_deref().unwrap_or(&[])
 }
 
-pub(super) fn version_is_higher(candidate: &str, current: &str) -> bool {
+/// `candidate` 的 maven 版本号是否高于 `current`。
+pub fn version_is_higher(candidate: &str, current: &str) -> bool {
     let candidate = crate::maven::lib_name_get_version(candidate);
     let current = crate::maven::lib_name_get_version(current);
     version_compare::compare_to(&candidate, &current, version_compare::Cmp::Gt).unwrap_or(false)
@@ -475,17 +475,5 @@ mod tests {
         assert_eq!(kept["a"], 1);
         assert_eq!(kept["b"], 3);
         assert_eq!(kept["c"], 4);
-    }
-
-    #[test]
-    fn patches_do_not_merge_and_follow_the_child() {
-        let mut parent = parse(serde_json::json!({
-            "dmcl-patches": [{"id": "snapshot"}]
-        }));
-        let child = parse(serde_json::json!({"id": "child"}));
-
-        parent.merge(&child);
-
-        assert!(parent.dmcl_patches.is_empty());
     }
 }

@@ -7,7 +7,8 @@ use dmcl_download::DownloadContext;
 use dmcl_game::{download_planned, plan_libraries, ResolvedVersion, VersionRef};
 use dmcl_mcmeta::json::JsonMap;
 use dmcl_mcmeta::source::McMetaSource;
-use dmcl_mcmeta::vanilla::{VersionJson, VersionJsonPatch};
+use dmcl_mcmeta::vanilla::VersionJson;
+use dmcl_mcpatch::VersionJsonPatch;
 use dmcl_task::{task_fn, Handle, StepId, TaskContext, TaskGraphBuilder};
 
 use crate::options::InstallOptions;

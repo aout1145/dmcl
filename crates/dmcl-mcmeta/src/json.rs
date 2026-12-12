@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 pub type JsonMap = Map<String, Value>;
 
 /// 对象逐键递归合并，数组拼接，其它情况由 `source` 覆盖。
-pub(crate) fn merge_json_map(target: &mut JsonMap, source: &JsonMap) {
+pub fn merge_json_map(target: &mut JsonMap, source: &JsonMap) {
     for (key, value) in source {
         match target.get_mut(key) {
             Some(existing) => merge_json_value(existing, value),

@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use dmcl_mcmeta::layout::{
-    read_resolved_version_json, version_dir, version_jar_path, version_json_path,
-};
+use dmcl_mcmeta::layout::{version_dir, version_jar_path, version_json_path};
 use dmcl_mcmeta::vanilla::VersionJson;
+use dmcl_mcpatch::read_resolved_version_json;
+use serde_json::Value;
 
 /// `.minecraft` 根目录 + 版本名。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,17 +56,21 @@ pub fn main_jar_path_for(reference: &VersionRef, jar: Option<&str>) -> PathBuf {
 #[derive(Debug, Clone)]
 pub struct ResolvedVersion {
     pub reference: VersionRef,
+    /// 已合并 `inheritsFrom` 的原版文档。
     pub json: VersionJson,
+    /// 版本 JSON 里的 `dmcl-patches`，原样保留；空表示不是 Dacite 安装的版本。
+    pub patches: Vec<Value>,
 }
 
 /// 读取版本 JSON、递归解析整条 `inheritsFrom` 链、归一化 URL。
 ///
 /// 只读版本 JSON，不读资源索引，也不下载任何东西。
 pub async fn resolve_version(reference: &VersionRef) -> Result<ResolvedVersion> {
-    let json = read_resolved_version_json(&reference.root, &reference.name).await?;
+    let document = read_resolved_version_json(&reference.root, &reference.name).await?;
     Ok(ResolvedVersion {
         reference: reference.clone(),
-        json,
+        json: document.version,
+        patches: document.patches,
     })
 }
 

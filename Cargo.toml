@@ -2,6 +2,7 @@
 #
 #   dmcl-task      generic task chains + progress reporting (no MC knowledge)
 #   dmcl-mcmeta    Minecraft metadata documents, download roots and mirrors
+#   dmcl-mcpatch   Dacite's version patches: loader patches and patch history
 #   dmcl-mirror    mirror policies, url base groups and retrying http fetches
 #   dmcl-download  concurrent / chunked file downloads as a task
 #   dmcl-install   materialise a version on disk (vanilla + Fabric/Forge/NeoForge/OptiFine)
@@ -19,6 +20,7 @@ members = [
     "crates/dmcl",
     "crates/dmcl-task",
     "crates/dmcl-mcmeta",
+    "crates/dmcl-mcpatch",
     "crates/dmcl-mirror",
     "crates/dmcl-download",
     "crates/dmcl-game",
@@ -47,6 +49,7 @@ authors = ["a_out_"]
 # workspace members
 dmcl-task = { path = "crates/dmcl-task", version = "0.0.1" }
 dmcl-mcmeta = { path = "crates/dmcl-mcmeta", version = "0.0.1" }
+dmcl-mcpatch = { path = "crates/dmcl-mcpatch", version = "0.0.1" }
 dmcl-mirror = { path = "crates/dmcl-mirror", version = "0.0.1" }
 dmcl-download = { path = "crates/dmcl-download", version = "0.0.1" }
 dmcl-game = { path = "crates/dmcl-game", version = "0.0.1" }

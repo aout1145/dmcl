@@ -1,6 +1,6 @@
 //! 从版本 JSON 与主 jar 识别实例的 Minecraft 版本和已安装加载器。
 //!
-//! 优先相信 Dacite 写入的 [`VersionJson::dmcl_patches`]；没有 patch 历史时分析 maven 库坐标；
+//! 优先相信 Dacite 写入的 `dmcl-patches`；没有 patch 历史时分析 maven 库坐标；
 //! 仍然不知道 Minecraft 版本时才读主 jar。所有字段都允许为空，识别不出就不猜。
 
 use std::collections::BTreeSet;
@@ -9,6 +9,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use dmcl_mcmeta::vanilla::{Argument, Library, VersionJson};
+use serde_json::Value;
 
 use crate::class_parse::{class_strings, constant_pool_strings, Zip};
 use crate::version::{main_jar_path, resolve_version, VersionRef};
@@ -81,12 +82,12 @@ impl DetectedLoaderKind {
     }
 }
 
-/// 只分析版本 JSON，不读 jar。
-fn detect_json(json: &VersionJson) -> DetectedVersion {
-    let mut detected = if json.dmcl_patches.is_empty() {
+/// 只分析版本 JSON 与 patch 历史，不读 jar。
+fn detect_json(json: &VersionJson, patches: &[Value]) -> DetectedVersion {
+    let mut detected = if patches.is_empty() {
         detect_libraries(&json.libraries)
     } else {
-        detect_patches(json)
+        detect_patches(patches)
     };
     detected.kind = json.kind.as_deref().and_then(version_kind);
     supplement_fml_arguments(json, &mut detected);
@@ -163,7 +164,7 @@ async fn detect_jar_version(path: impl AsRef<Path>) -> Option<String> {
 /// 解析已安装实例；版本 JSON 无法确定 Minecraft 版本时读主 jar。
 pub async fn detect_version(reference: &VersionRef) -> Result<DetectedVersion> {
     let resolved = resolve_version(reference).await?;
-    let mut detected = detect_json(&resolved.json);
+    let mut detected = detect_json(&resolved.json, &resolved.patches);
     if detected.minecraft.is_none() {
         let jar = main_jar_path(&resolved.reference, &resolved.json);
         detected.minecraft = detect_jar_version(jar).await;
@@ -175,15 +176,15 @@ pub async fn detect_version(reference: &VersionRef) -> Result<DetectedVersion> {
 // patch 历史
 // ---------------------------------------------------------------------------
 
-fn detect_patches(json: &VersionJson) -> DetectedVersion {
-    let minecraft = json.dmcl_patches[0]
+fn detect_patches(patches: &[Value]) -> DetectedVersion {
+    let minecraft = patches[0]
         .get("id")
         .and_then(|value| value.as_str())
         .filter(|id| !id.is_empty())
         .map(str::to_owned);
 
     let mut loaders = LoaderSet::default();
-    for patch in &json.dmcl_patches[1..] {
+    for patch in &patches[1..] {
         let Some(name) = patch.get("name").and_then(|value| value.as_str()) else {
             continue;
         };
@@ -556,8 +557,9 @@ mod tests {
         }
     }
 
-    fn version(value: serde_json::Value) -> VersionJson {
-        serde_json::from_value(value).unwrap()
+    fn detect(value: serde_json::Value) -> DetectedVersion {
+        let document: dmcl_mcpatch::VersionJson = serde_json::from_value(value).unwrap();
+        detect_json(&document.version, &document.patches)
     }
 
     fn class_with(strings: &[&str]) -> Vec<u8> {
@@ -609,26 +611,26 @@ mod tests {
             ("snapshot", DetectedVersionKind::Snapshot),
             ("old_beta", DetectedVersionKind::Old),
         ] {
-            let detected = detect_json(&version(serde_json::json!({ "type": kind })));
+            let detected = detect(serde_json::json!({ "type": kind }));
             assert_eq!(detected.kind, Some(expected));
         }
 
-        let detected = detect_json(&version(serde_json::json!({ "type": "unknown" })));
+        let detected = detect(serde_json::json!({ "type": "unknown" }));
         assert_eq!(detected.kind, None);
     }
 
     #[test]
     fn patches_take_precedence_over_libraries() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "dmcl-patches": [
                 {"id": "1.20.1"},
                 {"name": "forge", "version": "1.20.1-47.2.0"},
                 {"name": "optifine", "version": "1.20.1_HD_U_I6"}
             ],
             "libraries": [{"name": "net.fabricmc:fabric-loader:0.15.0"}]
-        }));
+        });
 
-        let detected = detect_json(&json);
+        let detected = detect(json);
         assert_eq!(detected.minecraft.as_deref(), Some("1.20.1"));
         assert_eq!(
             detected.loaders,
@@ -641,27 +643,27 @@ mod tests {
 
     #[test]
     fn patches_without_an_id_do_not_fall_back_to_libraries_for_loaders() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "dmcl-patches": [{"jar": "vanilla"}],
             "libraries": [{"name": "net.fabricmc:fabric-loader:0.15.0"}]
-        }));
+        });
 
-        let detected = detect_json(&json);
+        let detected = detect(json);
         assert_eq!(detected.minecraft, None);
         assert!(detected.loaders.is_empty());
     }
 
     #[test]
     fn conflicting_patch_loader_versions_leave_the_version_empty() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "dmcl-patches": [
                 {"id": "1.20.1"},
                 {"name": "forge", "version": "1.20.1-47.2.0"},
                 {"name": "Forge", "version": "1.20.1-47.3.0"}
             ]
-        }));
+        });
 
-        let detected = detect_json(&json);
+        let detected = detect(json);
         assert_eq!(
             detected.loaders,
             [DetectedLoader {
@@ -673,15 +675,15 @@ mod tests {
 
     #[test]
     fn fabric_libraries_give_the_loader_version_and_intermediary_minecraft() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "libraries": [
                 {"name": "net.fabricmc:fabric-loader:0.15.0"},
                 {"name": "net.fabricmc:intermediary:1.20.1"},
                 {"name": "net.fabricmc:yarn:1.20.1+build.1"}
             ]
-        }));
+        });
 
-        let detected = detect_json(&json);
+        let detected = detect(json);
         assert_eq!(detected.minecraft.as_deref(), Some("1.20.1"));
         assert_eq!(
             detected.loaders,
@@ -691,26 +693,26 @@ mod tests {
 
     #[test]
     fn fabric_without_intermediary_uses_yarn() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "libraries": [
                 {"name": "net.fabricmc:fabric-loader:0.15.0"},
                 {"name": "net.fabricmc:yarn:1.19.4+build.1"}
             ]
-        }));
+        });
 
-        assert_eq!(detect_json(&json).minecraft.as_deref(), Some("1.19.4"));
+        assert_eq!(detect(json).minecraft.as_deref(), Some("1.19.4"));
     }
 
     #[test]
     fn forge_libraries_give_the_minecraft_prefix() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "libraries": [
                 {"name": "net.minecraftforge:forge:1.20.1-47.2.0"},
                 {"name": "net.minecraftforge:fmlloader:1.20.1-47.2.0"}
             ]
-        }));
+        });
 
-        let detected = detect_json(&json);
+        let detected = detect(json);
         assert_eq!(detected.minecraft.as_deref(), Some("1.20.1"));
         assert_eq!(
             detected.loaders,
@@ -720,14 +722,14 @@ mod tests {
 
     #[test]
     fn neoforge_libraries_are_recognized_without_guessing_from_the_loader_version() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "libraries": [
                 {"name": "net.neoforged:neoforge:21.1.265"},
                 {"name": "net.neoforged.fancymodloader:loader:4.0.7"}
             ]
-        }));
+        });
 
-        let detected = detect_json(&json);
+        let detected = detect(json);
         assert_eq!(detected.minecraft, None);
         assert_eq!(
             detected.loaders,
@@ -737,11 +739,11 @@ mod tests {
 
     #[test]
     fn old_neoforge_forge_coordinates_give_the_minecraft_prefix() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "libraries": [{"name": "net.neoforged:forge:1.20.1-47.1.0"}]
-        }));
+        });
 
-        let detected = detect_json(&json);
+        let detected = detect(json);
         assert_eq!(detected.minecraft.as_deref(), Some("1.20.1"));
         assert_eq!(
             detected.loaders,
@@ -751,11 +753,11 @@ mod tests {
 
     #[test]
     fn fancymodloader_alone_only_identifies_the_loader() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "libraries": [{"name": "net.neoforged.fancymodloader:earlydisplay:4.0.7"}]
-        }));
+        });
 
-        let detected = detect_json(&json);
+        let detected = detect(json);
         assert_eq!(detected.minecraft, None);
         assert_eq!(
             detected.loaders,
@@ -768,11 +770,11 @@ mod tests {
 
     #[test]
     fn optifine_libraries_give_the_minecraft_prefix() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "libraries": [{"name": "optifine:OptiFine:1.12.2_HD_U_G5"}]
-        }));
+        });
 
-        let detected = detect_json(&json);
+        let detected = detect(json);
         assert_eq!(detected.minecraft.as_deref(), Some("1.12.2"));
         assert_eq!(
             detected.loaders,
@@ -782,30 +784,30 @@ mod tests {
 
     #[test]
     fn multiple_different_minecraft_candidates_are_not_guessed() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "libraries": [
                 {"name": "net.fabricmc:intermediary:1.20.1"},
                 {"name": "optifine:OptiFine:1.19.4_HD_U_I6"}
             ]
-        }));
+        });
 
-        assert_eq!(detect_json(&json).minecraft, None);
+        assert_eq!(detect(json).minecraft, None);
     }
 
     #[test]
     fn an_empty_document_has_no_identifiable_version() {
-        let detected = detect_json(&VersionJson::default());
+        let detected = detect(serde_json::json!({}));
         assert_eq!(detected, DetectedVersion::default());
     }
 
     #[test]
     fn a_foreign_patches_field_is_ignored() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "patches": [{"id": "resolved.1.12.2-forge"}],
             "libraries": [{"name": "net.minecraftforge:forge:1.12.2-14.23.5.2864"}]
-        }));
+        });
 
-        let detected = detect_json(&json);
+        let detected = detect(json);
         assert_eq!(detected.minecraft.as_deref(), Some("1.12.2"));
         assert_eq!(
             detected.loaders,
@@ -815,7 +817,7 @@ mod tests {
 
     #[test]
     fn neoforge_version_comes_from_the_fml_arguments() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "arguments": {
                 "game": [
                     "--fml.neoForgeVersion", "21.1.248",
@@ -826,9 +828,9 @@ mod tests {
             "libraries": [
                 {"name": "net.neoforged.fancymodloader:loader:4.0.43"}
             ]
-        }));
+        });
 
-        let detected = detect_json(&json);
+        let detected = detect(json);
         assert_eq!(detected.minecraft.as_deref(), Some("1.21.1"));
         assert_eq!(
             detected.loaders,
@@ -838,14 +840,14 @@ mod tests {
 
     #[test]
     fn forge_version_comes_from_the_fml_arguments() {
-        let json = version(serde_json::json!({
+        let json = serde_json::json!({
             "minecraftArguments": "--fml.forgeVersion 47.4.13 --fml.mcVersion 1.20.1",
             "libraries": [
                 {"name": "net.minecraftforge:fmlloader:1.20.1-47.4.13"}
             ]
-        }));
+        });
 
-        let detected = detect_json(&json);
+        let detected = detect(json);
         assert_eq!(detected.minecraft.as_deref(), Some("1.20.1"));
         assert_eq!(
             detected.loaders,

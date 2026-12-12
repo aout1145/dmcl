@@ -10,7 +10,8 @@ use dmcl_mcmeta::json::JsonMap;
 use dmcl_mcmeta::layout::libraries_dir;
 use dmcl_mcmeta::maven::lib_name_to_path;
 use dmcl_mcmeta::source::McMetaSource;
-use dmcl_mcmeta::vanilla::{maven_library_url, Library, VersionJsonPatch};
+use dmcl_mcmeta::vanilla::{maven_library_url, Library};
+use dmcl_mcpatch::VersionJsonPatch;
 use dmcl_task::{task_fn, Handle, StepId, TaskContext, TaskGraphBuilder};
 use time::macros::date;
 use time::Date;
@@ -371,7 +372,7 @@ fn validate_launchwrapper_version(version: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dmcl_mcmeta::vanilla::VersionJson;
+    use dmcl_mcpatch::VersionJson;
 
     fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut buffer = Vec::new();
@@ -491,27 +492,30 @@ mod tests {
         json.apply_patch(&patch).unwrap();
 
         assert_eq!(
-            json.main_class.as_deref(),
+            json.version.main_class.as_deref(),
             Some("net.minecraft.launchwrapper.Launch")
         );
         assert!(json
+            .version
             .libraries
             .iter()
             .any(|library| library.name == "optifine:OptiFine:1.19_HD_U_H8"));
         assert!(json
+            .version
             .libraries
             .iter()
             .any(|library| library.name == "net.minecraft:launchwrapper:of-2.2"));
         // 原有库原样保留，只在后面追加 OptiFine 的库。
         assert!(json
+            .version
             .libraries
             .iter()
             .any(|library| library.name == "net.sf.jopt-simple:jopt-simple:5.0.4"));
         assert_eq!(
-            json.minecraft_arguments.as_deref(),
+            json.version.minecraft_arguments.as_deref(),
             Some("--username ${auth_player_name} --tweakClass optifine.OptiFineTweaker")
         );
-        assert!(json.arguments.is_none());
+        assert!(json.version.arguments.is_none());
     }
 
     #[test]
@@ -533,14 +537,16 @@ mod tests {
         json.apply_patch(&patch).unwrap();
 
         assert_eq!(
-            json.main_class.as_deref(),
+            json.version.main_class.as_deref(),
             Some("net.minecraft.launchwrapper.Launch")
         );
         assert!(json
+            .version
             .libraries
             .iter()
             .any(|library| library.name == "optifine:OptiFine:1.12.2_HD_U_E3"));
         assert!(json
+            .version
             .libraries
             .iter()
             .any(|library| library.name == "net.minecraft:launchwrapper:1.7"));
@@ -565,19 +571,28 @@ mod tests {
         json.apply_patch(&patch).unwrap();
 
         assert_eq!(
-            json.main_class.as_deref(),
+            json.version.main_class.as_deref(),
             Some("cpw.mods.bootstraplauncher.BootstrapLauncher")
         );
         assert!(json
+            .version
             .libraries
             .iter()
             .any(|library| library.name == "optifine:OptiFine:1.19_HD_U_H8"));
         assert!(!json
+            .version
             .libraries
             .iter()
             .any(|library| library.name.starts_with("net.minecraft:launchwrapper")));
 
-        let game = json.arguments.as_ref().unwrap().game.as_ref().unwrap();
+        let game = json
+            .version
+            .arguments
+            .as_ref()
+            .unwrap()
+            .game
+            .as_ref()
+            .unwrap();
         assert!(matches!(
             &game[game.len() - 2],
             dmcl_mcmeta::vanilla::Argument::Plain(value) if value == "--tweakClass"

@@ -11,7 +11,7 @@ use dmcl_game::{
 };
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mcmeta::os::{Arch, Os};
-use dmcl_mcmeta::vanilla::{VersionJson, VersionJsonPatch};
+use dmcl_mcpatch::{VersionJson, VersionJsonPatch};
 use dmcl_mirror::MirrorSet;
 use dmcl_task::{task_fn, Task, TaskContext, TaskGraph, TaskGraphBuilder};
 use sanitize_filename::{is_sanitized_with_options, OptionsForCheck};
@@ -399,10 +399,13 @@ fn finish_step(
             async move {
                 let patches: Vec<VersionJsonPatch> =
                     patches.iter().map(|patch| (**patch).clone()).collect();
-                let mut json = version.json.clone();
-                json.apply_patches(&patches)?;
-                finish_version_json(&mut json, &version_name, &mirrors);
-                write_json_safe(&version.reference.json_path(), &json).await?;
+                let mut document = VersionJson {
+                    version: version.json.clone(),
+                    patches: Vec::new(),
+                };
+                document.apply_patches(&patches)?;
+                finish_version_json(&mut document, &version_name, &mirrors);
+                write_json_safe(&version.reference.json_path(), &document).await?;
                 ctx.log(format!("已写入 {version_name}.json"));
 
                 Ok(InstallOutcome {
@@ -414,11 +417,15 @@ fn finish_step(
 }
 
 /// 写盘前把镜像地址解析回官方地址，并让主 jar 指向自己的版本目录。
-pub(crate) fn finish_version_json(json: &mut VersionJson, version_name: &str, mirrors: &MirrorSet) {
-    mirrors.resolve_official_urls(json);
-    json.inherits_from = None;
-    json.id = Some(version_name.to_string());
-    json.jar = Some(version_name.to_string());
+pub(crate) fn finish_version_json(
+    document: &mut VersionJson,
+    version_name: &str,
+    mirrors: &MirrorSet,
+) {
+    mirrors.resolve_official_urls(document);
+    document.version.inherits_from = None;
+    document.version.id = Some(version_name.to_string());
+    document.version.jar = Some(version_name.to_string());
 }
 
 /// 完整的安装任务图：获取版本元数据 → 下载游戏文件 / 安装加载器 → 完成。
