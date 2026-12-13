@@ -11,7 +11,7 @@ use super::fml::Declarations;
 use super::ParsedMod;
 use crate::local::mods::meta::ParsedMeta;
 use crate::local::read_entry;
-use crate::model::ModLoader;
+use crate::model::Loader;
 
 /// OptiFine 自己声明版本号的类；不同安装方式放在不同目录。
 const CONFIG_CLASSES: [&str; 4] = [
@@ -43,7 +43,7 @@ pub(crate) fn parse(
     }
 
     let loader =
-        supports_forge(declarations, forge_meta, version.as_deref()).then_some(ModLoader::Forge);
+        supports_forge(declarations, forge_meta, version.as_deref()).then_some(Loader::Forge);
     Some(ParsedMod {
         meta: ParsedMeta {
             loader,

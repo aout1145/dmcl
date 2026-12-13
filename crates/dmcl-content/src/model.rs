@@ -1,6 +1,6 @@
 //! 跨软件源统一的内容模型。
 //!
-//! 平台 wire 类型只在 `repo` 的各个实现里出现，对外一律用这里的类型。
+//! 平台 wire 类型只在 `provider` 的各个实现里出现，对外一律用这里的类型。
 
 /// 内容来自哪个平台。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -38,24 +38,32 @@ impl ContentType {
     }
 }
 
-/// 本地元数据声明的模组加载器格式。
+/// 加载器。本地 jar 声明的格式与在线平台的加载器共用这一套名字。
 ///
-/// 这是「声明格式」，不是完整的兼容性集合：1.20.1 的 Forge 与 NeoForge 共用
-/// `META-INF/mods.toml` 和 `forge` 加载器 id，单看 jar 无法区分。
-/// 平台 id 和加载器列表属于在线侧，这里不出现字符串。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ModLoader {
+/// 本地元数据只能声明前四种格式，且不是完整的兼容性集合：1.20.1 的 Forge 与 NeoForge
+/// 共用 `META-INF/mods.toml` 和 `forge` 加载器 id，单看 jar 无法区分。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Loader {
     Fabric,
     Quilt,
     Forge,
     NeoForge,
+    LiteLoader,
+    Rift,
 }
 
-/// 平台自己的加载器 id 与展示名。不假设两个平台的加载器集合相同。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Loader {
-    pub id: String,
-    pub name: String,
+impl Loader {
+    /// 展示用的名字。
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Fabric => "Fabric",
+            Self::Quilt => "Quilt",
+            Self::Forge => "Forge",
+            Self::NeoForge => "NeoForge",
+            Self::LiteLoader => "LiteLoader",
+            Self::Rift => "Rift",
+        }
+    }
 }
 
 /// 一个平台上的项目，id 是该平台自己的项目 id，不做跨平台映射。
@@ -74,11 +82,23 @@ impl ProjectRef {
     }
 }
 
+/// 按本地文件哈希识别到的版本：只带项目归属和版本号。
+///
+/// 识别已装内容不需要依赖和文件列表，单独用一个轻量类型，避免为了展示去解析依赖。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentifiedVersion {
+    pub project: ProjectRef,
+    /// 上游版本号。
+    pub version: String,
+}
+
 /// 搜索、批量查询和界面展示用的项目摘要。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSummary {
     pub project: ProjectRef,
-    /// 项目网页链接，由各仓库自己拼好。
+    /// 平台项目 slug。
+    pub slug: String,
+    /// 项目网页链接，由各提供方自己拼好。
     pub page_url: String,
     pub name: String,
     pub description: String,
@@ -97,9 +117,11 @@ pub struct ProjectVersion {
     pub version: String,
     /// 发布渠道。
     pub channel: Channel,
+    /// 平台发布时间；版本列表按它从新到旧排序。
+    pub published: time::OffsetDateTime,
     pub game_versions: Vec<String>,
-    /// 平台加载器 id，原样保留。
-    pub loaders: Vec<String>,
+    /// 该版本支持的加载器；每个平台都映射到共用的 [`Loader`]。
+    pub loaders: Vec<Loader>,
     pub relations: Vec<Relation>,
     pub files: Vec<PackageFile>,
 }
@@ -140,11 +162,11 @@ pub struct Relation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelationKind {
-    /// 必须安装，递归求解。
+    /// 必须安装，安装时递归拉取。
     Required,
-    /// 可选，只作为建议展示。
+    /// 可选，不自动安装。
     Optional,
-    /// 不能同时存在，和已装/已选项目比对。
+    /// 平台声明不能同时存在；当前不做冲突处理。
     Incompatible,
     /// 已经随文件提供（Modrinth `embedded`、CF `EmbeddedLibrary` / `Include`），不单独安装。
     Bundled,
@@ -159,7 +181,7 @@ pub enum Channel {
 }
 
 /// 识别本地文件用的哈希算法。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HashKind {
     Sha1,
     Murmur2,

@@ -1,0 +1,780 @@
+//! CurseForge 内容源。
+//!
+//! 平台特有的数字 id、分页、加载器枚举和 Murmur2 指纹都收在这个实现里，对外只暴露
+//! 跨源共用的模型。请求需要 API key，见 [`CURSEFORGE_API_KEY`]。
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use async_trait::async_trait;
+use dmcl_mirror::{RequestOptions, Source};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::json;
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+
+use super::{
+    encode_component, Category, HashMatch, Loader, Provider, SearchPage, SearchQuery, Sort,
+    VersionFilter,
+};
+use crate::model::{
+    Channel, ContentType, HashKind, IdentifiedVersion, PackageFile, ProjectRef, ProjectSummary,
+    ProjectVersion, ProviderId, Relation, RelationKind,
+};
+
+const BASE: &str = "https://api.curseforge.com/v1";
+/// CurseForge 里 Minecraft 的游戏 id。
+const GAME_ID: u32 = 432;
+/// 搜索和文件列表的单页上限。
+const MAX_PAGE_SIZE: u32 = 50;
+/// 分页接口能取到的最大偏移量。
+const MAX_INDEX: u32 = 10_000;
+/// 一次指纹反查最多带多少个指纹。
+const MAX_FINGERPRINTS: usize = 1000;
+/// 文件哈希里的 SHA1。
+const HASH_SHA1: u8 = 1;
+
+/// 编译时嵌入的 CurseForge API key。
+///
+/// 构建时设置环境变量 `DMCL_CURSEFORGE_API_KEY`。未设置时仍可编译，只是调用方不应把
+/// [`CurseForge`] 加进 [`crate::Providers`]。
+pub const CURSEFORGE_API_KEY: Option<&str> = option_env!("DMCL_CURSEFORGE_API_KEY");
+
+pub struct CurseForge {
+    source: Source,
+    api_key: String,
+}
+
+impl CurseForge {
+    pub fn new(source: Source, api_key: impl Into<String>) -> Self {
+        Self {
+            source,
+            api_key: api_key.into(),
+        }
+    }
+
+    async fn get<T: DeserializeOwned>(&self, url: &str) -> Result<T> {
+        let request = RequestOptions::default().with_header("x-api-key", &self.api_key)?;
+        self.source.fetch(url, &request).await?.json()
+    }
+
+    async fn post<T: DeserializeOwned, B: serde::Serialize>(
+        &self,
+        url: &str,
+        body: &B,
+    ) -> Result<T> {
+        let request = RequestOptions::post_json(body)?.with_header("x-api-key", &self.api_key)?;
+        self.source.fetch(url, &request).await?.json()
+    }
+}
+
+#[async_trait]
+impl Provider for CurseForge {
+    async fn search(&self, query: &SearchQuery) -> Result<SearchPage> {
+        let mut params = vec![
+            format!("gameId={GAME_ID}"),
+            format!("classId={}", class_id(query.kind)),
+            format!("index={}", query.offset.min(MAX_INDEX)),
+            format!("pageSize={}", query.limit.clamp(1, MAX_PAGE_SIZE)),
+            format!("sortField={}", sort_field(query.sort)),
+            "sortOrder=desc".to_string(),
+        ];
+        if !query.text.is_empty() {
+            params.push(format!("searchFilter={}", encode_component(&query.text)));
+        }
+        if let Some(game_version) = &query.game_version {
+            params.push(format!("gameVersion={}", encode_component(game_version)));
+            // CurseForge 要求加载器过滤必须和游戏版本一起用。
+            if let Some(loader) = query.loader.and_then(loader_type) {
+                params.push(format!("modLoaderType={loader}"));
+            }
+        }
+        if let Some(category) = query
+            .category
+            .as_deref()
+            .and_then(|id| id.parse::<u32>().ok())
+        {
+            params.push(format!("categoryId={category}"));
+        }
+
+        let page: Page<WireMod> = self
+            .get(&format!("{BASE}/mods/search?{}", params.join("&")))
+            .await?;
+        Ok(SearchPage {
+            items: page
+                .data
+                .into_iter()
+                .filter_map(WireMod::into_summary)
+                .collect(),
+            total: page.pagination.map(|pagination| pagination.total_count),
+        })
+    }
+
+    async fn projects(&self, ids: &[String]) -> Result<Vec<ProjectSummary>> {
+        let ids: Vec<u64> = ids.iter().filter_map(|id| id.parse().ok()).collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mods: Envelope<Vec<WireMod>> = self
+            .post(&format!("{BASE}/mods"), &json!({ "modIds": ids }))
+            .await?;
+        Ok(mods
+            .data
+            .into_iter()
+            .filter_map(WireMod::into_summary)
+            .collect())
+    }
+
+    async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<ProjectVersion>> {
+        let limit = filter.limit.max(1) as usize;
+        let mut out = Vec::new();
+        let mut index = 0u32;
+        loop {
+            let mut params = vec![
+                format!("index={index}"),
+                format!("pageSize={MAX_PAGE_SIZE}"),
+            ];
+            if let Some(game_version) = &filter.game_version {
+                params.push(format!("gameVersion={}", encode_component(game_version)));
+            }
+            if let Some(loader) = filter.loader.and_then(loader_type) {
+                params.push(format!("modLoaderType={loader}"));
+            }
+            let page: Page<WireFile> = self
+                .get(&format!(
+                    "{BASE}/mods/{}/files?{}",
+                    encode_component(project),
+                    params.join("&")
+                ))
+                .await?;
+            if page.data.is_empty() {
+                break;
+            }
+            let fetched = page.data.len() as u32;
+            for file in page.data {
+                let version = to_version(file)?;
+                if !matches_filter(&version, filter) {
+                    continue;
+                }
+                out.push(version);
+            }
+            index += fetched;
+            if out.len() >= limit || index >= MAX_INDEX || fetched < MAX_PAGE_SIZE {
+                break;
+            }
+        }
+        // 平台按发布时间从新到旧返回，这里再排一次，保证调用方看到的就是最新在前。
+        out.sort_by(|a, b| b.published.cmp(&a.published).then_with(|| b.id.cmp(&a.id)));
+        out.truncate(limit);
+        Ok(out)
+    }
+
+    async fn version(&self, project: &str, version_id: &str) -> Result<ProjectVersion> {
+        let file: Envelope<WireFile> = self
+            .get(&format!(
+                "{BASE}/mods/{}/files/{}",
+                encode_component(project),
+                encode_component(version_id)
+            ))
+            .await
+            .with_context(|| format!("{project} 没有版本 {version_id}"))?;
+        let version = to_version(file.data)?;
+        if version.project.id != project {
+            bail!("版本 {version_id} 不属于项目 {project}");
+        }
+        Ok(version)
+    }
+
+    async fn categories(&self, kind: ContentType) -> Result<Vec<Category>> {
+        let categories: Envelope<Vec<WireCategory>> = self
+            .get(&format!(
+                "{BASE}/categories?gameId={GAME_ID}&classId={}",
+                class_id(kind)
+            ))
+            .await?;
+        Ok(categories
+            .data
+            .into_iter()
+            .map(|category| Category {
+                id: category.id.to_string(),
+                name: category.name,
+            })
+            .collect())
+    }
+
+    async fn loaders(&self, kind: ContentType) -> Result<Vec<Loader>> {
+        if kind != ContentType::Mod {
+            return Ok(Vec::new());
+        }
+        Ok(vec![
+            Loader::Forge,
+            Loader::Fabric,
+            Loader::Quilt,
+            Loader::NeoForge,
+        ])
+    }
+
+    fn hash_kind(&self) -> HashKind {
+        HashKind::Murmur2
+    }
+
+    async fn identify(&self, hashes: &[String]) -> Result<Vec<HashMatch>> {
+        let fingerprints: Vec<u32> = hashes
+            .iter()
+            .filter_map(|hash| u32::from_str_radix(hash, 16).ok())
+            .collect();
+
+        let mut out = Vec::new();
+        for chunk in fingerprints.chunks(MAX_FINGERPRINTS) {
+            let found: Envelope<WireFingerprints> = self
+                .post(
+                    &format!("{BASE}/fingerprints"),
+                    &json!({ "fingerprints": chunk }),
+                )
+                .await?;
+            for hit in found.data.exact_matches {
+                out.push(HashMatch {
+                    hash: format!("{:08x}", hit.id),
+                    version: identified(hit.file),
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Murmur2 指纹 → 路径列表；内容相同的多个文件都会保留。
+pub(crate) async fn fingerprint_hashes(files: &[PathBuf]) -> HashMap<String, Vec<PathBuf>> {
+    let mut out: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for path in files {
+        if let Ok(fingerprint) = fingerprint_file(path).await {
+            out.entry(format!("{fingerprint:08x}"))
+                .or_default()
+                .push(path.clone());
+        }
+    }
+    out
+}
+
+async fn fingerprint_file(path: &Path) -> Result<u32> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || fingerprint_in(&path))
+        .await
+        .context("计算指纹的任务失败")?
+}
+
+/// 读两遍文件：第一遍数去掉空白后的长度，第二遍才真正计算。
+///
+/// Murmur2 的初值依赖总长度，而指纹要先去掉空白字节，无法边读边确定；两遍流式读取
+/// 比把整个文件读进内存更稳妥。
+fn fingerprint_in(path: &Path) -> Result<u32> {
+    let length = filtered_length(path)?;
+    let mut hasher = Murmur2::new(length);
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("无法打开 {}", path.display()))?;
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finish())
+}
+
+fn filtered_length(path: &Path) -> Result<u32> {
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("无法打开 {}", path.display()))?;
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut length = 0u32;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        length += buffer[..read]
+            .iter()
+            .filter(|byte| !is_whitespace(**byte))
+            .count() as u32;
+    }
+    Ok(length)
+}
+
+/// CurseForge 指纹会跳过这几种空白字节。
+fn is_whitespace(byte: u8) -> bool {
+    matches!(byte, b'\t' | b'\n' | b'\r' | b' ')
+}
+
+/// 流式的 MurmurHash2；长度在构造时确定。
+struct Murmur2 {
+    hash: u32,
+    block: [u8; 4],
+    filled: usize,
+}
+
+impl Murmur2 {
+    const M: u32 = 0x5bd1_e995;
+    const R: u32 = 24;
+
+    fn new(length: u32) -> Self {
+        Self {
+            hash: 1 ^ length,
+            block: [0; 4],
+            filled: 0,
+        }
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        for byte in data.iter().copied().filter(|byte| !is_whitespace(*byte)) {
+            self.block[self.filled] = byte;
+            self.filled += 1;
+            if self.filled == 4 {
+                let block = u32::from_le_bytes(self.block);
+                self.mix(block);
+                self.filled = 0;
+            }
+        }
+    }
+
+    fn mix(&mut self, mut value: u32) {
+        value = value.wrapping_mul(Self::M);
+        value ^= value >> Self::R;
+        value = value.wrapping_mul(Self::M);
+        self.hash = self.hash.wrapping_mul(Self::M) ^ value;
+    }
+
+    fn finish(mut self) -> u32 {
+        match self.filled {
+            3 => {
+                self.hash ^= (self.block[2] as u32) << 16;
+                self.hash ^= (self.block[1] as u32) << 8;
+                self.hash ^= self.block[0] as u32;
+                self.hash = self.hash.wrapping_mul(Self::M);
+            }
+            2 => {
+                self.hash ^= (self.block[1] as u32) << 8;
+                self.hash ^= self.block[0] as u32;
+                self.hash = self.hash.wrapping_mul(Self::M);
+            }
+            1 => {
+                self.hash ^= self.block[0] as u32;
+                self.hash = self.hash.wrapping_mul(Self::M);
+            }
+            _ => {}
+        }
+
+        self.hash ^= self.hash >> 13;
+        self.hash = self.hash.wrapping_mul(Self::M);
+        self.hash ^= self.hash >> 15;
+        self.hash
+    }
+}
+
+fn class_id(kind: ContentType) -> u32 {
+    match kind {
+        ContentType::Mod => 6,
+        ContentType::ResourcePack => 12,
+        ContentType::ShaderPack => 6552,
+    }
+}
+
+fn content_type(class_id: u32) -> Option<ContentType> {
+    match class_id {
+        6 => Some(ContentType::Mod),
+        12 => Some(ContentType::ResourcePack),
+        6552 => Some(ContentType::ShaderPack),
+        _ => None,
+    }
+}
+
+fn page_url(kind: ContentType, slug: &str) -> String {
+    let section = match kind {
+        ContentType::Mod => "mc-mods",
+        ContentType::ResourcePack => "texture-packs",
+        ContentType::ShaderPack => "shaders",
+    };
+    format!("https://www.curseforge.com/minecraft/{section}/{slug}")
+}
+
+fn sort_field(sort: Sort) -> u32 {
+    match sort {
+        // CurseForge 没有「相关度」，用 Featured 代替。
+        Sort::Relevance => 1,
+        Sort::Downloads => 6,
+        Sort::Updated => 3,
+        Sort::Name => 4,
+    }
+}
+
+fn channel(release_type: u8) -> Channel {
+    match release_type {
+        2 => Channel::Beta,
+        3 => Channel::Alpha,
+        _ => Channel::Release,
+    }
+}
+
+fn relation_kind(relation_type: u8) -> Option<RelationKind> {
+    match relation_type {
+        // EmbeddedLibrary / Include：随文件提供，不单独安装。
+        1 | 6 => Some(RelationKind::Bundled),
+        2 => Some(RelationKind::Optional),
+        3 => Some(RelationKind::Required),
+        5 => Some(RelationKind::Incompatible),
+        // 4 = Tool，不参与安装；未知值同样跳过。
+        _ => None,
+    }
+}
+
+/// CF 的 `modLoaderType`；CF 不支持的加载器返回 `None`。
+fn loader_type(loader: Loader) -> Option<u32> {
+    match loader {
+        Loader::Forge => Some(1),
+        Loader::LiteLoader => Some(3),
+        Loader::Fabric => Some(4),
+        Loader::Quilt => Some(5),
+        Loader::NeoForge => Some(6),
+        Loader::Rift => None,
+    }
+}
+
+/// `gameVersions` 里的加载器名字。
+fn loader_from_name(value: &str) -> Option<Loader> {
+    Some(match value.to_ascii_lowercase().as_str() {
+        "fabric" => Loader::Fabric,
+        "quilt" => Loader::Quilt,
+        "forge" => Loader::Forge,
+        "neoforge" => Loader::NeoForge,
+        "liteloader" => Loader::LiteLoader,
+        "rift" => Loader::Rift,
+        _ => return None,
+    })
+}
+
+/// 把 `gameVersions` 拆成游戏版本与加载器：CF 把两者混在同一个数组里。
+fn split_game_versions(values: Vec<String>) -> (Vec<String>, Vec<Loader>) {
+    let mut game_versions = Vec::new();
+    let mut loaders = Vec::new();
+    for value in values {
+        match loader_from_name(&value) {
+            Some(loader) => loaders.push(loader),
+            None => game_versions.push(value),
+        }
+    }
+    (game_versions, loaders)
+}
+
+/// 平台的 version 列表已经按游戏版本和加载器筛过，这里再补渠道等本地条件。
+fn matches_filter(version: &ProjectVersion, filter: &VersionFilter) -> bool {
+    if filter
+        .channel
+        .is_some_and(|allowed| version.channel > allowed)
+    {
+        return false;
+    }
+    if let Some(wanted) = &filter.game_version {
+        if !version.game_versions.is_empty()
+            && !version.game_versions.iter().any(|value| value == wanted)
+        {
+            return false;
+        }
+    }
+    if let Some(wanted) = filter.loader {
+        if !version.loaders.is_empty() && !version.loaders.contains(&wanted) {
+            return false;
+        }
+    }
+    true
+}
+
+/// 平台显示名可能为空，回退到文件名。
+fn version_name(wire: &WireFile) -> String {
+    if wire.display_name.is_empty() {
+        wire.file_name.clone()
+    } else {
+        wire.display_name.clone()
+    }
+}
+
+/// 识别只需要项目归属和版本号，不解析依赖、发布时间和文件列表。
+fn identified(wire: WireFile) -> IdentifiedVersion {
+    IdentifiedVersion {
+        project: ProjectRef::new(ProviderId::CurseForge, wire.mod_id.to_string()),
+        version: version_name(&wire),
+    }
+}
+
+fn to_version(wire: WireFile) -> Result<ProjectVersion> {
+    let published = wire
+        .file_date
+        .as_deref()
+        .with_context(|| format!("版本 {} 缺少发布时间", wire.id))
+        .and_then(|value| {
+            OffsetDateTime::parse(value, &Rfc3339)
+                .with_context(|| format!("无法解析版本 {} 的发布时间 {value}", wire.id))
+        })?;
+    let version = version_name(&wire);
+    let (game_versions, loaders) = split_game_versions(wire.game_versions);
+    let relation = wire.dependencies.into_iter().filter_map(|dependency| {
+        Some(Relation {
+            project: ProjectRef::new(ProviderId::CurseForge, dependency.mod_id.to_string()),
+            version: None,
+            kind: relation_kind(dependency.relation_type)?,
+        })
+    });
+    let sha1 = wire
+        .hashes
+        .iter()
+        .find(|hash| hash.algo == HASH_SHA1)
+        .map(|hash| hash.value.clone());
+    let files = vec![PackageFile {
+        filename: wire.file_name,
+        url: wire.download_url,
+        primary: true,
+        size: wire.file_length,
+        sha1,
+        sha512: None,
+    }];
+
+    Ok(ProjectVersion {
+        project: ProjectRef::new(ProviderId::CurseForge, wire.mod_id.to_string()),
+        id: wire.id.to_string(),
+        version,
+        channel: channel(wire.release_type),
+        published,
+        game_versions,
+        loaders,
+        relations: relation.collect(),
+        files,
+    })
+}
+
+#[derive(Deserialize)]
+struct Envelope<T> {
+    data: T,
+}
+
+#[derive(Deserialize)]
+struct Page<T> {
+    data: Vec<T>,
+    #[serde(default)]
+    pagination: Option<WirePagination>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WirePagination {
+    #[serde(default)]
+    total_count: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireMod {
+    id: u64,
+    name: String,
+    slug: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    class_id: Option<u32>,
+    #[serde(default)]
+    download_count: u64,
+    #[serde(default)]
+    logo: Option<WireAsset>,
+}
+
+impl WireMod {
+    fn into_summary(self) -> Option<ProjectSummary> {
+        let kind = content_type(self.class_id?)?;
+        let page_url = page_url(kind, &self.slug);
+        Some(ProjectSummary {
+            project: ProjectRef::new(ProviderId::CurseForge, self.id.to_string()),
+            slug: self.slug,
+            page_url,
+            name: self.name,
+            description: self.summary,
+            icon_url: self.logo.and_then(|logo| logo.thumbnail_url),
+            kind,
+            downloads: self.download_count,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireAsset {
+    #[serde(default)]
+    thumbnail_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireCategory {
+    id: u32,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireFile {
+    id: u64,
+    mod_id: u64,
+    #[serde(default)]
+    display_name: String,
+    file_name: String,
+    #[serde(default)]
+    release_type: u8,
+    #[serde(default)]
+    file_date: Option<String>,
+    #[serde(default)]
+    file_length: u64,
+    #[serde(default)]
+    download_url: Option<String>,
+    #[serde(default)]
+    game_versions: Vec<String>,
+    #[serde(default)]
+    hashes: Vec<WireHash>,
+    #[serde(default)]
+    dependencies: Vec<WireDependency>,
+}
+
+#[derive(Deserialize)]
+struct WireHash {
+    value: String,
+    algo: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireDependency {
+    mod_id: u64,
+    relation_type: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireFingerprints {
+    #[serde(default)]
+    exact_matches: Vec<WireFingerprintMatch>,
+}
+
+#[derive(Deserialize)]
+struct WireFingerprintMatch {
+    /// 指纹本身。
+    id: u32,
+    file: WireFile,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    fn wire_file() -> WireFile {
+        WireFile {
+            id: 42,
+            mod_id: 7,
+            display_name: "1.0.0".to_string(),
+            file_name: "example-1.0.0.jar".to_string(),
+            release_type: 2,
+            file_date: Some("2024-05-01T00:00:00Z".to_string()),
+            file_length: 123,
+            download_url: Some("https://example.com/example.jar".to_string()),
+            game_versions: vec!["1.20.1".to_string(), "Fabric".to_string()],
+            hashes: vec![
+                WireHash {
+                    value: "md5".to_string(),
+                    algo: 2,
+                },
+                WireHash {
+                    value: "aa".to_string(),
+                    algo: 1,
+                },
+            ],
+            dependencies: vec![WireDependency {
+                mod_id: 9,
+                relation_type: 3,
+            }],
+        }
+    }
+
+    #[test]
+    fn file_becomes_a_version_with_split_game_versions() {
+        let version = to_version(wire_file()).unwrap();
+
+        assert_eq!(version.project.id, "7");
+        assert_eq!(version.id, "42");
+        assert_eq!(version.channel, Channel::Beta);
+        assert_eq!(version.game_versions, ["1.20.1"]);
+        assert_eq!(version.loaders, [Loader::Fabric]);
+        assert_eq!(version.relations[0].project.id, "9");
+        assert_eq!(version.relations[0].kind, RelationKind::Required);
+        assert_eq!(version.primary_file().unwrap().sha1.as_deref(), Some("aa"));
+    }
+
+    #[test]
+    fn identification_ignores_dependencies_and_publish_date() {
+        let mut wire = wire_file();
+        wire.file_date = None;
+
+        let identified = identified(wire);
+
+        assert_eq!(identified.project.id, "7");
+        assert_eq!(identified.version, "1.0.0");
+    }
+
+    #[test]
+    fn loaders_map_to_mod_loader_types() {
+        assert_eq!(loader_type(Loader::Fabric), Some(4));
+        assert_eq!(loader_type(Loader::NeoForge), Some(6));
+        assert_eq!(loader_type(Loader::Rift), None);
+        assert_eq!(loader_from_name("NeoForge"), Some(Loader::NeoForge));
+        assert_eq!(loader_from_name("4"), None);
+    }
+
+    #[test]
+    fn class_ids_round_trip() {
+        for kind in [
+            ContentType::Mod,
+            ContentType::ResourcePack,
+            ContentType::ShaderPack,
+        ] {
+            assert_eq!(content_type(class_id(kind)), Some(kind));
+        }
+        assert_eq!(content_type(4471), None);
+    }
+
+    #[test]
+    fn murmur2_matches_the_reference_implementation() {
+        // 参考值由 MurmurHash2 的参考 C 实现（seed 1）算出；输入已去掉空白。
+        assert_eq!(fingerprint_of(b""), 0x5bd1_5e36);
+        assert_eq!(fingerprint_of(b"a"), 0x2550_b18c);
+        assert_eq!(fingerprint_of(b"abc"), 0x60a4_fcc1);
+        assert_eq!(fingerprint_of(b"abcd"), 0xc93f_7a16);
+        assert_eq!(fingerprint_of(b"helloworld"), 0xa85c_bded);
+    }
+
+    #[test]
+    fn fingerprint_ignores_whitespace_bytes() {
+        assert_eq!(fingerprint_of(b"a b\tc\nd\re"), fingerprint_of(b"abcde"));
+    }
+
+    fn fingerprint_of(data: &[u8]) -> u32 {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "dmcl-content-fingerprint-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, data).unwrap();
+        let fingerprint = fingerprint_in(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        fingerprint
+    }
+}

@@ -8,7 +8,7 @@ use zip::ZipArchive;
 use super::icon::IconSpec;
 use super::{non_empty, read_text, ParsedMod, MAX_META_BYTES};
 use crate::local::mods::meta::ParsedMeta;
-use crate::model::ModLoader;
+use crate::model::Loader;
 
 #[derive(Deserialize)]
 struct FabricModJson {
@@ -31,7 +31,7 @@ pub(crate) fn parse(archive: &mut ZipArchive<File>) -> Option<ParsedMod> {
 
     Some(ParsedMod {
         meta: ParsedMeta {
-            loader: Some(ModLoader::Fabric),
+            loader: Some(Loader::Fabric),
             id: Some(id),
             name,
             version: non_empty(json.version),

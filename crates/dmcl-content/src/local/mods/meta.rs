@@ -1,11 +1,11 @@
 //! 模组元数据里与展示相关的字段。
 
-use crate::model::ModLoader;
+use crate::model::Loader;
 
 /// 一个加载器格式解析出的展示信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedMeta {
-    pub(crate) loader: Option<ModLoader>,
+    pub(crate) loader: Option<Loader>,
     /// 元数据里的模组 id；只有 FML 服务或 coremod 清单标记时没有。
     pub(crate) id: Option<String>,
     /// 显示名；元数据没有提供时回退到 `id`。

@@ -5,11 +5,11 @@ use std::fs::File;
 use zip::ZipArchive;
 
 use super::{read_text, xforge, ParsedMod, MAX_META_BYTES};
-use crate::model::ModLoader;
+use crate::model::Loader;
 
 pub(crate) fn parse(archive: &mut ZipArchive<File>) -> Vec<ParsedMod> {
     let Some(text) = read_text(archive, "META-INF/neoforge.mods.toml", MAX_META_BYTES) else {
         return Vec::new();
     };
-    xforge::parse(&text, ModLoader::NeoForge)
+    xforge::parse(&text, Loader::NeoForge)
 }

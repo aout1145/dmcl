@@ -6,7 +6,7 @@ use sha1::{Digest, Sha1};
 
 use super::meta::ParsedMeta;
 use super::{parse, scan};
-use crate::model::ModLoader;
+use crate::model::Loader;
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -71,7 +71,7 @@ fn fabric_metadata_keeps_display_fields_only() {
 
     assert_eq!(metas.len(), 1);
     let meta = &metas[0];
-    assert_eq!(meta.loader, Some(ModLoader::Fabric));
+    assert_eq!(meta.loader, Some(Loader::Fabric));
     assert_eq!(meta.id.as_deref(), Some("example"));
     assert_eq!(meta.name, "Example");
     assert_eq!(meta.version.as_deref(), Some("1.2.3"));
@@ -215,7 +215,7 @@ fn forge_metadata_reads_multiple_mods() {
         .iter()
         .find(|meta| meta.id.as_deref() == Some("alpha"))
         .expect("alpha");
-    assert_eq!(alpha.loader, Some(ModLoader::Forge));
+    assert_eq!(alpha.loader, Some(Loader::Forge));
     assert_eq!(alpha.name, "Alpha");
     assert_eq!(alpha.version.as_deref(), Some("1.0.0"));
     assert_eq!(alpha.description.as_deref(), Some("First"));
@@ -238,7 +238,7 @@ fn neoforge_file_uses_neoforge_loader() {
     let metas = parse_entries(&[("META-INF/neoforge.mods.toml", toml.as_bytes())]);
 
     assert_eq!(metas.len(), 1);
-    assert_eq!(metas[0].loader, Some(ModLoader::NeoForge));
+    assert_eq!(metas[0].loader, Some(Loader::NeoForge));
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn forge_file_with_neoforge_dependency_is_marked_neoforge() {
     "#;
     let metas = parse_entries(&[("META-INF/mods.toml", toml.as_bytes())]);
 
-    assert_eq!(metas[0].loader, Some(ModLoader::NeoForge));
+    assert_eq!(metas[0].loader, Some(Loader::NeoForge));
 }
 
 #[test]
@@ -279,7 +279,7 @@ fn legacy_info_fills_missing_forge_fields() {
 
     assert_eq!(metas.len(), 1);
     let meta = &metas[0];
-    assert_eq!(meta.loader, Some(ModLoader::Forge));
+    assert_eq!(meta.loader, Some(Loader::Forge));
     assert_eq!(meta.name, "Legacy Name");
     assert_eq!(meta.description.as_deref(), Some("Old description"));
     assert_eq!(meta.version.as_deref(), Some("1.7.10-1.0"));
@@ -296,7 +296,7 @@ fn legacy_info_accepts_the_mod_list_object() {
 
     assert_eq!(metas.len(), 1);
     assert_eq!(metas[0].id.as_deref(), Some("old"));
-    assert_eq!(metas[0].loader, Some(ModLoader::Forge));
+    assert_eq!(metas[0].loader, Some(Loader::Forge));
 }
 
 #[test]
@@ -326,7 +326,7 @@ fn quilt_metadata_keeps_display_fields_only() {
 
     assert_eq!(metas.len(), 1);
     let meta = &metas[0];
-    assert_eq!(meta.loader, Some(ModLoader::Quilt));
+    assert_eq!(meta.loader, Some(Loader::Quilt));
     assert_eq!(meta.id.as_deref(), Some("qmod"));
     assert_eq!(meta.name, "Quilt Mod");
     assert_eq!(meta.version.as_deref(), Some("1.0.0"));
@@ -344,12 +344,8 @@ fn multi_loader_jar_returns_one_meta_per_format() {
     ]);
 
     assert_eq!(metas.len(), 2);
-    assert!(metas
-        .iter()
-        .any(|meta| meta.loader == Some(ModLoader::Fabric)));
-    assert!(metas
-        .iter()
-        .any(|meta| meta.loader == Some(ModLoader::Forge)));
+    assert!(metas.iter().any(|meta| meta.loader == Some(Loader::Fabric)));
+    assert!(metas.iter().any(|meta| meta.loader == Some(Loader::Forge)));
 }
 
 #[test]
@@ -363,7 +359,7 @@ fn fml_service_provider_without_metadata_is_a_forge_mod() {
     );
 
     assert_eq!(metas.len(), 1);
-    assert_eq!(metas[0].loader, Some(ModLoader::Forge));
+    assert_eq!(metas[0].loader, Some(Loader::Forge));
     assert_eq!(metas[0].id, None);
     assert_eq!(metas[0].name, "renamed");
 }
@@ -380,7 +376,7 @@ fn coremod_manifest_marker_is_a_forge_mod() {
         );
 
         assert_eq!(metas.len(), 1, "{manifest}");
-        assert_eq!(metas[0].loader, Some(ModLoader::Forge));
+        assert_eq!(metas[0].loader, Some(Loader::Forge));
         assert_eq!(metas[0].name, "coremod");
     }
 }
@@ -400,7 +396,7 @@ fn optifine_version_comes_from_the_jar_not_the_file_name() {
 
     assert_eq!(metas.len(), 1);
     let meta = &metas[0];
-    assert_eq!(meta.loader, Some(ModLoader::Forge));
+    assert_eq!(meta.loader, Some(Loader::Forge));
     assert_eq!(meta.id.as_deref(), Some("optifine"));
     assert_eq!(meta.name, "OptiFine");
     assert_eq!(meta.version.as_deref(), Some("1.12.2_HD_U_G5"));
@@ -555,7 +551,7 @@ async fn scan_lists_top_level_jar_files_with_sha1() {
 
     let a = &scanned[0];
     assert_eq!(a.entries[0].id.as_deref(), Some("a"));
-    assert_eq!(a.entries[0].loader, Some(ModLoader::Fabric));
+    assert_eq!(a.entries[0].loader, Some(Loader::Fabric));
     let expected = hex::encode(Sha1::digest(std::fs::read(&a.path).unwrap()));
     assert_eq!(a.sha1, expected);
 

@@ -16,7 +16,7 @@ use zip::ZipArchive;
 
 use super::meta::ParsedMeta;
 use crate::local::read_entry;
-use crate::model::ModLoader;
+use crate::model::Loader;
 
 /// 单个元数据文件允许的最大解压大小。
 const MAX_META_BYTES: u64 = 4 * 1024 * 1024;
@@ -56,16 +56,13 @@ pub(crate) fn parse(path: &Path) -> Vec<ParsedMeta> {
         parsed.retain(|mod_meta| !is_optifine_meta(mod_meta));
         parsed.push(meta);
     } else if !declarations.is_empty() {
-        let has_forge_meta = parsed.iter().any(|parsed| {
-            matches!(
-                parsed.meta.loader,
-                Some(ModLoader::Forge | ModLoader::NeoForge)
-            )
-        });
+        let has_forge_meta = parsed
+            .iter()
+            .any(|parsed| matches!(parsed.meta.loader, Some(Loader::Forge | Loader::NeoForge)));
         if !has_forge_meta {
             let generic = file_stem(path).map(|name| ParsedMod {
                 meta: ParsedMeta {
-                    loader: Some(ModLoader::Forge),
+                    loader: Some(Loader::Forge),
                     id: None,
                     name,
                     version: None,
@@ -102,7 +99,7 @@ fn file_stem(path: &Path) -> Option<String> {
 
 /// 从 `mods.toml` / `mcmod.info` 解析出的 OptiFine 条目。
 fn is_optifine_meta(meta: &ParsedMod) -> bool {
-    meta.meta.loader == Some(ModLoader::Forge)
+    meta.meta.loader == Some(Loader::Forge)
         && meta
             .meta
             .id

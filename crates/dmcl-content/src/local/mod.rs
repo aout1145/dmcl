@@ -1,6 +1,6 @@
 //! 本地内容扫描。
 //!
-//! 扫描只产出展示信息；依赖、冲突和可选建议一律来自在线版本。
+//! 扫描只产出展示信息；依赖关系来自在线版本。
 
 pub mod mods;
 mod packs;
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use zip::ZipArchive;
 
-use crate::model::{ContentType, ModLoader};
+use crate::model::{ContentType, Loader};
 
 /// 一个内容文件及其解析结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +25,19 @@ pub struct LocalContent {
     pub entries: Vec<LocalEntry>,
 }
 
+impl LocalContent {
+    /// 文件名以 `.disabled` 结尾：已经停用的旧备份，仍然展示。
+    pub fn disabled(&self) -> bool {
+        is_disabled(&self.path)
+    }
+}
+
+/// 路径是不是一个停用的 `.disabled` 备份。
+pub fn is_disabled(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().ends_with(".disabled"))
+}
+
 /// 从文件元数据里读到的展示信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalEntry {
@@ -33,7 +46,7 @@ pub struct LocalEntry {
     pub name: String,
     pub version: Option<String>,
     /// 本地元数据声明的加载器格式；资源包、光影和不依赖 Forge 的 OptiFine 没有。
-    pub loader: Option<ModLoader>,
+    pub loader: Option<Loader>,
     pub description: Option<String>,
     pub icon: Option<Vec<u8>>,
 }

@@ -9,14 +9,16 @@ use async_trait::async_trait;
 use dmcl_mirror::{RequestOptions, Source};
 use serde::Deserialize;
 use serde_json::json;
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
 
 use super::{
-    encode_component, json_array, Category, IdentifiedFile, Provider, SearchPage, SearchQuery,
-    Sort, VersionFilter,
+    encode_component, json_array, Category, HashMatch, Provider, SearchPage, SearchQuery, Sort,
+    VersionFilter,
 };
 use crate::model::{
-    Channel, ContentType, HashKind, Loader, PackageFile, ProjectRef, ProjectSummary,
-    ProjectVersion, ProviderId, Relation, RelationKind,
+    Channel, ContentType, HashKind, IdentifiedVersion, Loader, PackageFile, ProjectRef,
+    ProjectSummary, ProjectVersion, ProviderId, Relation, RelationKind,
 };
 
 const BASE: &str = "https://api.modrinth.com/v2";
@@ -74,17 +76,38 @@ impl Modrinth {
     }
 
     async fn convert_version(&self, wire: WireVersion) -> Result<ProjectVersion> {
+        let published = wire
+            .date_published
+            .as_deref()
+            .with_context(|| format!("版本 {} 缺少发布时间", wire.id))
+            .and_then(|value| {
+                OffsetDateTime::parse(value, &Rfc3339)
+                    .with_context(|| format!("无法解析版本 {} 的发布时间 {value}", wire.id))
+            })?;
         let relations = self.relations(wire.dependencies).await?;
         Ok(ProjectVersion {
             project: ProjectRef::new(ProviderId::Modrinth, wire.project_id),
             id: wire.id,
             version: wire.version_number,
             channel: channel(&wire.version_type),
+            published,
             game_versions: wire.game_versions,
-            loaders: wire.loaders,
+            loaders: wire
+                .loaders
+                .iter()
+                .filter_map(|loader| loader_from_tag(loader))
+                .collect(),
             relations,
             files: wire.files.into_iter().map(PackageFile::from).collect(),
         })
+    }
+}
+
+/// 识别只需要项目归属和版本号，不解析依赖、发布时间和文件列表。
+fn identified(wire: WireVersion) -> IdentifiedVersion {
+    IdentifiedVersion {
+        project: ProjectRef::new(ProviderId::Modrinth, wire.project_id),
+        version: wire.version_number,
     }
 }
 
@@ -95,8 +118,8 @@ impl Provider for Modrinth {
         if let Some(game_version) = &query.game_version {
             facets.push(vec![format!("versions:{game_version}")]);
         }
-        if let Some(loader) = &query.loader {
-            facets.push(vec![format!("categories:{loader}")]);
+        if let Some(loader) = query.loader {
+            facets.push(vec![format!("categories:{}", loader_tag(loader))]);
         }
         if let Some(category) = &query.category {
             facets.push(vec![format!("categories:{category}")]);
@@ -147,8 +170,8 @@ impl Provider for Modrinth {
             let values = json_array(std::slice::from_ref(game_version));
             params.push(format!("game_versions={}", encode_component(&values)));
         }
-        if let Some(loader) = &filter.loader {
-            let values = json_array(std::slice::from_ref(loader));
+        if let Some(loader) = filter.loader {
+            let values = json_array(&[loader_tag(loader).to_string()]);
             params.push(format!("loaders={}", encode_component(&values)));
         }
         let mut url = format!("{BASE}/project/{}/version", encode_component(project));
@@ -157,7 +180,14 @@ impl Provider for Modrinth {
             url.push_str(&params.join("&"));
         }
 
-        let versions: Vec<WireVersion> = self.source.fetch_json(&url).await?;
+        let mut versions: Vec<WireVersion> = self.source.fetch_json(&url).await?;
+        // 平台通常按发布时间从新到旧返回，但不做保证；本地再排一次，和 CurseForge 一致。
+        versions.sort_by(|left, right| {
+            right
+                .date_published
+                .cmp(&left.date_published)
+                .then_with(|| right.id.cmp(&left.id))
+        });
         let limit = filter.limit.max(1) as usize;
         let mut out = Vec::with_capacity(versions.len().min(limit));
         for version in versions {
@@ -216,10 +246,7 @@ impl Provider for Modrinth {
                     .iter()
                     .any(|value| value == project_type(kind))
             })
-            .map(|tag| Loader {
-                id: tag.name.clone(),
-                name: tag.name,
-            })
+            .filter_map(|tag| loader_from_tag(&tag.name))
             .collect())
     }
 
@@ -227,7 +254,7 @@ impl Provider for Modrinth {
         HashKind::Sha1
     }
 
-    async fn identify(&self, hashes: &[String]) -> Result<Vec<IdentifiedFile>> {
+    async fn identify(&self, hashes: &[String]) -> Result<Vec<HashMatch>> {
         if hashes.is_empty() {
             return Ok(Vec::new());
         }
@@ -241,9 +268,9 @@ impl Provider for Modrinth {
 
         let mut out = Vec::with_capacity(found.len());
         for (hash, version) in found {
-            out.push(IdentifiedFile {
+            out.push(HashMatch {
                 hash,
-                version: self.convert_version(version).await?,
+                version: identified(version),
             });
         }
         Ok(out)
@@ -278,6 +305,30 @@ fn sort_index(sort: Sort) -> &'static str {
         Sort::Downloads => "downloads",
         Sort::Updated => "updated",
     }
+}
+
+/// 加载器在 Modrinth 的 tag。
+fn loader_tag(loader: Loader) -> &'static str {
+    match loader {
+        Loader::Fabric => "fabric",
+        Loader::Quilt => "quilt",
+        Loader::Forge => "forge",
+        Loader::NeoForge => "neoforge",
+        Loader::LiteLoader => "liteloader",
+        Loader::Rift => "rift",
+    }
+}
+
+fn loader_from_tag(value: &str) -> Option<Loader> {
+    Some(match value.to_ascii_lowercase().as_str() {
+        "fabric" => Loader::Fabric,
+        "quilt" => Loader::Quilt,
+        "forge" => Loader::Forge,
+        "neoforge" => Loader::NeoForge,
+        "liteloader" => Loader::LiteLoader,
+        "rift" => Loader::Rift,
+        _ => return None,
+    })
 }
 
 fn channel(value: &str) -> Channel {
@@ -321,9 +372,11 @@ struct WireHit {
 impl WireHit {
     fn into_summary(self) -> Option<ProjectSummary> {
         let kind = content_type(&self.project_type)?;
+        let page_url = page_url(kind, &self.slug);
         Some(ProjectSummary {
             project: ProjectRef::new(ProviderId::Modrinth, self.project_id),
-            page_url: page_url(kind, &self.slug),
+            slug: self.slug,
+            page_url,
             name: self.title,
             description: self.description,
             icon_url: self.icon_url,
@@ -350,9 +403,11 @@ struct WireProject {
 impl WireProject {
     fn into_summary(self) -> Option<ProjectSummary> {
         let kind = content_type(&self.project_type)?;
+        let page_url = page_url(kind, &self.slug);
         Some(ProjectSummary {
             project: ProjectRef::new(ProviderId::Modrinth, self.id),
-            page_url: page_url(kind, &self.slug),
+            slug: self.slug,
+            page_url,
             name: self.title,
             description: self.description,
             icon_url: self.icon_url,
@@ -369,6 +424,8 @@ struct WireVersion {
     version_number: String,
     #[serde(default)]
     version_type: String,
+    #[serde(default)]
+    date_published: Option<String>,
     #[serde(default)]
     game_versions: Vec<String>,
     #[serde(default)]
@@ -455,6 +512,7 @@ mod tests {
             project_id: "project".to_string(),
             version_number: "1.0.0".to_string(),
             version_type: "beta".to_string(),
+            date_published: Some("2024-01-01T00:00:00Z".to_string()),
             game_versions: vec!["1.20.1".to_string()],
             loaders: vec!["fabric".to_string()],
             dependencies,
@@ -517,6 +575,21 @@ mod tests {
         assert_eq!(version.relations.len(), 2);
         assert_eq!(version.relations[0].kind, RelationKind::Bundled);
         assert_eq!(version.relations[1].kind, RelationKind::Optional);
+    }
+
+    #[test]
+    fn identification_ignores_dependencies_and_publish_date() {
+        let mut wire = wire_version(vec![WireDependency {
+            version_id: Some("dep-version".to_string()),
+            project_id: None,
+            dependency_type: "required".to_string(),
+        }]);
+        wire.date_published = None;
+
+        let identified = identified(wire);
+
+        assert_eq!(identified.project.id, "project");
+        assert_eq!(identified.version, "1.0.0");
     }
 
     #[test]

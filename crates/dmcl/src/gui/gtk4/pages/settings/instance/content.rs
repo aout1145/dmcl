@@ -2,21 +2,23 @@
 //!
 //! 模组、资源包、光影共用这一个页面，由 [`ContentType`] 决定目录、文件后缀和文案。
 //! 载入时扫描本地文件、按哈希识别版本并批量取项目摘要，列表出现时名称、描述和版本已经
-//! 就绪；图标在行进入视口附近后分块下载。清单命中的依赖单独显示在最下面。内容目录用 notify
+//! 就绪；图标在行进入视口附近后分块下载。内容目录用 notify
 //! 监听，增删文件后自动重扫；分类显示时才扫描，jar 解析、图标解码和在线请求都在后台进行，
 //! 避免阻塞主线程。关闭版本隔离时只管理共享的根目录，页面顶部提示未开启，开启后可使用
 //! 完整功能。
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dmcl_content::provider::curseforge::{CurseForge, CURSEFORGE_API_KEY};
 use dmcl_content::provider::modrinth::Modrinth;
+use dmcl_content::provider::Provider;
 use dmcl_content::{
-    local, ContentManager, ContentType, InstalledContent, LocalContent, Manifest, ModLoader,
-    ProjectRef, ProjectSummary, ProviderId, Providers,
+    contents, ContentType, InstalledContent, Loader, LocalContent, ProjectRef, ProjectSummary,
+    ProviderId, Providers,
 };
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mirror::Source;
@@ -43,8 +45,8 @@ const RELOAD_DELAY: Duration = Duration::from_millis(200);
 /// 在线图标缓存：URL → 图标字节；只缓存成功的结果。
 type IconCache = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 
-/// 还在等在线信息的行：`(是否依赖, 组内下标)`。
-type RowKey = (bool, usize);
+/// 还在等在线信息的行下标。
+type RowKey = usize;
 
 /// 图标预取范围：视口上下各多半屏，更远的等滚到附近再取。
 const ICON_PREFETCH_SCREENS: f32 = 0.5;
@@ -92,7 +94,6 @@ pub(crate) enum ContentMsg {
     /// 某一行在线图标取回；名称、描述和版本早已就绪，只替换图标。
     RowIconUpdate {
         generation: u64,
-        deps: bool,
         index: usize,
         icon: gdk::Texture,
         icon_digest: u64,
@@ -101,11 +102,10 @@ pub(crate) enum ContentMsg {
     Renamed(String),
 }
 
-/// 两个分组的结果：用户内容与依赖。
+/// 一次扫描的结果，行已经按展示顺序排好。
 #[derive(Debug)]
 pub(crate) struct Rows {
-    user: Vec<ContentRowInit>,
-    deps: Vec<ContentRowInit>,
+    items: Vec<ContentRowInit>,
 }
 
 pub(crate) struct ContentPage {
@@ -117,7 +117,7 @@ pub(crate) struct ContentPage {
     game_dir: PathBuf,
     /// 版本隔离是否开启；关闭时只能管理共享目录，依赖 MC 版本的功能不可用。
     isolated: bool,
-    manager: Arc<ContentManager>,
+    providers: Arc<Providers>,
     source: Source,
     /// 已下载的在线图标，按 URL 缓存。
     icons: IconCache,
@@ -126,7 +126,6 @@ pub(crate) struct ContentPage {
     /// 视口附近的行变化时唤醒图标任务。
     icon_notify: Arc<Notify>,
     items: FactoryVecDeque<ContentRow>,
-    deps: FactoryVecDeque<ContentRow>,
     /// 页面当前是否显示；隐藏时忽略后台触发的重扫。
     visible: bool,
     /// 首次扫描还没完成；列表为空时用它显示载入状态。
@@ -176,9 +175,6 @@ impl SimpleComponent for ContentPage {
                 add_named[Some("list")] = &adw::PreferencesPage {
                     #[local_ref]
                     items_group -> adw::PreferencesGroup {},
-
-                    #[local_ref]
-                    deps_group -> adw::PreferencesGroup {},
                 },
 
                 add_named[Some("loading")] = &gtk::Box {
@@ -207,12 +203,9 @@ impl SimpleComponent for ContentPage {
                 },
 
                 #[watch]
-                set_visible_child_name: if model.loading
-                    && model.items.is_empty()
-                    && model.deps.is_empty()
-                {
+                set_visible_child_name: if model.loading && model.items.is_empty() {
                     "loading"
-                } else if model.items.is_empty() && model.deps.is_empty() {
+                } else if model.items.is_empty() {
                     "empty"
                 } else {
                     "list"
@@ -230,10 +223,17 @@ impl SimpleComponent for ContentPage {
         let (game_dir, isolated) = effective_game_dir(&config, &init.root_path, &init.name);
 
         let source = config.read().download_source();
-        let manager = Arc::new(ContentManager::new(Providers::new(vec![(
+        let mut entries: Vec<(ProviderId, Arc<dyn Provider>)> = vec![(
             ProviderId::Modrinth,
             Arc::new(Modrinth::new(source.clone())),
-        )])));
+        )];
+        if let Some(api_key) = CURSEFORGE_API_KEY {
+            entries.push((
+                ProviderId::CurseForge,
+                Arc::new(CurseForge::new(source.clone(), api_key)),
+            ));
+        }
+        let providers = Arc::new(Providers::new(entries));
 
         let open_folder = gtk::Button::builder()
             .icon_name("folder-open-symbolic")
@@ -252,14 +252,6 @@ impl SimpleComponent for ContentPage {
             .header_suffix(&open_folder)
             .build();
         let items = FactoryVecDeque::builder().launch(group).detach();
-        let deps = FactoryVecDeque::builder()
-            .launch(
-                adw::PreferencesGroup::builder()
-                    .title("依赖")
-                    .description("由 dmcl 作为依赖安装的文件")
-                    .build(),
-            )
-            .detach();
 
         let isolation_banner = adw::Banner::builder()
             .title("版本隔离未开启，开启后可使用完整功能。")
@@ -272,13 +264,12 @@ impl SimpleComponent for ContentPage {
             spec,
             game_dir,
             isolated,
-            manager,
+            providers,
             source,
             icons: Arc::new(Mutex::new(HashMap::new())),
             priority: Arc::new(Mutex::new(VecDeque::new())),
             icon_notify: Arc::new(Notify::new()),
             items,
-            deps,
             visible: false,
             loading: true,
             stale: true,
@@ -288,8 +279,6 @@ impl SimpleComponent for ContentPage {
             reload_task: None,
         };
         let items_group = model.items.widget();
-        let deps_group = model.deps.widget();
-        deps_group.set_visible(false);
         let widgets = view_output!();
 
         // 滚动时重算视口附近的行，图标只取这些行。
@@ -371,7 +360,6 @@ impl SimpleComponent for ContentPage {
             ContentMsg::ViewportChanged => self.refresh_priority(),
             ContentMsg::RowIconUpdate {
                 generation,
-                deps,
                 index,
                 icon,
                 icon_digest,
@@ -379,9 +367,9 @@ impl SimpleComponent for ContentPage {
                 if generation != self.generation {
                     return;
                 }
-                let factory = if deps { &self.deps } else { &self.items };
-                if index < factory.len() {
-                    factory.send(index, ContentRowMsg::Icon { icon, icon_digest });
+                if index < self.items.len() {
+                    self.items
+                        .send(index, ContentRowMsg::Icon { icon, icon_digest });
                 }
             }
             ContentMsg::Renamed(name) => {
@@ -413,17 +401,18 @@ impl ContentPage {
         let concurrency = self.config.read().download.max_connections.max(1);
         let game_dir = self.game_dir.clone();
         let spec = self.spec;
-        let manager = Arc::clone(&self.manager);
+        let providers = Arc::clone(&self.providers);
         let source = self.source.clone();
         let icons = Arc::clone(&self.icons);
         let priority = Arc::clone(&self.priority);
         let notify = Arc::clone(&self.icon_notify);
-        let manifest_file = manifest_path(&self.root_path, &self.name, spec.kind);
         let sender = sender.clone();
 
         let task = relm4::spawn(async move {
-            let contents = match local::scan(&game_dir, spec.kind).await {
-                Ok(contents) => contents,
+            // 哈希识别和项目摘要在载入阶段一次取完；列表出现时名称、描述和版本已是最终值，
+            // 只有图标随后按可视范围补。
+            let installed = match contents::scan(&game_dir, spec.kind, &providers).await {
+                Ok(installed) => installed,
                 Err(err) => {
                     let _ = sender.input_sender().send(ContentMsg::Loaded {
                         generation,
@@ -432,48 +421,26 @@ impl ContentPage {
                     return;
                 }
             };
-
-            // 哈希识别和项目摘要在载入阶段一次取完；列表出现时名称、描述和版本已是最终值，
-            // 只有图标随后按可视范围补。
-            let manifest = load_manifest(&manifest_file);
-            let installed = manager.identify(contents, &manifest).await;
-            let summaries = load_summaries(&manager, &installed).await;
+            let summaries = load_summaries(&providers, &installed).await;
 
             let mut entries = Vec::with_capacity(installed.len());
             let mut icon_urls = HashMap::new();
-            let mut user_index = 0;
-            let mut deps_index = 0;
-            for item in installed {
-                let index = if item.managed {
-                    let index = deps_index;
-                    deps_index += 1;
-                    index
-                } else {
-                    let index = user_index;
-                    user_index += 1;
-                    index
-                };
+            for (index, item) in installed.into_iter().enumerate() {
                 let summary = item
-                    .identified
-                    .as_ref()
+                    .primary()
                     .and_then(|version| summaries.get(&version.project))
                     .cloned();
-                let version = item
-                    .identified
-                    .as_ref()
-                    .map(|version| version.version.clone());
+                let version = item.primary().map(|version| version.version.clone());
                 if let Some(url) = summary
                     .as_ref()
                     .and_then(|summary| summary.icon_url.clone())
                 {
-                    icon_urls.insert((item.managed, index), url);
+                    icon_urls.insert(index, url);
                 }
                 entries.push(ContentEntry::from_content(
                     &item.content,
-                    item.managed,
                     summary.as_ref(),
                     version.as_deref(),
-                    None,
                     spec.icon_name,
                 ));
             }
@@ -524,8 +491,7 @@ impl ContentPage {
                     .input_sender()
                     .send(ContentMsg::RowIconUpdate {
                         generation,
-                        deps: key.0,
-                        index: key.1,
+                        index: key,
                         icon,
                         icon_digest,
                     })
@@ -546,29 +512,17 @@ impl ContentPage {
                     .zip(inits)
                     .all(|(row, init)| row.same_as(init))
         };
-        if unchanged(&self.items, &rows.user) && unchanged(&self.deps, &rows.deps) {
+        if unchanged(&self.items, &rows.items) {
             return;
         }
 
-        let Rows {
-            user,
-            deps: dependencies,
-        } = rows;
         {
             let mut guard = self.items.guard();
             guard.clear();
-            for row in user {
+            for row in rows.items {
                 guard.push_back(row);
             }
         }
-        {
-            let mut guard = self.deps.guard();
-            guard.clear();
-            for row in dependencies {
-                guard.push_back(row);
-            }
-        }
-        self.deps.widget().set_visible(!self.deps.is_empty());
         self.refresh_priority();
     }
 
@@ -585,19 +539,13 @@ impl ContentPage {
         let page_size = scrolled.vadjustment().page_size() as f32;
         let margin = page_size * ICON_PREFETCH_SCREENS;
         let mut nearby = VecDeque::new();
-        for (deps, group) in [(false, self.items.widget()), (true, self.deps.widget())] {
-            if !group.is_visible() {
-                continue;
-            }
-            let Some(list) = find_list_box(group.upcast_ref::<gtk::Widget>()) else {
-                continue;
-            };
+        if let Some(list) = find_list_box(self.items.widget().upcast_ref::<gtk::Widget>()) {
             let mut index = 0;
             let mut child = list.first_child();
             while let Some(row) = child {
                 if let Some(bounds) = row.compute_bounds(&scrolled) {
                     if bounds.y() < page_size + margin && bounds.y() + bounds.height() > -margin {
-                        nearby.push_back((deps, index));
+                        nearby.push_back(index);
                     }
                 }
                 index += 1;
@@ -674,29 +622,6 @@ fn effective_game_dir(config: &ConfigRef, root: &Path, name: &str) -> (PathBuf, 
     (dir, isolated)
 }
 
-/// `versions/<name>/.dmcl/content/<类型>.json`，每类内容各有一份依赖清单。
-fn manifest_path(root_path: &Path, version_name: &str, kind: ContentType) -> PathBuf {
-    version_dir(root_path, version_name)
-        .join(".dmcl")
-        .join("content")
-        .join(format!("{}.json", kind.dir()))
-}
-
-/// 读取依赖清单；文件不存在或解析失败时按空清单处理。
-fn load_manifest(path: &Path) -> Manifest {
-    match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|err| {
-            eprintln!("解析 {} 失败：{err}", path.display());
-            Manifest::default()
-        }),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Manifest::default(),
-        Err(err) => {
-            eprintln!("无法读取 {}：{err}", path.display());
-            Manifest::default()
-        }
-    }
-}
-
 /// 一个内容文件整理后的展示信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContentEntry {
@@ -705,11 +630,11 @@ pub(crate) struct ContentEntry {
     version: Option<String>,
     description: String,
     icon: Option<Vec<u8>>,
-    kinds: Vec<ModLoader>,
+    kinds: Vec<Loader>,
     /// 文件名：名称可能重复，用 tooltip 区分同名文件。
     tooltip: String,
-    /// 清单命中：由 dmcl 作为依赖安装。
-    managed: bool,
+    /// 文件名带 `.disabled`：停用的旧备份。
+    disabled: bool,
     /// 没有图标时的占位图标。
     icon_name: &'static str,
 }
@@ -717,10 +642,8 @@ pub(crate) struct ContentEntry {
 impl ContentEntry {
     fn from_content(
         content: &LocalContent,
-        managed: bool,
         summary: Option<&ProjectSummary>,
         online_version: Option<&str>,
-        online_icon: Option<&[u8]>,
         icon_name: &'static str,
     ) -> Self {
         let file_name = content
@@ -728,7 +651,7 @@ impl ContentEntry {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut kinds: Vec<ModLoader> = content
+        let mut kinds: Vec<Loader> = content
             .entries
             .iter()
             .filter_map(|entry| entry.loader)
@@ -773,8 +696,7 @@ impl ContentEntry {
             .map(str::to_string)
             .unwrap_or(fallback_description);
 
-        let local_icon = content.entries.iter().find_map(|entry| entry.icon.clone());
-        let icon = online_icon.map(<[u8]>::to_vec).or(local_icon);
+        let icon = content.entries.iter().find_map(|entry| entry.icon.clone());
 
         Self {
             title,
@@ -783,7 +705,7 @@ impl ContentEntry {
             icon,
             kinds,
             tooltip: file_name,
-            managed,
+            disabled: content.disabled(),
             icon_name,
         }
     }
@@ -829,8 +751,9 @@ pub(crate) struct ContentRowInit {
     icon: Option<gdk::Texture>,
     /// 图标字节的摘要：纹理每次重扫都会新建，用它判断内容有没有变化。
     icon_digest: u64,
-    kinds: Vec<ModLoader>,
+    kinds: Vec<Loader>,
     tooltip: String,
+    disabled: bool,
     icon_name: &'static str,
 }
 
@@ -843,7 +766,7 @@ impl ContentRowInit {
             icon,
             kinds,
             tooltip,
-            managed: _,
+            disabled,
             icon_name,
         } = entry;
         let (icon_digest, icon) = icon.map(decode_texture).unwrap_or((0, None));
@@ -855,6 +778,7 @@ impl ContentRowInit {
             icon_digest,
             kinds,
             tooltip,
+            disabled,
             icon_name,
         }
     }
@@ -908,14 +832,10 @@ fn decode_rows(entries: Vec<ContentEntry>) -> Vec<ContentRowInit> {
     })
 }
 
-/// 按依赖归属拆成两组并解码图标。
+/// 解码行图标。
 async fn decode_entries(entries: Vec<ContentEntry>) -> Result<Rows, String> {
-    relm4::spawn_blocking(move || {
-        let (user, deps) = entries.into_iter().partition(|entry| !entry.managed);
-        Rows {
-            user: decode_rows(user),
-            deps: decode_rows(deps),
-        }
+    relm4::spawn_blocking(move || Rows {
+        items: decode_rows(entries),
     })
     .await
     .map_err(|err| format!("图标解码任务崩溃：{err}"))
@@ -923,35 +843,18 @@ async fn decode_entries(entries: Vec<ContentEntry>) -> Result<Rows, String> {
 
 /// 按提供方批量取项目摘要；单个源失败时保留本地兜底。
 async fn load_summaries(
-    manager: &ContentManager,
+    providers: &Providers,
     installed: &[InstalledContent],
 ) -> HashMap<ProjectRef, ProjectSummary> {
-    let mut by_provider: BTreeMap<ProviderId, Vec<String>> = BTreeMap::new();
-    for item in installed {
-        let Some(version) = &item.identified else {
-            continue;
-        };
-        by_provider
-            .entry(version.project.provider)
-            .or_default()
-            .push(version.project.id.clone());
-    }
-
-    let mut summaries = HashMap::new();
-    for (provider_id, mut ids) in by_provider {
-        ids.sort();
-        ids.dedup();
-        let Some(provider) = manager.providers().get(provider_id) else {
-            continue;
-        };
-        let Ok(projects) = provider.projects(&ids).await else {
-            continue;
-        };
-        for project in projects {
-            summaries.insert(project.project.clone(), project);
-        }
-    }
-    summaries
+    let refs: Vec<ProjectRef> = installed
+        .iter()
+        .flat_map(|item| {
+            item.identified
+                .iter()
+                .map(|version| version.project.clone())
+        })
+        .collect();
+    providers.projects(&refs).await
 }
 
 /// 取一个在线图标，按 URL 缓存成功结果；失败返回 None。
@@ -992,8 +895,9 @@ pub(crate) struct ContentRow {
     description: String,
     icon: Option<gdk::Texture>,
     icon_digest: u64,
-    kinds: Vec<ModLoader>,
+    kinds: Vec<Loader>,
     tooltip: String,
+    disabled: bool,
     icon_name: &'static str,
 }
 
@@ -1004,6 +908,7 @@ impl ContentRow {
             && self.description == init.description
             && self.kinds == init.kinds
             && self.tooltip == init.tooltip
+            && self.disabled == init.disabled
             && self.icon_name == init.icon_name
             && self.icon_digest == init.icon_digest
     }
@@ -1077,28 +982,37 @@ impl FactoryComponent for ContentRow {
                 set_label: "Fabric",
                 add_css_class: "dmcl-content-badge",
                 set_valign: gtk::Align::Center,
-                set_visible: self.kinds.contains(&ModLoader::Fabric),
+                set_visible: self.kinds.contains(&Loader::Fabric),
             },
 
             add_suffix = &gtk::Label {
                 set_label: "Quilt",
                 add_css_class: "dmcl-content-badge",
                 set_valign: gtk::Align::Center,
-                set_visible: self.kinds.contains(&ModLoader::Quilt),
+                set_visible: self.kinds.contains(&Loader::Quilt),
             },
 
             add_suffix = &gtk::Label {
                 set_label: "Forge",
                 add_css_class: "dmcl-content-badge",
                 set_valign: gtk::Align::Center,
-                set_visible: self.kinds.contains(&ModLoader::Forge),
+                set_visible: self.kinds.contains(&Loader::Forge),
             },
 
             add_suffix = &gtk::Label {
                 set_label: "NeoForge",
                 add_css_class: "dmcl-content-badge",
                 set_valign: gtk::Align::Center,
-                set_visible: self.kinds.contains(&ModLoader::NeoForge),
+                set_visible: self.kinds.contains(&Loader::NeoForge),
+            },
+
+            add_suffix = &gtk::Label {
+                set_label: "已禁用",
+                add_css_class: "dmcl-content-badge",
+                add_css_class: "dim-label",
+                set_valign: gtk::Align::Center,
+                #[watch]
+                set_visible: self.disabled,
             },
         }
     }
@@ -1120,6 +1034,7 @@ impl FactoryComponent for ContentRow {
             icon_digest,
             kinds,
             tooltip,
+            disabled,
             icon_name,
         } = init;
         Self {
@@ -1129,6 +1044,7 @@ impl FactoryComponent for ContentRow {
             icon_digest,
             kinds,
             tooltip,
+            disabled,
             icon_name,
         }
     }
@@ -1293,7 +1209,7 @@ mod tests {
     use super::*;
     use dmcl_content::LocalEntry;
 
-    fn entry(loader: ModLoader, name: &str, description: Option<&str>) -> LocalEntry {
+    fn entry(loader: Loader, name: &str, description: Option<&str>) -> LocalEntry {
         LocalEntry {
             id: Some(name.to_lowercase()),
             name: name.to_string(),
@@ -1304,7 +1220,7 @@ mod tests {
         }
     }
 
-    fn versioned_entry(loader: ModLoader, name: &str, version: &str) -> LocalEntry {
+    fn versioned_entry(loader: Loader, name: &str, version: &str) -> LocalEntry {
         LocalEntry {
             version: Some(version.to_string()),
             ..entry(loader, name, None)
@@ -1337,19 +1253,19 @@ mod tests {
     }
 
     fn local_entry(content: &LocalContent) -> ContentEntry {
-        ContentEntry::from_content(content, false, None, None, None, spec().icon_name)
+        ContentEntry::from_content(content, None, None, spec().icon_name)
     }
 
     #[test]
     fn multi_loader_metadata_merges_into_one_row() {
         let entry = local_entry(&content(vec![
-            entry(ModLoader::Fabric, "Example", None),
-            entry(ModLoader::Quilt, "Example", Some("一个示例模组")),
+            entry(Loader::Fabric, "Example", None),
+            entry(Loader::Quilt, "Example", Some("一个示例模组")),
         ]));
 
         assert_eq!(entry.title, "Example");
         assert_eq!(entry.description, "一个示例模组");
-        assert_eq!(entry.kinds, vec![ModLoader::Fabric, ModLoader::Quilt]);
+        assert_eq!(entry.kinds, vec![Loader::Fabric, Loader::Quilt]);
         assert_eq!(entry.tooltip, "example.jar");
     }
 
@@ -1361,11 +1277,20 @@ mod tests {
         assert_eq!(entry.description, "");
         assert!(entry.kinds.is_empty());
         assert_eq!(entry.tooltip, "broken.jar.disabled");
+        assert!(entry.disabled);
+    }
+
+    #[test]
+    fn active_content_is_not_marked_as_disabled() {
+        let entry = local_entry(&content(vec![entry(Loader::Fabric, "Mod", None)]));
+
+        assert!(!entry.disabled);
+        assert!(!ContentRowInit::from_entry(entry).disabled);
     }
 
     #[test]
     fn version_is_shown_next_to_the_title() {
-        let source = content(vec![versioned_entry(ModLoader::Fabric, "Mod", "1.2.3")]);
+        let source = content(vec![versioned_entry(Loader::Fabric, "Mod", "1.2.3")]);
 
         assert_eq!(source.entries[0].version.as_deref(), Some("1.2.3"));
         let row = ContentRowInit::from_entry(local_entry(&source));
@@ -1378,7 +1303,7 @@ mod tests {
     #[test]
     fn version_placeholder_is_ignored() {
         let source = content(vec![versioned_entry(
-            ModLoader::Forge,
+            Loader::Forge,
             "Mod",
             "${file.jarVersion}",
         )]);
@@ -1396,7 +1321,7 @@ mod tests {
 
     #[test]
     fn missing_description_stays_empty() {
-        let entry = local_entry(&content(vec![entry(ModLoader::Forge, "Quiet", Some("  "))]));
+        let entry = local_entry(&content(vec![entry(Loader::Forge, "Quiet", Some("  "))]));
 
         assert_eq!(entry.description, "");
     }
@@ -1405,6 +1330,7 @@ mod tests {
     fn online_summary_overrides_local_fields() {
         let summary = ProjectSummary {
             project: ProjectRef::new(ProviderId::Modrinth, "project"),
+            slug: "project".to_string(),
             page_url: "https://modrinth.com/mod/project".to_string(),
             name: "Online Name".to_string(),
             description: "在线描述".to_string(),
@@ -1412,49 +1338,14 @@ mod tests {
             kind: ContentType::Mod,
             downloads: 1,
         };
-        let source = content(vec![entry(ModLoader::Fabric, "Local", Some("本地描述"))]);
+        let source = content(vec![entry(Loader::Fabric, "Local", Some("本地描述"))]);
 
-        let entry = ContentEntry::from_content(
-            &source,
-            true,
-            Some(&summary),
-            Some("9.9.9"),
-            Some(b"icon"),
-            spec().icon_name,
-        );
+        let entry =
+            ContentEntry::from_content(&source, Some(&summary), Some("9.9.9"), spec().icon_name);
 
         assert_eq!(entry.title, "Online Name");
         assert_eq!(entry.version.as_deref(), Some("9.9.9"));
         assert_eq!(entry.description, "在线描述");
-        assert_eq!(entry.icon.as_deref(), Some(&b"icon"[..]));
-        assert!(entry.managed);
-    }
-
-    #[test]
-    fn manifest_marks_dependencies_for_the_second_group() {
-        let source = content(vec![entry(ModLoader::Fabric, "Library", None)]);
-        let mut manifest = Manifest::default();
-        manifest.dependencies.insert(source.sha1.clone());
-
-        let managed = ContentEntry::from_content(
-            &source,
-            manifest.is_managed(&source.sha1),
-            None,
-            None,
-            None,
-            spec().icon_name,
-        );
-        let user = ContentEntry::from_content(
-            &source,
-            Manifest::default().is_managed(&source.sha1),
-            None,
-            None,
-            None,
-            spec().icon_name,
-        );
-
-        assert!(managed.managed);
-        assert!(!user.managed);
     }
 
     #[test]
@@ -1466,23 +1357,6 @@ mod tests {
         assert_eq!(single_line("普通描述"), "普通描述");
         // 空描述用不换行空格占位，保持行高一致。
         assert_eq!(single_line(" \n\t"), "\u{a0}");
-    }
-
-    #[test]
-    fn manifests_are_split_by_content_type() {
-        let root = Path::new("/root");
-
-        for kind in [
-            ContentType::Mod,
-            ContentType::ResourcePack,
-            ContentType::ShaderPack,
-        ] {
-            let expected = version_dir(root, "1.20.1")
-                .join(".dmcl")
-                .join("content")
-                .join(format!("{}.json", kind.dir()));
-            assert_eq!(manifest_path(root, "1.20.1", kind), expected);
-        }
     }
 
     #[test]

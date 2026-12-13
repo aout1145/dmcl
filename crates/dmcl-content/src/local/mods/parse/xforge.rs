@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::{non_empty, ParsedMod};
 use crate::local::mods::meta::ParsedMeta;
-use crate::model::ModLoader;
+use crate::model::Loader;
 
 #[derive(Deserialize)]
 struct ForgeModsToml {
@@ -47,7 +47,7 @@ struct ForgeMod {
 /// `kind` 是文件对应的默认加载器；`mods.toml` 的依赖里出现 `neoforge` 时按 NeoForge 处理，
 /// 兼容 1.20.2–1.20.4 仍使用 `mods.toml` 的 NeoForge。1.20.1 的 Forge 与 NeoForge 共用
 /// `mods.toml` 和 `forge` 加载器 id，单看 jar 无法区分。
-pub(crate) fn parse(text: &str, loader: ModLoader) -> Vec<ParsedMod> {
+pub(crate) fn parse(text: &str, loader: Loader) -> Vec<ParsedMod> {
     let Ok(document) = toml::from_str::<ForgeModsToml>(text) else {
         return Vec::new();
     };
@@ -65,13 +65,12 @@ pub(crate) fn parse(text: &str, loader: ModLoader) -> Vec<ParsedMod> {
                         .and_then(|properties| non_empty(properties.catalogue_image_icon))
                 })
                 .or_else(|| file_logo.clone());
-            let loader = if loader == ModLoader::Forge
-                && depends_on_neoforge(document.dependencies.get(&id))
-            {
-                ModLoader::NeoForge
-            } else {
-                loader
-            };
+            let loader =
+                if loader == Loader::Forge && depends_on_neoforge(document.dependencies.get(&id)) {
+                    Loader::NeoForge
+                } else {
+                    loader
+                };
 
             Some(ParsedMod {
                 meta: ParsedMeta {

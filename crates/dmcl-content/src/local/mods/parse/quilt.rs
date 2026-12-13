@@ -8,7 +8,7 @@ use zip::ZipArchive;
 use super::icon::IconSpec;
 use super::{non_empty, read_text, ParsedMod, MAX_META_BYTES};
 use crate::local::mods::meta::ParsedMeta;
-use crate::model::ModLoader;
+use crate::model::Loader;
 
 #[derive(Deserialize)]
 struct QuiltModJson {
@@ -44,7 +44,7 @@ pub(crate) fn parse(archive: &mut ZipArchive<File>) -> Option<ParsedMod> {
 
     Some(ParsedMod {
         meta: ParsedMeta {
-            loader: Some(ModLoader::Quilt),
+            loader: Some(Loader::Quilt),
             id: Some(id.clone()),
             name: non_empty(metadata.name).unwrap_or(id),
             version: non_empty(loader.version),

@@ -7,14 +7,14 @@ use zip::ZipArchive;
 
 use super::{non_empty, read_text, xforge, ParsedMod, MAX_META_BYTES};
 use crate::local::mods::meta::ParsedMeta;
-use crate::model::ModLoader;
+use crate::model::Loader;
 
 pub(crate) fn parse(archive: &mut ZipArchive<File>) -> Vec<ParsedMod> {
     let legacy = parse_legacy(archive);
     let Some(text) = read_text(archive, "META-INF/mods.toml", MAX_META_BYTES) else {
         return legacy;
     };
-    merge_legacy(xforge::parse(&text, ModLoader::Forge), legacy)
+    merge_legacy(xforge::parse(&text, Loader::Forge), legacy)
 }
 
 #[derive(Deserialize)]
@@ -62,7 +62,7 @@ fn legacy_mod(module: LegacyMod) -> Option<ParsedMod> {
 
     Some(ParsedMod {
         meta: ParsedMeta {
-            loader: Some(ModLoader::Forge),
+            loader: Some(Loader::Forge),
             id: Some(id),
             name,
             version: non_empty(module.version),

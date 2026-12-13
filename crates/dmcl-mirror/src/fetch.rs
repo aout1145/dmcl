@@ -76,6 +76,16 @@ impl RequestOptions {
             body: Some(serde_json::to_vec(body)?),
         })
     }
+
+    /// 加上一个请求头；名字或值不合法时报错。
+    pub fn with_header(mut self, name: &str, value: &str) -> Result<Self> {
+        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .with_context(|| format!("请求头名字不合法：{name}"))?;
+        let header = reqwest::header::HeaderValue::from_str(value)
+            .with_context(|| format!("请求头 {name} 的值不合法"))?;
+        self.headers.insert(name, header);
+        Ok(self)
+    }
 }
 
 /// 一次成功取数的结果。
