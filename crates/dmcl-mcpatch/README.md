@@ -8,7 +8,7 @@ Dacite 对版本 JSON 的扩展：加载器 patch、patch 历史与 `versions/<n
 - **patch 文档**（`VersionJsonPatch`）：加载器安装产出的「要改什么」，包含库、主类、
   启动参数、tweaker，以及只用于显示的 `type` / `releaseTime`。
 - **应用规则**：把 patch 按顺序叠加到原版版本 JSON；同键 + 同 rules 的库按 maven
-  版本号高者胜出，不同 rules 的变体共存。
+  版本号高者胜出，版本相同或无法比较时以**后应用的 patch** 为准，不同 rules 的变体共存。
 - **patch 历史**：应用过的 patch 写进 `dmcl-patches`，`[0]` 永远是应用前的原版快照。
   没有这条历史就说明版本不是 Dacite 安装的。
 - **版本文档**（`VersionJson`）：原版版本 JSON + `dmcl-patches` 的落盘形态，
@@ -40,6 +40,13 @@ src/version_json.rs  VersionJson、路径读取、继承链解析、URL 归一�
 `dmcl-patches` 这个键刻意避开 `patches`：HMCL 会在版本 JSON 里写同名字段，两者不能
 互相覆盖。读取时 `VersionJson` 只认 `dmcl-patches`，其它同名字段留在原版文档的
 `extra` 里。
+
+### 同版本覆盖
+
+加载器需要替换同一个库的实现却沿用上游坐标时（例如 lwjgl2-ime 替换 `lwjgl` /
+`lwjgl-platform`），版本号不会变，胜负由应用顺序决定：后应用的 patch 胜出。坐标完全
+相同时两条条目按字段合并，胜出方已给的字段优先，落败方只补空缺（`classifiers` 与
+`natives` 按 key 逐个补），因此补丁只写当前平台的分类器也能保留其它平台的分类器。
 
 ### 继承链
 

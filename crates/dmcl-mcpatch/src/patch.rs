@@ -94,7 +94,9 @@ fn apply_patch(version: &mut VersionJson, patch: &VersionJsonPatch) {
     }
 }
 
-/// patch 的库合并规则：同键 + 同 rules 的库按版本号高者胜出，不同 rules 的变体共存。
+/// patch 的库合并规则：同键 + 同 rules 的库按版本号高者胜出，版本相同或无法比较时
+/// 以 patch 为准（`version_is_higher` 的等值 / 无法比较都返回 `false`，由
+/// [`combine_libraries`] 用 child 覆盖 parent），不同 rules 的变体共存。
 fn apply_patch_libraries(current: &[Library], patch: &[Library]) -> Vec<Library> {
     combine_libraries(current, patch, |current, patch| {
         version_is_higher(&current.name, &patch.name)
@@ -417,6 +419,96 @@ mod tests {
         document.apply_patch(&patch).unwrap();
 
         assert_eq!(library_names(&document), ["foo:bar:9"]);
+    }
+
+    #[test]
+    fn a_patch_overrides_the_same_version() {
+        let mut document = document(serde_json::json!({
+            "libraries": [{
+                "name": "foo:bar:1",
+                "downloads": {"artifact": {"path": "official.jar"}}
+            }]
+        }));
+        let patch = patch(serde_json::json!({
+            "name": "p",
+            "version": "1",
+            "libraries": [{
+                "name": "foo:bar:1",
+                "downloads": {"artifact": {"path": "dmcl.jar"}}
+            }]
+        }));
+
+        document.apply_patch(&patch).unwrap();
+
+        assert_eq!(library_names(&document), ["foo:bar:1"]);
+        let artifact = document.version.libraries[0]
+            .downloads
+            .as_ref()
+            .and_then(|downloads| downloads.artifact.as_ref())
+            .unwrap();
+        assert_eq!(artifact.path.as_deref(), Some("dmcl.jar"));
+    }
+
+    #[test]
+    fn a_same_version_patch_keeps_the_classifiers_it_does_not_set() {
+        let mut document = document(serde_json::json!({
+            "libraries": [{
+                "name": "org.lwjgl:lwjgl-platform:2.9.4",
+                "natives": {"linux": "natives-linux", "windows": "natives-windows"},
+                "downloads": {"classifiers": {
+                    "natives-linux": {
+                        "url": "https://example.com/natives-linux.jar",
+                        "path": "org/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-linux.jar"
+                    },
+                    "natives-windows": {
+                        "url": "https://example.com/natives-windows.jar",
+                        "path": "org/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-windows.jar"
+                    }
+                }}
+            }]
+        }));
+        let patch = patch(serde_json::json!({
+            "name": "lwjgl2-ime",
+            "version": "1",
+            "libraries": [{
+                "name": "org.lwjgl:lwjgl-platform:2.9.4",
+                "natives": {"linux": "natives-linux"},
+                "downloads": {"classifiers": {
+                    "natives-linux": {"path": "dmcl/lwjgl-platform-2.9.4-natives-linux.jar"}
+                }}
+            }]
+        }));
+
+        document.apply_patch(&patch).unwrap();
+
+        assert_eq!(library_names(&document), ["org.lwjgl:lwjgl-platform:2.9.4"]);
+        let library = &document.version.libraries[0];
+        // 平台到分类器的映射也要补齐，否则 Windows 上找不到自己的 natives
+        assert_eq!(
+            library
+                .natives
+                .as_ref()
+                .unwrap()
+                .get("windows")
+                .map(String::as_str),
+            Some("natives-windows")
+        );
+        let classifiers = library
+            .downloads
+            .as_ref()
+            .and_then(|downloads| downloads.classifiers.as_ref())
+            .unwrap();
+        assert_eq!(classifiers.len(), 2);
+        // 补丁自己的分类器优先，没写的分类器（其它平台）从上游保留。
+        assert_eq!(
+            classifiers["natives-linux"].path.as_deref(),
+            Some("dmcl/lwjgl-platform-2.9.4-natives-linux.jar")
+        );
+        assert_eq!(classifiers["natives-linux"].url, None);
+        assert_eq!(
+            classifiers["natives-windows"].url.as_deref(),
+            Some("https://example.com/natives-windows.jar")
+        );
     }
 
     #[test]
