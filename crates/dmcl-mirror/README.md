@@ -9,7 +9,7 @@
 ## 模块布局
 
 ```text
-mirror.rs   MirrorPolicy / UrlGroup / MirrorSet / UrlFields / base 匹配
+mirror.rs   MirrorPolicy / UrlGroup / MirrorSet / base 匹配
 fetch.rs    FetchOptions / Fetcher / RequestOptions（超时、重试、退避、限流、候选轮换）
 source.rs   Source：MirrorSet + 策略 + Fetcher 的组合
 ```
@@ -26,16 +26,20 @@ source.rs   Source：MirrorSet + 策略 + Fetcher 的组合
 - `candidates` 只按**官方** base 识别地址：运行时拿到的镜像站点路径（例如 bmclapi 独有的
   接口）不会因为落在镜像站点根下就被误判成官方地址；官方源的位置由策略决定，结果保序
   去重；
-- `official_url` / `resolve_official_urls` 会把官方或镜像地址统一还原成官方地址（写盘用），
-  文档里的镜像地址在下载前可以先过这一步；多个组共享同一个镜像 base 时，按 `groups` 的顺序
-  取第一个匹配的组；
 - 认不出任何 base 的地址原样保留（不可镜像）。
 
 ### 取数
 
-`Fetcher` 接受按优先级排好的候选地址，第 n 次尝试轮换一个候选（A B A …）。429 / 5xx /
-网络错误按指数退避重试；429 优先遵循 `Retry-After`，bmclapi 的
-`x-ratelimit-reset-short` 作为兜底。非 2xx 错误带上状态码与 URL，方便上层定位。
+`Fetcher` 接受按优先级排好的候选地址，用 `CandidateRotation` 记录每个源的重试冷却：
+
+- 服务器给了明确的短等待（≤ `SHORT_RETRY_WAIT`，5 秒）就等完继续用同一个源——换源要
+  重新建连，通常比等几秒更贵；
+- 等待更长、或遇到 5xx / 网络错误，就立刻换下一个源，不空等；
+- 换走的源在冷却结束前不会被提前重试；轮转回来时如果冷却还没结束，冷却不久就等够再试，
+  冷却还很久就直接放弃——宁可报错，也不让界面无声卡住；
+- 非 2xx 错误带上状态码与 URL，方便上层定位。
+
+429 优先遵循 `Retry-After`，bmclapi 的 `retry-after-short` 作为兜底；其它错误按指数退避。
 
 `RequestOptions` 给单次请求加额外请求头或 JSON body（有 body 时改用 POST），重试与退避对
 两种方法一视同仁；`fetch_with` 返回 `Fetched`，同时带回响应头和正文，响应头里的总数一类的
@@ -44,9 +48,8 @@ source.rs   Source：MirrorSet + 策略 + Fetcher 的组合
 ### Source
 
 `Source` 把调用方构造好的 `MirrorSet`、策略与 `Fetcher` 绑在一起，提供 `candidates`、
-`fetch`、`fetch_meta`、`fetch_json` 和取数配置的 builder，保证同一组请求始终使用同一套根表与镜像
-顺序。具体平台的取数入口（Minecraft 的版本清单、加载器列表等）由上层 crate 的扩展 trait
-提供。
+`fetch`、`fetch_json` 和取数配置的 builder，保证同一组请求始终使用同一套根表与镜像顺序。
+具体平台的取数入口（Minecraft 的版本清单、加载器列表等）由上层 crate 的扩展 trait 提供。
 
 ## 相关文档
 

@@ -7,7 +7,7 @@
 //!    可写回的文档结构体都带 `#[serde(flatten)] extra`，因此回写时不会丢掉未建模的字段。
 //! 2. **下载源与镜像** —— [`source::download_source`] 把"从哪儿下"从"下什么"里抽出来：
 //!    文档里所有 url 都是真实地址，由 [`source::Root`] 与 [`source::Mirror`] 描述官方 / 镜像
-//!    base，再交给 `dmcl-mirror` 展开成候选地址或还原成官方地址。
+//!    base，再交给 `dmcl-mirror` 展开成候选地址。
 //! 3. **本地目录布局** —— `versions/<name>/<name>.json` 之类的路径约定（[`layout`]），以及
 //!    读取版本 JSON（含递归 `inheritsFrom` 合并）。
 //!

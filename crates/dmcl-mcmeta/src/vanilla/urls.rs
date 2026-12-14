@@ -27,9 +27,7 @@ pub(crate) async fn fetch_version_manifest(source: &Source) -> Result<VersionMan
         "{}/mc/game/version_manifest.json",
         Root::McMeta.official_base()
     );
-    let mut manifest: VersionManifest = source.fetch_json(&url).await?;
-    source.mirror_set().resolve_official_urls(&mut manifest);
-    Ok(manifest)
+    source.fetch_json(&url).await
 }
 
 /// 按版本号取该版本的版本 JSON（内部先查版本列表拿到地址）。
@@ -42,9 +40,7 @@ pub(crate) async fn fetch_version_json_by_id(
         .find(version_id)
         .cloned()
         .ok_or_else(|| anyhow!("在版本列表里找不到 {version_id}"))?;
-    let mut json: VersionJson = source.fetch_json(&entry.url).await?;
-    source.mirror_set().resolve_official_urls(&mut json);
-    Ok(json)
+    source.fetch_json(&entry.url).await
 }
 
 #[cfg(test)]

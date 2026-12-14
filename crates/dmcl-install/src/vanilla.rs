@@ -81,19 +81,11 @@ pub async fn download_vanilla(
 ) -> Result<()> {
     generate_launcher_profiles(&options.root_path).await?;
 
-    let mut json = options
+    let json = options
         .game
         .source
         .fetch_version_json_by_id(version_id)
         .await?;
-    // 保留官方 id：安装最后一步才把 id 改成实例名，这样 patches[0] 仍记录真正的
-    // Minecraft 版本，不会被自定义实例名污染。
-    options
-        .game
-        .source
-        .mirror_set()
-        .resolve_official_urls(&mut json);
-
     write_json_safe(version_json_path(&options.root_path, version_name), &json).await
 }
 

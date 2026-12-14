@@ -17,7 +17,9 @@ use tokio::task::JoinSet;
 
 use dmcl_task::{human_bytes, Cancelled, DynamicHandle, ProgressHandle, StepId, Task, TaskContext};
 
-use dmcl_mirror::{candidate_index, ensure_success, retry_delay, HttpStatusError, MAX_RETRY_AFTER};
+use dmcl_mirror::{
+    ensure_success, CandidateRotation, HttpStatusError, RetryTarget, SHORT_RETRY_WAIT,
+};
 
 use crate::hash::{file_ok, files_ok_with, hash_file, FileCheck};
 use crate::item::DownloadItem;
@@ -151,11 +153,24 @@ impl DownloadContext {
         let mut last_error: Option<anyhow::Error> = None;
         let total = TotalContribution::new(item.size, self.progress.clone());
         let attempts = self.options.max_retries.saturating_add(1);
+        let mut rotation = CandidateRotation::new(item.urls.len());
 
         for attempt in 1..=attempts {
             ctx.check_cancelled()?;
-            // 轮换候选源：第 n 次尝试用 urls[(n-1) % len]
-            let url = item.urls[candidate_index(item.urls.len(), attempt)].clone();
+            // 轮转回一个还在冷却的源时，冷却不久就等够再试，太久就直接放弃。
+            if let Some(delay) = rotation.cooldown() {
+                if delay > SHORT_RETRY_WAIT {
+                    let error = last_error
+                        .take()
+                        .unwrap_or_else(|| anyhow!("下载 {} 失败", item.name));
+                    return Err(
+                        error.context(format!("下载地址仍在冷却（还需 {} 秒）", delay.as_secs()))
+                    );
+                }
+                ctx.log(format!("{} 等待 {} 后重试", item.name, format_delay(delay)));
+                wait_retry(delay, ctx).await?;
+            }
+            let url = item.urls[rotation.cursor()].clone();
 
             // 每次尝试单独记账：失败重试时把这一轮已经上报的字节减回去，
             // 否则进度会变成「100% 了还在涨」。
@@ -177,8 +192,8 @@ impl DownloadContext {
                     if cancelled {
                         return Err(error);
                     }
-                    // 429 等限流响应会给出明确的等待时间，优先照它等；
-                    // 其它错误按指数退避，避免所有文件同时重试把源打满。
+                    // 429 等限流响应会给出明确的等待时间，优先照它判断；
+                    // 其它错误换下一个候选，避免所有文件同时重试把源打满。
                     let retry_after = error
                         .downcast_ref::<HttpStatusError>()
                         .and_then(|error| error.retry_after);
@@ -186,23 +201,16 @@ impl DownloadContext {
                     if attempt == attempts {
                         break;
                     }
-                    let delay = retry_after
-                        .map(|delay| delay.min(MAX_RETRY_AFTER))
-                        .unwrap_or_else(|| {
-                            retry_delay(
-                                attempt,
-                                self.options.retry_base_delay,
-                                self.options.retry_max_delay,
-                            )
-                        });
-                    ctx.log(format!(
-                        "{} 将在 {} 后重试（{}/{}）",
-                        item.name,
-                        format_delay(delay),
+                    if rotation.failed(
                         attempt,
-                        self.options.max_retries
-                    ));
-                    wait_retry(delay, ctx).await?;
+                        retry_after,
+                        self.options.retry_base_delay,
+                        self.options.retry_max_delay,
+                    ) == RetryTarget::Next
+                        && item.urls.len() > 1
+                    {
+                        ctx.log(format!("{} 换用下一个下载地址", item.name));
+                    }
                 }
             }
         }

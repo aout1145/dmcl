@@ -465,10 +465,13 @@ mod tests {
             PathBuf::from("/mc/versions/1.20.1/1.20.1.jar")
         );
         assert_eq!(client.size, Some(100));
-        // 不可镜像的地址解析后仍是官方地址
+        // 客户端 jar 是 piston-data 对象，bmclapi 按对象哈希镜像
         assert_eq!(
             client.into_item(&options).urls,
-            vec!["https://piston-data.mojang.com/v1/objects/x/client.jar".to_string()]
+            vec![
+                "https://bmclapi2.bangbang93.com/v1/objects/x/client.jar".to_string(),
+                "https://piston-data.mojang.com/v1/objects/x/client.jar".to_string(),
+            ]
         );
 
         let index = plan_assets_index(&reference, json.asset_index.as_ref()).unwrap();

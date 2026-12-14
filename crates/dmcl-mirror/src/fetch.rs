@@ -2,9 +2,10 @@
 //!
 //! 调用方把候选地址按优先级排好传进来；这里负责：
 //!
-//! * 第 n 次尝试轮换一个候选（A B A …）；
+//! * 候选轮转与每个源的冷却时间：服务器要求短等待（≤ [`SHORT_RETRY_WAIT`]）就等完
+//!   继续用同一个源，否则换下一个；换走的源在冷却结束前不会被重试，冷却还很久就直接放弃；
 //! * 429 / 5xx / 网络错误按指数退避重试，429 优先遵循 `Retry-After`
-//!   （bmclapi 的 `x-ratelimit-reset-short` 作为兜底）；
+//!   （bmclapi 的 `retry-after-short` 作为兜底）；
 //! * 非 2xx 响应带上状态码与 URL，方便上层定位。
 
 use std::fmt;
@@ -23,7 +24,7 @@ const DEFAULT_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
 /// 指数退避的上限。
 const DEFAULT_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 /// 服务器要求等待的上限：`Retry-After` 再大也不真的睡那么久。
-pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
 /// 建立连接的超时。
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// 两次读取之间的空闲超时。
@@ -91,15 +92,13 @@ impl RequestOptions {
 /// 一次成功取数的结果。
 #[derive(Debug)]
 pub struct Fetched {
-    /// 真正成功的候选地址。
-    pub url: String,
     pub headers: reqwest::header::HeaderMap,
     pub text: String,
 }
 
 impl Fetched {
     pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
-        serde_json::from_str(&self.text).with_context(|| format!("解析 {} 的 JSON 失败", self.url))
+        serde_json::from_str(&self.text).context("无法解析响应 JSON")
     }
 }
 
@@ -125,16 +124,7 @@ impl Fetcher {
         &self.options
     }
 
-    /// 按候选顺序取一份文本：第 n 次尝试轮换一个候选（A B A …），第一个成功的响应体
-    /// （UTF-8 文本）即返回。
-    pub async fn fetch_text(&self, candidates: &[String]) -> Result<String> {
-        Ok(self
-            .fetch_with(candidates, &RequestOptions::default())
-            .await?
-            .text)
-    }
-
-    /// 取一份 JSON：`fetch_text` + 反序列化。
+    /// 取一份 JSON：按候选顺序发请求并反序列化。
     pub async fn fetch_json<T: DeserializeOwned>(&self, candidates: &[String]) -> Result<T> {
         self.fetch_with(candidates, &RequestOptions::default())
             .await?
@@ -155,13 +145,22 @@ impl Fetcher {
 
         let mut last: Option<anyhow::Error> = None;
         let attempts = self.options.max_retries.saturating_add(1);
+        let mut rotation = CandidateRotation::new(candidates.len());
         for attempt in 1..=attempts {
-            let candidate = &candidates[candidate_index(candidates.len(), attempt)];
+            // 轮转回一个还在冷却的源时，冷却不久就等够再试，太久就直接放弃。
+            if let Some(delay) = rotation.cooldown() {
+                if delay > SHORT_RETRY_WAIT {
+                    last = last.map(|error| {
+                        error.context(format!("候选地址仍在冷却（还需 {} 秒）", delay.as_secs()))
+                    });
+                    break;
+                }
+                tokio::time::sleep(delay).await;
+            }
+            let candidate = &candidates[rotation.cursor()];
             match self.fetch_one(candidate, request).await {
                 Ok(fetched) => return Ok(fetched),
                 Err(err) => {
-                    // 429 等限流响应会给出明确的等待时间，优先照它等；
-                    // 其它错误按指数退避，避免所有请求同时重试把源打满。
                     let retry_after = err
                         .downcast_ref::<HttpStatusError>()
                         .and_then(|error| error.retry_after);
@@ -169,23 +168,16 @@ impl Fetcher {
                     if attempt == attempts {
                         break;
                     }
-                    let delay = retry_after
-                        .map(|delay| delay.min(MAX_RETRY_AFTER))
-                        .unwrap_or_else(|| self.retry_delay(attempt));
-                    tokio::time::sleep(delay).await;
+                    rotation.failed(
+                        attempt,
+                        retry_after,
+                        self.options.retry_base_delay,
+                        self.options.retry_max_delay,
+                    );
                 }
             }
         }
         Err(last.unwrap_or_else(|| anyhow!("取数失败")))
-    }
-
-    /// 第 `retry` 次重试（从 1 开始）的指数退避等待时间。
-    fn retry_delay(&self, retry: u32) -> Duration {
-        retry_delay(
-            retry,
-            self.options.retry_base_delay,
-            self.options.retry_max_delay,
-        )
     }
 
     /// 单次请求（响应体按 UTF-8 文本返回）；重试由 [`Fetcher::fetch_with`] 负责。
@@ -207,11 +199,7 @@ impl Fetcher {
         let bytes = response.bytes().await?;
         let text = String::from_utf8(bytes.to_vec())
             .with_context(|| format!("{url} 的响应不是合法 UTF-8"))?;
-        Ok(Fetched {
-            url: url.to_string(),
-            headers,
-            text,
-        })
+        Ok(Fetched { headers, text })
     }
 }
 
@@ -233,17 +221,24 @@ pub fn ensure_success(response: reqwest::Response, url: &str) -> Result<reqwest:
 
 /// 从响应头里取建议的重试等待时间。
 ///
-/// 标准头 `Retry-After` 支持秒数；bmclapi 的 429 只给
-/// `x-ratelimit-reset-short`（同样是秒数），作为兜底。
-pub fn retry_after(response: &reqwest::Response) -> Option<Duration> {
-    let parse = |header: Option<&reqwest::header::HeaderValue>| {
-        header?.to_str().ok()?.trim().parse::<u64>().ok()
+/// 标准头 `Retry-After` 优先；bmclapi 的 429 不给标准头，只给
+/// `retry-after-short`（同样是剩余秒数），仅对 429 作为兜底。
+fn retry_after(response: &reqwest::Response) -> Option<Duration> {
+    let parse = |name: &str| {
+        response
+            .headers()
+            .get(name)?
+            .to_str()
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()
     };
-    let header = response.headers().get(reqwest::header::RETRY_AFTER);
-    let mut seconds = parse(header);
-    if seconds.is_none() && response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        seconds = parse(response.headers().get("x-ratelimit-reset-short"));
-    }
+    let seconds = parse(reqwest::header::RETRY_AFTER.as_str()).or_else(|| {
+        (response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS)
+            .then(|| parse("retry-after-short"))
+            .flatten()
+    });
     seconds.map(Duration::from_secs)
 }
 
@@ -263,13 +258,77 @@ impl fmt::Display for HttpStatusError {
 
 impl std::error::Error for HttpStatusError {}
 
-/// 候选轮换：第 `attempt` 次（从 1 开始）用第几个候选（A B A …）。
-pub fn candidate_index(len: usize, attempt: u32) -> usize {
-    (attempt.saturating_sub(1) as usize) % len
+/// 服务器要求的等待不超过这个值就等它，超过就换源或放弃。
+///
+/// 换源要重新建连，通常比等几秒更贵；但等太久不如直接试别的源，也避免界面静默卡住。
+pub const SHORT_RETRY_WAIT: Duration = Duration::from_secs(5);
+
+/// 一次失败之后，下一次尝试用哪个源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryTarget {
+    /// 留在当前源：先等它的冷却结束。
+    Same,
+    /// 换到轮转中的下一个源。
+    Next,
+}
+
+/// 候选地址的重试轮转。
+///
+/// 记住每个源的冷却截止时间：换走的源不会被提前重试，轮转回来时如果还没到点，
+/// 调用方先查到剩余冷却再决定等还是放弃。
+pub struct CandidateRotation {
+    cursor: usize,
+    cooldown: Vec<Option<tokio::time::Instant>>,
+}
+
+impl CandidateRotation {
+    pub fn new(len: usize) -> Self {
+        Self {
+            cursor: 0,
+            cooldown: vec![None; len],
+        }
+    }
+
+    /// 当前候选下标。
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// 当前候选还要冷却多久；`None` 表示可以立刻请求。
+    pub fn cooldown(&self) -> Option<Duration> {
+        let now = tokio::time::Instant::now();
+        self.cooldown[self.cursor]
+            .filter(|until| *until > now)
+            .map(|until| until - now)
+    }
+
+    /// 记录一次失败，决定下一次用哪个源。
+    ///
+    /// 服务器给了明确的短等待（例如限流一秒）就留在同一个源；其它情况（等待太长、
+    /// 网络错误、5xx）换下一个源，把时间花在还能用的源上。
+    pub fn failed(
+        &mut self,
+        attempt: u32,
+        retry_after: Option<Duration>,
+        base: Duration,
+        max: Duration,
+    ) -> RetryTarget {
+        let delay = retry_after
+            .map(|delay| delay.min(MAX_RETRY_AFTER))
+            .unwrap_or_else(|| retry_delay(attempt, base, max));
+        self.cooldown[self.cursor] = Some(tokio::time::Instant::now() + delay);
+
+        if retry_after.is_some_and(|delay| delay <= SHORT_RETRY_WAIT) {
+            RetryTarget::Same
+        } else {
+            self.cursor = (self.cursor + 1) % self.cooldown.len();
+            RetryTarget::Next
+        }
+    }
 }
 
 /// 第 `attempt` 次重试（从 1 开始）的指数退避等待时间。
-pub fn retry_delay(attempt: u32, base: Duration, max: Duration) -> Duration {
+fn retry_delay(attempt: u32, base: Duration, max: Duration) -> Duration {
     let factor = 1u32 << attempt.saturating_sub(1).min(31);
     base.saturating_mul(factor).min(max)
 }
@@ -291,23 +350,49 @@ mod tests {
 
     #[test]
     fn retry_delays_grow_exponentially_and_stop_at_the_cap() {
-        let fetcher = Fetcher::new(FetchOptions {
-            retry_base_delay: Duration::from_millis(100),
-            retry_max_delay: Duration::from_millis(500),
-            ..FetchOptions::default()
-        });
-        assert_eq!(fetcher.retry_delay(1), Duration::from_millis(100));
-        assert_eq!(fetcher.retry_delay(2), Duration::from_millis(200));
-        assert_eq!(fetcher.retry_delay(3), Duration::from_millis(400));
-        assert_eq!(fetcher.retry_delay(4), Duration::from_millis(500));
-        assert_eq!(fetcher.retry_delay(u32::MAX), Duration::from_millis(500));
+        let base = Duration::from_millis(100);
+        let max = Duration::from_millis(500);
+        assert_eq!(retry_delay(1, base, max), Duration::from_millis(100));
+        assert_eq!(retry_delay(2, base, max), Duration::from_millis(200));
+        assert_eq!(retry_delay(3, base, max), Duration::from_millis(400));
+        assert_eq!(retry_delay(4, base, max), Duration::from_millis(500));
+        assert_eq!(retry_delay(u32::MAX, base, max), Duration::from_millis(500));
+    }
+
+    /// 测试里的退避不参与判断，只求不拖慢用例。
+    const NO_BACKOFF: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn short_rate_limits_stay_on_the_same_candidate() {
+        let mut rotation = CandidateRotation::new(2);
+        assert_eq!(
+            rotation.failed(1, Some(Duration::from_secs(1)), NO_BACKOFF, NO_BACKOFF),
+            RetryTarget::Same
+        );
+        assert_eq!(rotation.cursor(), 0);
+        assert!(rotation.cooldown().is_some());
     }
 
     #[test]
-    fn candidates_rotate_across_attempts() {
-        assert_eq!(candidate_index(2, 1), 0);
-        assert_eq!(candidate_index(2, 2), 1);
-        assert_eq!(candidate_index(2, 3), 0);
-        assert_eq!(candidate_index(1, 7), 0);
+    fn long_rate_limits_move_to_the_next_candidate() {
+        let mut rotation = CandidateRotation::new(2);
+        assert_eq!(
+            rotation.failed(1, Some(Duration::from_secs(30)), NO_BACKOFF, NO_BACKOFF),
+            RetryTarget::Next
+        );
+        assert_eq!(rotation.cursor(), 1);
+        assert_eq!(rotation.cooldown(), None);
+    }
+
+    #[test]
+    fn rotating_back_to_a_cooling_candidate_reports_the_remaining_wait() {
+        let mut rotation = CandidateRotation::new(2);
+        // A 被限流 30 秒，换到 B；B 网络错误后又轮转回 A。
+        rotation.failed(1, Some(Duration::from_secs(30)), NO_BACKOFF, NO_BACKOFF);
+        rotation.failed(2, None, NO_BACKOFF, NO_BACKOFF);
+        assert_eq!(rotation.cursor(), 0);
+        let remaining = rotation.cooldown().unwrap();
+        assert!(remaining > Duration::from_secs(25), "{remaining:?}");
+        assert!(remaining <= Duration::from_secs(30), "{remaining:?}");
     }
 }

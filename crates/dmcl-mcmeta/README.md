@@ -38,11 +38,10 @@ macros.rs    string_enum! 内部宏
 
 ### 下载源与镜像
 
-从 Minecraft 拿到的文档里的 URL 保持具体地址：如果文档来自镜像，取回后会先还原成官方地址。
-下载时由 `dmcl_mirror::Source` 按官方 base 前缀展开成候选列表；镜像只覆盖部分根时按根分别
-处理；取数统一走 `fetch_meta` / `fetch_json`，由 `dmcl-mirror::Fetcher` 负责候选轮换、重试与
-退避。写回磁盘的文档都是官方地址，保证 `.minecraft` 里的内容与官方启动器通用。MC 的版本
-清单、加载器列表、JRE 清单等入口集中在 `McMetaSource` 扩展 trait 上。
+从 Minecraft 拿到的文档里的 URL 保持具体地址。下载时由 `dmcl_mirror::Source` 按官方 base
+前缀展开成候选列表；镜像只覆盖部分根时按根分别处理；取数统一走 `fetch` / `fetch_json`，
+由 `dmcl-mirror::Fetcher` 负责候选轮换、重试与退避。MC 的版本清单、加载器列表、JRE 清单等
+入口集中在 `McMetaSource` 扩展 trait 上。
 
 ### rules、JRE 与加载器列表
 

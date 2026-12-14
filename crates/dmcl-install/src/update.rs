@@ -194,7 +194,6 @@ pub fn update_loaders_task(
 
     let finish = builder.step("完成");
     let version_name = update.version_name;
-    let mirrors = options.game.source.mirror_set().clone();
     let sink = builder.add(
         finish,
         "写入版本 JSON",
@@ -207,7 +206,6 @@ pub fn update_loaders_task(
             ),
                   ctx| {
                 let version_name = version_name.clone();
-                let mirrors = mirrors.clone();
                 async move {
                     let patches = collect_patches(&reused, &generated)?;
                     let mut document = VersionJson {
@@ -215,7 +213,7 @@ pub fn update_loaders_task(
                         patches: Vec::new(),
                     };
                     document.apply_patches(&patches)?;
-                    finish_version_json(&mut document, &version_name, &mirrors);
+                    finish_version_json(&mut document, &version_name);
                     write_json_safe(&base.reference.json_path(), &document).await?;
                     ctx.log(format!("加载器已更新（{} 个 patch）", patches.len()));
                     Ok(InstallOutcome {

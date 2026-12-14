@@ -20,7 +20,6 @@ use crate::json::JsonMap;
 use crate::macros::string_enum;
 use crate::os::{Arch, Os};
 use crate::vanilla::version::Artifact;
-use dmcl_mirror::UrlFields;
 
 /// Mojang 的 Java 运行时产品索引地址。
 pub const JRE_MANIFEST_URL: &str =
@@ -89,18 +88,6 @@ impl JreManifest {
     }
 }
 
-impl UrlFields for JreManifest {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        for components in self.platforms.values_mut() {
-            for entries in components.values_mut() {
-                for entry in entries {
-                    entry.for_each_url_mut(f);
-                }
-            }
-        }
-    }
-}
-
 impl Serialize for JreManifest {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let platforms: BTreeMap<&str, &BTreeMap<String, Vec<JreRuntimeEntry>>> = self
@@ -139,14 +126,6 @@ pub struct JreRuntimeEntry {
     pub extra: JsonMap,
 }
 
-impl UrlFields for JreRuntimeEntry {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        if let Some(manifest) = &mut self.manifest {
-            manifest.for_each_url_mut(f);
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct JreAvailability {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -171,12 +150,6 @@ pub struct JreManifestRef {
     pub extra: JsonMap,
 }
 
-impl UrlFields for JreManifestRef {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        f(&mut self.url);
-    }
-}
-
 /// 运行时条目里的 `version` 块。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct JreRuntimeVersion {
@@ -198,14 +171,6 @@ pub struct JreRuntimeManifest {
     pub extra: JsonMap,
 }
 
-impl UrlFields for JreRuntimeManifest {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        for file in self.files.values_mut() {
-            file.for_each_url_mut(f);
-        }
-    }
-}
-
 /// 文件清单里的一项：目录、文件或符号链接。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct JreRuntimeFile {
@@ -221,14 +186,6 @@ pub struct JreRuntimeFile {
     pub target: Option<String>,
     #[serde(flatten)]
     pub extra: JsonMap,
-}
-
-impl UrlFields for JreRuntimeFile {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        if let Some(downloads) = &mut self.downloads {
-            downloads.for_each_url_mut(f);
-        }
-    }
 }
 
 string_enum! {
@@ -249,17 +206,6 @@ pub struct JreFileDownloads {
     pub lzma: Option<Artifact>,
     #[serde(flatten)]
     pub extra: JsonMap,
-}
-
-impl UrlFields for JreFileDownloads {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        if let Some(raw) = &mut self.raw {
-            raw.for_each_url_mut(f);
-        }
-        if let Some(lzma) = &mut self.lzma {
-            lzma.for_each_url_mut(f);
-        }
-    }
 }
 
 #[cfg(test)]

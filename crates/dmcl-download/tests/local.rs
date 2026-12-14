@@ -409,11 +409,7 @@ async fn bmclapi_rate_limit_header_is_used_when_retry_after_is_missing() {
     let dir = work_dir("rate-limit-reset");
     let body = b"ok".to_vec();
     let server = ScriptedServer::start(vec![
-        http_response(
-            "429 Too Many Requests",
-            &[("x-ratelimit-reset-short", "0")],
-            b"",
-        ),
+        http_response("429 Too Many Requests", &[("retry-after-short", "0")], b""),
         http_response("200 OK", &[], &body),
     ])
     .await;
@@ -433,7 +429,7 @@ async fn bmclapi_rate_limit_header_is_used_when_retry_after_is_missing() {
 
     assert!(
         started.elapsed() < Duration::from_secs(2),
-        "x-ratelimit-reset-short 应当覆盖指数退避"
+        "retry-after-short 应当覆盖指数退避"
     );
     assert_eq!(server.requests(), 2);
     assert_eq!(std::fs::read(dir.join("b.txt")).unwrap(), body);

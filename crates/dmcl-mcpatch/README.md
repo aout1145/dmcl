@@ -54,11 +54,6 @@ src/version_json.rs  VersionJson、路径读取、继承链解析、URL 归一�
 复用 `dmcl_mcmeta::vanilla::VersionJson::merge`，`dmcl-patches` 不合并历史、只采用叶子文档的值。完全解析后
 清空 `inheritsFrom`，没有 `jar` 时回退到根祖先的版本名。
 
-### URL 归一化
-
-写盘前，`VersionJson` 的 `UrlFields` 实现会同时处理原版字段与 patch 历史里的 URL，
-把镜像地址还原成官方地址；这样 `.minecraft` 里的内容与官方启动器通用。
-
 ## 相关文档
 
 - 原版元数据与目录布局：[crates/dmcl-mcmeta/README.md](../dmcl-mcmeta/README.md)

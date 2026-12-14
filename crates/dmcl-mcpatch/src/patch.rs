@@ -635,40 +635,6 @@ mod tests {
     }
 
     #[test]
-    fn patch_history_urls_are_resolved_to_official() {
-        let mut document = document(serde_json::json!({
-            "libraries": [{
-                "name": "foo:bar:1",
-                "downloads": {"artifact": {
-                    "url": "https://bmclapi2.bangbang93.com/maven/foo/bar/1/bar-1.jar"
-                }}
-            }]
-        }));
-        let patch = patch(serde_json::json!({
-            "name": "p",
-            "version": "1",
-            "libraries": [{
-                "name": "foo:baz:1",
-                "downloads": {"artifact": {
-                    "url": "https://bmclapi2.bangbang93.com/maven/foo/baz/1/baz-1.jar"
-                }}
-            }]
-        }));
-        document.apply_patch(&patch).unwrap();
-
-        let mirrors = dmcl_mcmeta::source::mirror_set();
-        mirrors.resolve_official_urls(&mut document);
-        assert_eq!(
-            document.patches[0]["libraries"][0]["downloads"]["artifact"]["url"],
-            "https://libraries.minecraft.net/foo/bar/1/bar-1.jar"
-        );
-        assert_eq!(
-            document.patches[1]["libraries"][0]["downloads"]["artifact"]["url"],
-            "https://libraries.minecraft.net/foo/baz/1/baz-1.jar"
-        );
-    }
-
-    #[test]
     fn patch_history_is_stored_under_the_dmcl_key() {
         let mut document = document(serde_json::json!({"id": "1.20.1"}));
 

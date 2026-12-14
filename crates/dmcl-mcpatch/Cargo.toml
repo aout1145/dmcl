@@ -9,7 +9,6 @@ authors.workspace = true
 
 [dependencies]
 dmcl-mcmeta.workspace = true
-dmcl-mirror.workspace = true
 
 tokio.workspace = true
 serde.workspace = true

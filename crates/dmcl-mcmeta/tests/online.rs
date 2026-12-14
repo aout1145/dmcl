@@ -63,8 +63,7 @@ async fn fabric_loader_list_can_be_queried() {
     let loaders = source.fetch_fabric_loaders("1.20.1").await.expect("fabric");
     assert!(!loaders.is_empty());
     assert!(loaders.iter().any(|entry| entry.loader.is_stable()));
-    // launcherMeta 里属于 Fabric 仓库的库地址已经还原成官方地址；
-    // 其他第三方仓库（如 Maven Central）不属于任何下载根，保持原样。
+    // launcherMeta 里的库地址来自 Fabric 自己的仓库。
     let urls: Vec<&str> = loaders
         .iter()
         .flat_map(|entry| {

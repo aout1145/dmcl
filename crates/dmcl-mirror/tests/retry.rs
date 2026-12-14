@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dmcl_mirror::{FetchOptions, Fetcher};
+use dmcl_mirror::{FetchOptions, Fetcher, RequestOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -109,6 +109,14 @@ fn fetcher(base: Duration, max: Duration, retries: u32) -> Fetcher {
     })
 }
 
+/// 取响应正文；用例只关心成功与否和文本。
+async fn fetch_text(fetcher: &Fetcher, candidates: &[String]) -> anyhow::Result<String> {
+    Ok(fetcher
+        .fetch_with(candidates, &RequestOptions::default())
+        .await?
+        .text)
+}
+
 #[tokio::test]
 async fn a_429_response_honours_retry_after() {
     let server = ScriptedServer::start(vec![
@@ -120,7 +128,7 @@ async fn a_429_response_honours_retry_after() {
     // 指数退避故意设得比 Retry-After 短：确认等的是响应头。
     let fetcher = fetcher(Duration::from_millis(10), Duration::from_millis(10), 1);
     let started = Instant::now();
-    assert_eq!(fetcher.fetch_text(&[server.url()]).await.unwrap(), "{}");
+    assert_eq!(fetch_text(&fetcher, &[server.url()]).await.unwrap(), "{}");
     assert!(
         started.elapsed() >= Duration::from_millis(900),
         "应当等待 Retry-After 给出的 1 秒"
@@ -131,11 +139,7 @@ async fn a_429_response_honours_retry_after() {
 #[tokio::test]
 async fn bmclapi_rate_limit_header_is_used_when_retry_after_is_missing() {
     let server = ScriptedServer::start(vec![
-        http_response(
-            "429 Too Many Requests",
-            &[("x-ratelimit-reset-short", "0")],
-            b"",
-        ),
+        http_response("429 Too Many Requests", &[("retry-after-short", "0")], b""),
         http_response("200 OK", &[], b"{}"),
     ])
     .await;
@@ -143,10 +147,10 @@ async fn bmclapi_rate_limit_header_is_used_when_retry_after_is_missing() {
     // 如果没读到 bmclapi 的限流头，就会退避 5 秒。
     let fetcher = fetcher(Duration::from_secs(5), Duration::from_secs(5), 1);
     let started = Instant::now();
-    assert_eq!(fetcher.fetch_text(&[server.url()]).await.unwrap(), "{}");
+    assert_eq!(fetch_text(&fetcher, &[server.url()]).await.unwrap(), "{}");
     assert!(
         started.elapsed() < Duration::from_secs(2),
-        "x-ratelimit-reset-short 应当覆盖指数退避"
+        "retry-after-short 应当覆盖指数退避"
     );
     assert_eq!(server.requests(), 2);
 }
@@ -158,7 +162,7 @@ async fn transient_errors_back_off_exponentially() {
 
     let fetcher = fetcher(Duration::from_millis(100), Duration::from_secs(10), 2);
     let started = Instant::now();
-    fetcher.fetch_text(&[server.url()]).await.unwrap_err();
+    fetch_text(&fetcher, &[server.url()]).await.unwrap_err();
     // 第 1 次重试等 100ms，第 2 次等 200ms。
     assert!(
         started.elapsed() >= Duration::from_millis(280),
@@ -175,8 +179,7 @@ async fn the_next_candidate_is_tried_after_a_failure() {
 
     let fetcher = fetcher(Duration::from_millis(1), Duration::from_millis(1), 1);
     assert_eq!(
-        fetcher
-            .fetch_text(&[failing.url(), working.url()])
+        fetch_text(&fetcher, &[failing.url(), working.url()])
             .await
             .unwrap(),
         "{}"
@@ -186,7 +189,33 @@ async fn the_next_candidate_is_tried_after_a_failure() {
 }
 
 #[tokio::test]
+async fn a_long_rate_limit_switches_to_the_next_candidate_without_waiting() {
+    let limited = ScriptedServer::start(vec![http_response(
+        "429 Too Many Requests",
+        &[("retry-after-short", "60")],
+        b"",
+    )])
+    .await;
+    let working = ScriptedServer::start(vec![http_response("200 OK", &[], b"{}")]).await;
+
+    let fetcher = fetcher(Duration::from_secs(5), Duration::from_secs(5), 1);
+    let started = Instant::now();
+    assert_eq!(
+        fetch_text(&fetcher, &[limited.url(), working.url()])
+            .await
+            .unwrap(),
+        "{}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "等待时间太长时应当立刻换源，而不是先等 60 秒"
+    );
+    assert_eq!(limited.requests(), 1);
+    assert_eq!(working.requests(), 1);
+}
+
+#[tokio::test]
 async fn an_empty_candidate_list_is_an_error() {
     let fetcher = fetcher(Duration::from_millis(1), Duration::from_millis(1), 0);
-    assert!(fetcher.fetch_text(&[]).await.is_err());
+    assert!(fetch_text(&fetcher, &[]).await.is_err());
 }

@@ -4,7 +4,7 @@
 //! 领域数据：有哪些根、每个镜像覆盖哪些根，并把它们组装成一份 [`MirrorSet`]。
 //!
 //! 文档里的 url 是真实地址；[`mirror_set`] 提供 MC 的官方 / 镜像 base 分组，
-//! 下载时展开候选，写盘前再还原官方地址。下载源在构造时建立一次根表。
+//! 下载时按策略展开成候选地址。下载源在构造时建立一次根表。
 
 use anyhow::Result;
 use dmcl_mirror::{FetchOptions, MirrorPolicy, MirrorSet, Source, UrlGroup};
@@ -20,14 +20,13 @@ use crate::vanilla::version::VersionJson;
 /// 一个镜像。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mirror {
-    Official,
     Bmclapi,
     ForgeCdn,
 }
 
 impl Mirror {
-    /// 全部镜像（官方在前，其余按优先级）。
-    const ALL: [Mirror; 3] = [Mirror::Official, Mirror::Bmclapi, Mirror::ForgeCdn];
+    /// 全部镜像，按优先级排列。
+    const ALL: [Mirror; 2] = [Mirror::Bmclapi, Mirror::ForgeCdn];
 }
 
 // ---------------------------------------------------------------------------
@@ -71,7 +70,7 @@ impl Root {
         Root::FabricMaven,
     ];
 
-    /// 官方镜像下的 base url。
+    /// 官方源下的 base url。
     ///
     /// 返回切片是因为同一个仓库可能有多个等价域名（Forge 的
     /// `files.minecraftforge.net/maven` 与 `maven.minecraftforge.net` 就是同一个仓库）。
@@ -97,24 +96,24 @@ impl Root {
         self.official_bases()[0]
     }
 
-    /// `mirror` 真正镜像的该根的 base url；`None` 表示该镜像不镜像这个根。
-    pub fn mirror_bases(self, mirror: Mirror) -> Option<&'static [&'static str]> {
+    /// `mirror` 下该根的 base url；`None` 表示该镜像不镜像这个根。
+    pub fn mirror_bases(self, mirror: Mirror) -> Option<&'static str> {
         match mirror {
-            Mirror::Official => Some(self.official_bases()),
             Mirror::Bmclapi => match self {
-                Root::McMeta => Some(&["https://bmclapi2.bangbang93.com"]),
-                Root::McMaven => Some(&["https://bmclapi2.bangbang93.com/maven"]),
-                Root::McAssets => Some(&["https://bmclapi2.bangbang93.com/assets"]),
-                Root::ForgeMaven => Some(&["https://bmclapi2.bangbang93.com/maven"]),
-                Root::NeoForgeMaven => Some(&["https://bmclapi2.bangbang93.com/maven"]),
-                Root::FabricMeta => Some(&["https://bmclapi2.bangbang93.com/fabric-meta"]),
-                Root::FabricMaven => Some(&["https://bmclapi2.bangbang93.com/maven"]),
-                // bmclapi 不镜像这两个根（不改写）
-                Root::McData | Root::McLauncher => None,
+                Root::McMeta => Some("https://bmclapi2.bangbang93.com"),
+                Root::McMaven => Some("https://bmclapi2.bangbang93.com/maven"),
+                Root::McAssets => Some("https://bmclapi2.bangbang93.com/assets"),
+                Root::ForgeMaven => Some("https://bmclapi2.bangbang93.com/maven"),
+                Root::NeoForgeMaven => Some("https://bmclapi2.bangbang93.com/maven"),
+                Root::FabricMeta => Some("https://bmclapi2.bangbang93.com/fabric-meta"),
+                Root::FabricMaven => Some("https://bmclapi2.bangbang93.com/maven"),
+                // bmclapi 按对象哈希提供 `/v1/objects/<sha1>/<name>`：piston-data 与
+                // launcher.mojang.com 共用这个对象空间，路径原样保留。
+                Root::McData | Root::McLauncher => Some("https://bmclapi2.bangbang93.com"),
             },
             // ForgeCDN 只镜像 NeoForge 的 maven 仓库，其他根一律不覆盖。
             Mirror::ForgeCdn => match self {
-                Root::NeoForgeMaven => Some(&["https://neoforged.forgecdn.net/releases"]),
+                Root::NeoForgeMaven => Some("https://neoforged.forgecdn.net/releases"),
                 _ => None,
             },
         }
@@ -124,10 +123,7 @@ impl Root {
     ///
     /// 只为「这个接口只有某个镜像提供」的场景使用（例如 Forge / OptiFine 的版本列表）。
     pub fn base(self, mirror: Mirror) -> &'static str {
-        match self.mirror_bases(mirror) {
-            Some(bases) => bases[0],
-            None => self.official_base(),
-        }
+        self.mirror_bases(mirror).unwrap_or(self.official_base())
     }
 }
 
@@ -136,12 +132,8 @@ fn url_group(root: Root) -> UrlGroup {
         root.official_bases().iter().map(|base| (*base).to_string()),
         Mirror::ALL
             .into_iter()
-            .filter(|mirror| *mirror != Mirror::Official)
-            .filter_map(|mirror| {
-                root.mirror_bases(mirror)
-                    .and_then(|bases| bases.first())
-                    .map(|base| (*base).to_string())
-            }),
+            .filter_map(|mirror| root.mirror_bases(mirror))
+            .map(str::to_string),
     )
 }
 
@@ -218,42 +210,17 @@ impl McMetaSource for Source {
     }
 
     async fn fetch_jre_manifest(&self) -> Result<JreManifest> {
-        let mut manifest: JreManifest = self
-            .fetch_json(crate::vanilla::jre::JRE_MANIFEST_URL)
-            .await?;
-        self.mirror_set().resolve_official_urls(&mut manifest);
-        Ok(manifest)
+        self.fetch_json(crate::vanilla::jre::JRE_MANIFEST_URL).await
     }
 
     async fn fetch_jre_runtime_manifest(&self, url: &str) -> Result<JreRuntimeManifest> {
-        let mut manifest: JreRuntimeManifest = self.fetch_json(url).await?;
-        self.mirror_set().resolve_official_urls(&mut manifest);
-        Ok(manifest)
+        self.fetch_json(url).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mc_bases_are_recognised() {
-        let source = official_source();
-        let set = source.mirror_set();
-
-        assert_eq!(
-            set.official_url("https://libraries.minecraft.net/a/b.jar"),
-            "https://libraries.minecraft.net/a/b.jar"
-        );
-        assert_eq!(
-            set.official_url("https://bmclapi2.bangbang93.com/maven/a/b.jar"),
-            "https://libraries.minecraft.net/a/b.jar"
-        );
-        assert_eq!(
-            set.official_url("https://neoforged.forgecdn.net/releases/net/neoforged/a.jar"),
-            "https://maven.neoforged.net/releases/net/neoforged/a.jar"
-        );
-    }
 
     #[test]
     fn mirror_first_expands_known_roots_in_priority_order() {
@@ -275,10 +242,20 @@ mod tests {
                 "https://maven.neoforged.net/releases/a.jar".to_string(),
             ]
         );
-        // 两个镜像都不覆盖的根回落到官方。
+        // 客户端 jar、JRE 文件与老版本资源都是对象地址，bmclapi 同样按哈希镜像。
         assert_eq!(
-            source.candidates("https://piston-data.mojang.com/x"),
-            vec!["https://piston-data.mojang.com/x".to_string()]
+            source.candidates("https://piston-data.mojang.com/v1/objects/x/client.jar"),
+            vec![
+                "https://bmclapi2.bangbang93.com/v1/objects/x/client.jar".to_string(),
+                "https://piston-data.mojang.com/v1/objects/x/client.jar".to_string(),
+            ]
+        );
+        assert_eq!(
+            source.candidates("https://launcher.mojang.com/v1/objects/x/client.jar"),
+            vec![
+                "https://bmclapi2.bangbang93.com/v1/objects/x/client.jar".to_string(),
+                "https://launcher.mojang.com/v1/objects/x/client.jar".to_string(),
+            ]
         );
     }
 

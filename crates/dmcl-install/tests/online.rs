@@ -51,7 +51,7 @@ fn runtime_options() -> JavaRuntimeOptions {
 
 #[tokio::test]
 #[ignore = "requires network access"]
-async fn vanilla_metadata_lands_on_disk_with_official_urls() {
+async fn vanilla_metadata_lands_on_disk() {
     let root = work_dir("metadata");
     let options = options(root.clone());
 
@@ -235,11 +235,6 @@ async fn optifine_downloads_extracts_launchwrapper_and_rewrites_the_json() {
                     patches: previous.patches.clone(),
                 };
                 document.apply_patch(&patch)?;
-                options
-                    .game
-                    .source
-                    .mirror_set()
-                    .resolve_official_urls(&mut document);
                 tokio::fs::write(
                     dmcl_mcmeta::layout::version_json_path(&previous.reference.root, &version_name),
                     serde_json::to_vec(&document)?,

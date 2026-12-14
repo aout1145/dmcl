@@ -5,7 +5,6 @@ use serde_json::Value;
 
 use crate::json::JsonMap;
 use crate::vanilla::rules::Rule;
-use dmcl_mirror::UrlFields;
 
 // ---------------------------------------------------------------------------
 // downloads / libraries
@@ -13,7 +12,7 @@ use dmcl_mirror::UrlFields;
 
 /// 一个可下载文件（`downloads.artifact`、`downloads.client` …）。
 ///
-/// `url` 里存的是具体下载地址：从网络拿到的文档在使用前会先还原成官方地址。
+/// `url` 里存的是具体下载地址。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Artifact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -28,14 +27,6 @@ pub struct Artifact {
     pub extra: JsonMap,
 }
 
-impl UrlFields for Artifact {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        if let Some(url) = &mut self.url {
-            f(url);
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LibraryDownloads {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,19 +36,6 @@ pub struct LibraryDownloads {
     pub classifiers: Option<std::collections::BTreeMap<String, Artifact>>,
     #[serde(flatten)]
     pub extra: JsonMap,
-}
-
-impl UrlFields for LibraryDownloads {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        if let Some(artifact) = &mut self.artifact {
-            artifact.for_each_url_mut(f);
-        }
-        if let Some(classifiers) = &mut self.classifiers {
-            for artifact in classifiers.values_mut() {
-                artifact.for_each_url_mut(f);
-            }
-        }
-    }
 }
 
 /// `libraries[].extract` —— 从 natives jar 里解压时排除的路径前缀。
@@ -103,18 +81,6 @@ pub struct Library {
     pub extra: JsonMap,
 }
 
-impl UrlFields for Library {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        if let Some(downloads) = &mut self.downloads {
-            downloads.for_each_url_mut(f);
-        }
-        // `url` 是"仓库根"，同样参与镜像（否则困难库无法走镜像源）
-        if let Some(url) = &mut self.url {
-            f(url);
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VersionDownloads {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,27 +112,6 @@ impl VersionDownloads {
         ]
         .into_iter()
         .flatten()
-    }
-
-    /// 所有带下载信息的条目（可变），顺序固定。
-    pub fn artifacts_mut(&mut self) -> impl Iterator<Item = &mut Artifact> {
-        [
-            &mut self.client,
-            &mut self.server,
-            &mut self.client_mappings,
-            &mut self.server_mappings,
-            &mut self.windows_server,
-        ]
-        .into_iter()
-        .flatten()
-    }
-}
-
-impl UrlFields for VersionDownloads {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        for artifact in self.artifacts_mut() {
-            artifact.for_each_url_mut(f);
-        }
     }
 }
 
@@ -263,14 +208,6 @@ pub struct AssetIndexRef {
     pub extra: JsonMap,
 }
 
-impl UrlFields for AssetIndexRef {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        if let Some(url) = &mut self.url {
-            f(url);
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct JavaVersion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -330,14 +267,6 @@ pub struct LoggingFile {
     pub url: Option<String>,
     #[serde(flatten)]
     pub extra: JsonMap,
-}
-
-impl UrlFields for LoggingFile {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        if let Some(url) = &mut self.url {
-            f(url);
-        }
-    }
 }
 
 /// `versions/<name>/<name>.json`。
@@ -415,27 +344,6 @@ pub struct VersionJson {
     /// 注释字段。
     #[serde(flatten)]
     pub extra: JsonMap,
-}
-
-impl UrlFields for VersionJson {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        if let Some(downloads) = &mut self.downloads {
-            downloads.for_each_url_mut(f);
-        }
-        if let Some(asset_index) = &mut self.asset_index {
-            asset_index.for_each_url_mut(f);
-        }
-        if let Some(logging) = &mut self.logging {
-            if let Some(client) = &mut logging.client {
-                if let Some(file) = &mut client.file {
-                    file.for_each_url_mut(f);
-                }
-            }
-        }
-        for library in &mut self.libraries {
-            library.for_each_url_mut(f);
-        }
-    }
 }
 
 impl VersionJson {

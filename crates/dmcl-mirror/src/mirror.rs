@@ -43,7 +43,7 @@ impl UrlGroup {
 /// 组的顺序有意义：地址同时匹配多个组时取最长的 base，长度相同则取靠前的组。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirrorSet {
-    pub groups: Vec<UrlGroup>,
+    groups: Vec<UrlGroup>,
 }
 
 impl MirrorSet {
@@ -51,47 +51,30 @@ impl MirrorSet {
         Self { groups }
     }
 
-    /// 找到 `url` 所属的组与匹配前缀之后的后缀。
+    /// 按策略展开成候选地址（保序去重）。
     ///
-    /// `include_mirrors` 为 `false` 时只匹配官方 base：运行时地址（尤其是 bmclapi 独有的
-    /// 接口路径）不能因为落在镜像站点根下就被误判成官方地址。
-    fn split_with<'a>(
-        &'a self,
-        url: &'a str,
-        include_mirrors: bool,
-    ) -> Option<(&'a UrlGroup, &'a str)> {
+    /// 只按**官方** base 识别 `url`：运行时地址（尤其是 bmclapi 独有的接口路径）不能
+    /// 因为落在镜像站点根下就被误判成官方地址。认不出时原样返回。镜像之间的顺序就是
+    /// [`UrlGroup::mirrors`] 的顺序，官方源的位置由 `policy` 决定。
+    pub fn candidates(&self, policy: MirrorPolicy, url: &str) -> Vec<String> {
+        // 取最长的匹配官方 base，同时拿到它后面的后缀。
         let mut best: Option<(usize, &UrlGroup)> = None;
         for group in &self.groups {
-            let mirrors = if include_mirrors {
-                group.mirrors.as_slice()
-            } else {
-                &[]
-            };
-            for base in group.official.iter().chain(mirrors.iter()) {
+            for base in &group.official {
                 if !matches_base(url, base) {
                     continue;
                 }
-                let better = best.is_none_or(|(len, _)| base.len() > len);
-                if better {
+                if best.is_none_or(|(len, _)| base.len() > len) {
                     best = Some((base.len(), group));
                 }
             }
         }
-        best.map(|(len, group)| (group, &url[len..]))
-    }
-
-    /// 按策略展开成候选地址（保序去重）。
-    ///
-    /// 只按**官方** base 识别 `url`；镜像地址应先由调用方还原成官方地址（例如文档解析
-    /// 后调用 [`MirrorSet::resolve_official_urls`]）。认不出时原样返回。镜像之间的顺序
-    /// 就是 [`UrlGroup::mirrors`] 的顺序，官方源的位置由 `policy` 决定。
-    pub fn candidates(&self, policy: MirrorPolicy, url: &str) -> Vec<String> {
-        let Some((group, suffix)) = self.split_with(url, false) else {
+        let Some((len, group)) = best else {
             return vec![url.to_string()];
         };
+        let suffix = &url[len..];
 
         let official = group.official.first().map(String::as_str);
-        let mirrors: Vec<&str> = group.mirrors.iter().map(String::as_str).collect();
 
         let mut out = Vec::new();
         match policy {
@@ -100,12 +83,12 @@ impl MirrorSet {
             }
             MirrorPolicy::OfficialFirst => {
                 push_candidate(&mut out, official, suffix);
-                for mirror in &mirrors {
+                for mirror in &group.mirrors {
                     push_candidate(&mut out, Some(mirror), suffix);
                 }
             }
             MirrorPolicy::MirrorFirst => {
-                for mirror in &mirrors {
+                for mirror in &group.mirrors {
                     push_candidate(&mut out, Some(mirror), suffix);
                 }
                 push_candidate(&mut out, official, suffix);
@@ -116,41 +99,6 @@ impl MirrorSet {
         }
         out
     }
-
-    /// 把属于某个组的地址还原成官方地址；认不出时原样返回。
-    ///
-    /// 多个组可能共享同一个镜像 base（例如 bmclapi 的 `/maven` 同时对应 Mojang、
-    /// Forge 与 Fabric 的仓库），此时按 [`MirrorSet::groups`] 的顺序取第一个匹配的组。
-    pub fn official_url(&self, url: &str) -> String {
-        match self.split_with(url, true) {
-            Some((group, suffix)) => match group.official.first() {
-                Some(official) => format!("{official}{suffix}"),
-                None => url.to_string(),
-            },
-            None => url.to_string(),
-        }
-    }
-
-    /// 把文档里所有属于已知组的地址还原成官方地址，返回改写的个数。
-    pub fn resolve_official_urls(&self, value: &mut impl UrlFields) -> usize {
-        let mut changed = 0;
-        value.for_each_url_mut(&mut |url| {
-            let resolved = self.official_url(url);
-            if resolved != *url {
-                *url = resolved;
-                changed += 1;
-            }
-        });
-        changed
-    }
-}
-
-/// 一个文档结构体里所有"下载地址"字段的遍历。
-///
-/// 有了它，[`MirrorSet::resolve_official_urls`] 就能对所有文档类型通用；新增字段时只需要
-/// 在 `for_each_url_mut` 里补一行。
-pub trait UrlFields {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String));
 }
 
 /// `url` 是否以 `base` 开头，且 base 之后是路径分隔符或已到结尾。
@@ -226,14 +174,12 @@ mod tests {
             set.candidates(MirrorPolicy::OfficialOnly, "https://maven2.example/a.jar"),
             vec!["https://maven.example/a.jar".to_string()]
         );
-        // 镜像地址不在 candidates 阶段改写，避免把镜像站点上不属于官方根的路径误判；
-        // 文档里的镜像地址应先经 `official_url` / `resolve_official_urls` 还原。
+        // 镜像地址不在 candidates 阶段改写，避免把镜像站点上不属于官方根的路径误判。
         let mirror_url = "https://mirror.example/maven/a.jar";
         assert_eq!(
             set.candidates(MirrorPolicy::MirrorFirst, mirror_url),
             vec![mirror_url.to_string()]
         );
-        assert_eq!(set.official_url(mirror_url), "https://maven.example/a.jar");
     }
 
     #[test]
@@ -253,7 +199,6 @@ mod tests {
             set.candidates(MirrorPolicy::MirrorFirst, url),
             vec![url.to_string()]
         );
-        assert_eq!(set.official_url(url), url);
     }
 
     #[test]
@@ -265,7 +210,6 @@ mod tests {
             set.candidates(MirrorPolicy::MirrorFirst, sibling),
             vec![sibling.to_string()]
         );
-        assert_eq!(set.official_url(sibling), sibling);
     }
 
     #[test]
@@ -278,41 +222,5 @@ mod tests {
             set.candidates(MirrorPolicy::OfficialFirst, "https://maven.example/a.jar"),
             vec!["https://maven.example/a.jar".to_string()]
         );
-    }
-
-    #[test]
-    fn mirror_urls_are_reduced_to_official_urls() {
-        let set = set();
-        assert_eq!(
-            set.official_url("https://mirror.example/maven/a.jar"),
-            "https://maven.example/a.jar"
-        );
-        assert_eq!(
-            set.official_url("https://mirror.example/mc/game.json"),
-            "https://meta.example/mc/game.json"
-        );
-    }
-
-    struct Doc(Vec<String>);
-
-    impl UrlFields for Doc {
-        fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-            for url in &mut self.0 {
-                f(url);
-            }
-        }
-    }
-
-    #[test]
-    fn document_fields_are_resolved_in_place() {
-        let set = set();
-        let mut doc = Doc(vec![
-            "https://mirror.example/maven/a.jar".to_string(),
-            "https://example.com/b.jar".to_string(),
-        ]);
-
-        assert_eq!(set.resolve_official_urls(&mut doc), 1);
-        assert_eq!(doc.0[0], "https://maven.example/a.jar");
-        assert_eq!(doc.0[1], "https://example.com/b.jar");
     }
 }

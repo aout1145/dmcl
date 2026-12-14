@@ -9,7 +9,7 @@ use version_compare::{compare, Cmp};
 use crate::json::JsonMap;
 use crate::source::Root;
 use crate::vanilla::version::{Library, VersionJson};
-use dmcl_mirror::{Source, UrlFields};
+use dmcl_mirror::Source;
 
 /// `meta.fabricmc.net/v2/versions/game` 的一项；只关心 Fabric 是否支持该版本。
 #[derive(Debug, Deserialize)]
@@ -27,12 +27,6 @@ pub struct FabricLoaderEntry {
     /// Fabric 自己的启动元信息（启动器可选使用）。
     #[serde(default, rename = "launcherMeta")]
     pub launcher_meta: FabricLauncherMeta,
-}
-
-impl UrlFields for FabricLoaderEntry {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        self.launcher_meta.for_each_url_mut(f);
-    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -85,12 +79,6 @@ pub struct FabricLauncherMeta {
     pub main_class: Option<FabricMainClass>,
 }
 
-impl UrlFields for FabricLauncherMeta {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        self.libraries.for_each_url_mut(f);
-    }
-}
-
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct FabricLibraries {
     #[serde(default)]
@@ -103,21 +91,6 @@ pub struct FabricLibraries {
     pub development: Vec<Library>,
     #[serde(flatten)]
     pub extra: JsonMap,
-}
-
-impl UrlFields for FabricLibraries {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        for libraries in [
-            &mut self.client,
-            &mut self.common,
-            &mut self.server,
-            &mut self.development,
-        ] {
-            for library in libraries {
-                library.for_each_url_mut(f);
-            }
-        }
-    }
 }
 
 /// `launcherMeta.mainClass` —— 新版是 `{client, server}`，老版只有一个字符串。
@@ -192,9 +165,6 @@ pub(crate) async fn fetch_fabric_loaders(
     let mut list: Vec<FabricLoaderEntry> = source
         .fetch_json(&fabric_loader_list_url(mc_version))
         .await?;
-    for entry in &mut list {
-        source.mirror_set().resolve_official_urls(entry);
-    }
     list.sort_by(|a, b| {
         compare(&b.loader.version, &a.loader.version)
             .ok()
@@ -210,10 +180,9 @@ pub(crate) async fn fetch_fabric_profile(
     mc_version: &str,
     loader_version: &str,
 ) -> Result<VersionJson> {
-    let mut json: VersionJson = source
+    let json: VersionJson = source
         .fetch_json(&fabric_profile_url(mc_version, loader_version))
         .await?;
-    source.mirror_set().resolve_official_urls(&mut json);
     Ok(json)
 }
 

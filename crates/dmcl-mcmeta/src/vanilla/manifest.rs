@@ -2,8 +2,6 @@
 
 use serde::Deserialize;
 
-use dmcl_mirror::UrlFields;
-
 /// Minecraft 的版本清单。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct VersionManifest {
@@ -41,20 +39,6 @@ pub struct VersionManifestEntry {
     pub time: Option<String>,
     #[serde(default, rename = "complianceLevel")]
     pub compliance_level: Option<i64>,
-}
-
-impl UrlFields for VersionManifest {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        for entry in &mut self.versions {
-            entry.for_each_url_mut(f);
-        }
-    }
-}
-
-impl UrlFields for VersionManifestEntry {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        f(&mut self.url);
-    }
 }
 
 impl VersionManifest {

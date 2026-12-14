@@ -9,7 +9,6 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use dmcl_mcmeta::layout::version_json_path;
 use dmcl_mcmeta::vanilla::VersionJson as VanillaJson;
-use dmcl_mirror::UrlFields;
 use serde_json::Value;
 
 use crate::patch::VersionJsonPatch;
@@ -60,20 +59,6 @@ impl VersionJson {
                 serde_json::from_value(value.clone()).context("无法解析已应用的加载器 patch")
             })
             .collect()
-    }
-}
-
-impl UrlFields for VersionJson {
-    fn for_each_url_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
-        self.version.for_each_url_mut(f);
-        for patch in &mut self.patches {
-            if let Ok(mut entry) = serde_json::from_value::<VanillaJson>(patch.clone()) {
-                entry.for_each_url_mut(f);
-                if let Ok(value) = serde_json::to_value(entry) {
-                    *patch = value;
-                }
-            }
-        }
     }
 }
 

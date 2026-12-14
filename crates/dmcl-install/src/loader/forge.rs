@@ -321,7 +321,7 @@ fn read_installer_version_json(zip: &mut zip::ZipArchive<Cursor<Vec<u8>>>) -> Re
         let mut inner_zip = open_archive(inner)?;
         serde_json::from_slice(&read_entry(&mut inner_zip, "version.json")?)?
     };
-    // 写盘前由 finish_version_json 统一解析成官方地址；这里保留安装包里的原样。
+    // 安装包里给的是具体地址，原样保留。
     Ok(json)
 }
 

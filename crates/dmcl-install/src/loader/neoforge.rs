@@ -284,7 +284,7 @@ fn read_installer_version_json(zip: &mut zip::ZipArchive<Cursor<Vec<u8>>>) -> Re
     let profile = read_install_profile(zip)?;
     let entry = profile.version_json_entry().to_string();
     let json: VersionJson = serde_json::from_slice(&read_entry(zip, &entry)?)?;
-    // 写盘前由 finish_version_json 统一解析成官方地址；这里保留安装包里的原样。
+    // 安装包里给的是具体地址，原样保留。
     Ok(json)
 }
 

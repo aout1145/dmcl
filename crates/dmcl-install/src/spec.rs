@@ -12,7 +12,6 @@ use dmcl_game::{
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mcmeta::os::{Arch, Os};
 use dmcl_mcpatch::{VersionJson, VersionJsonPatch};
-use dmcl_mirror::MirrorSet;
 use dmcl_task::{task_fn, Task, TaskContext, TaskGraph, TaskGraphBuilder};
 use sanitize_filename::{is_sanitized_with_options, OptionsForCheck};
 
@@ -404,15 +403,11 @@ type FinishInput = (
 /// 收尾：把所有加载器 patch 应用到原版版本 JSON，再写盘。
 ///
 /// 这是安装流程里唯一修改版本 JSON 的步骤；加载器只负责下载自己的库并返回 patch。
-fn finish_step(
-    version_name: String,
-    mirrors: MirrorSet,
-) -> impl Task<FinishInput, InstallOutcome> + 'static {
+fn finish_step(version_name: String) -> impl Task<FinishInput, InstallOutcome> + 'static {
     task_fn(
         move |(version, patches, _client_jar, _assets, _libraries, _natives): FinishInput,
               ctx: TaskContext| {
             let version_name = version_name.clone();
-            let mirrors = mirrors.clone();
             async move {
                 let patches: Vec<VersionJsonPatch> =
                     patches.iter().map(|patch| (**patch).clone()).collect();
@@ -421,7 +416,7 @@ fn finish_step(
                     patches: Vec::new(),
                 };
                 document.apply_patches(&patches)?;
-                finish_version_json(&mut document, &version_name, &mirrors);
+                finish_version_json(&mut document, &version_name);
                 write_json_safe(&version.reference.json_path(), &document).await?;
                 ctx.log(format!("已写入 {version_name}.json"));
 
@@ -433,13 +428,8 @@ fn finish_step(
     )
 }
 
-/// 写盘前把镜像地址解析回官方地址，并让主 jar 指向自己的版本目录。
-pub(crate) fn finish_version_json(
-    document: &mut VersionJson,
-    version_name: &str,
-    mirrors: &MirrorSet,
-) {
-    mirrors.resolve_official_urls(document);
+/// 写盘前让主 jar 指向自己的版本目录，并清掉继承关系。
+pub(crate) fn finish_version_json(document: &mut VersionJson, version_name: &str) {
     document.version.inherits_from = None;
     document.version.id = Some(version_name.to_string());
     document.version.jar = Some(version_name.to_string());
@@ -575,7 +565,7 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
         finish,
         "写入版本 JSON",
         (resolved, patches, client_jar, assets, libraries, natives),
-        finish_step(spec.version_name, options.game.source.mirror_set().clone()),
+        finish_step(spec.version_name),
     );
     builder.build(sink).expect("安装图的最终节点由构造保证")
 }

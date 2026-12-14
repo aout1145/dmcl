@@ -45,10 +45,6 @@ impl Source {
         self.fetcher.client()
     }
 
-    pub fn mirror_set(&self) -> &MirrorSet {
-        &self.mirror_set
-    }
-
     /// 按镜像策略展开成候选链接（保序去重）。
     pub fn candidates(&self, url: impl AsRef<str>) -> Vec<String> {
         self.mirror_set.candidates(self.policy, url.as_ref())
@@ -58,12 +54,6 @@ impl Source {
     pub async fn fetch(&self, url: &str, request: &RequestOptions) -> Result<Fetched> {
         let candidates = self.candidates(url);
         self.fetcher.fetch_with(&candidates, request).await
-    }
-
-    /// 按候选顺序取一份文本。
-    pub async fn fetch_meta(&self, url: &str) -> Result<String> {
-        let candidates = self.candidates(url);
-        self.fetcher.fetch_text(&candidates).await
     }
 
     /// 按候选顺序取一份 JSON。
