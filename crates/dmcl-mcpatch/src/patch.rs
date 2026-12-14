@@ -468,7 +468,7 @@ mod tests {
             }]
         }));
         let patch = patch(serde_json::json!({
-            "name": "lwjgl2-ime",
+            "name": "p",
             "version": "1",
             "libraries": [{
                 "name": "org.lwjgl:lwjgl-platform:2.9.4",
