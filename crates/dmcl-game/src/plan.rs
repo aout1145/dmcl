@@ -13,7 +13,7 @@ use dmcl_download::{Checksum, DownloadItem};
 use dmcl_mcmeta::layout::{
     assets_index_path, assets_objects_dir, assets_virtual_dir, libraries_dir, resources_dir,
 };
-use dmcl_mcmeta::maven::{lib_name_get_name, lib_name_to_path};
+use dmcl_mcmeta::maven::{lib_name_get_name, lib_name_get_version, lib_name_to_path};
 use dmcl_mcmeta::os::{Arch, Os};
 use dmcl_mcmeta::vanilla::{
     asset_object_url, maven_library_url, rules_allow, version_is_higher, Artifact, AssetIndexFile,
@@ -229,7 +229,7 @@ fn native_candidates<'a>(
     rules: &RuleContext,
     os: Os,
     arch: Arch,
-) -> Vec<&'a Artifact> {
+) -> Vec<(&'a Library, &'a Artifact)> {
     let mut candidates: Vec<(&Library, &Artifact)> = Vec::new();
     let mut positions: BTreeMap<String, usize> = BTreeMap::new();
 
@@ -255,14 +255,47 @@ fn native_candidates<'a>(
     }
 
     candidates
+}
+
+/// 同键的 classpath 库与当前平台 natives 版本不一致的条目：
+/// `(库键, classpath 版本, natives 版本)`。
+///
+/// 只用于启动前提示；两边的选择逻辑仍是各自取最高版本，不因不一致而改选。
+pub(crate) fn native_version_mismatches(
+    libraries: &[Library],
+    os: Os,
+    arch: Arch,
+) -> Vec<(String, String, String)> {
+    let rules = RuleContext::current();
+    let natives: BTreeMap<String, &Library> = native_candidates(libraries, &rules, os, arch)
         .into_iter()
-        .map(|(_, artifact)| artifact)
-        .collect()
+        .map(|(lib, _)| (lib_name_get_name(&lib.name), lib))
+        .collect();
+
+    let mut mismatches = Vec::new();
+    for lib in library_winners(libraries, &rules) {
+        let key = lib_name_get_name(&lib.name);
+        let Some(native) = natives.get(&key) else {
+            continue;
+        };
+        // 两个方向都比不过去就视为同一版本（含无法比较），不报警。
+        if version_is_higher(&lib.name, &native.name) || version_is_higher(&native.name, &lib.name)
+        {
+            mismatches.push((
+                key,
+                lib_name_get_version(&lib.name),
+                lib_name_get_version(&native.name),
+            ));
+        }
+    }
+    mismatches
 }
 
 /// natives 分类器 jar（按 java 架构 `arch` 选分类器）。
 ///
 /// 与普通库分开规划：natives 只有在启动时选好 java、知道架构后才能确定要哪一个。
+/// 文档里没给下载地址的 jar（安装器或补丁在本地生成）只检查本地文件：存在且校验
+/// 通过就跳过，缺失或内容不符时由下载层报错。
 pub fn plan_native_jars(
     reference: &VersionRef,
     libraries: &[Library],
@@ -273,16 +306,13 @@ pub fn plan_native_jars(
     let rules = RuleContext::current();
     let mut planned = Vec::new();
 
-    for artifact in native_candidates(libraries, &rules, os, arch) {
-        let (Some(url), Some(path)) = (
-            artifact.url.clone().filter(|url| !url.trim().is_empty()),
-            artifact.path.clone(),
-        ) else {
-            // 文档里没给地址的 natives 直接跳过
+    for (_, artifact) in native_candidates(libraries, &rules, os, arch) {
+        let Some(path) = artifact.path.clone() else {
+            // 连本地路径都没有的条目无法检查，直接跳过
             continue;
         };
         planned.push(PlannedFile {
-            url: Some(url),
+            url: artifact.url.clone().filter(|url| !url.trim().is_empty()),
             save_to: libraries_dir.join(&path),
             checksum: artifact.sha1.clone().map(Checksum::sha1),
             size: artifact.size,
@@ -304,7 +334,7 @@ pub fn plan_natives(
     let rules = RuleContext::current();
     native_candidates(libraries, &rules, os, arch)
         .into_iter()
-        .filter_map(|artifact| artifact.path.clone())
+        .filter_map(|(_, artifact)| artifact.path.clone())
         .map(|path| {
             let name = base_name(&path);
             (libraries_dir.join(path), name)
@@ -698,6 +728,66 @@ mod tests {
                 Path::new("/mc/libraries/foo/native/2/native-2-natives-linux.jar"),
                 Path::new("/mc/libraries/foo/same/1/a.jar")
             ]
+        );
+    }
+
+    #[test]
+    fn mismatched_classpath_and_native_versions_are_reported() {
+        let json = version(
+            r#"{
+                "libraries": [
+                    {"name": "org.lwjgl:lwjgl:3.3.2", "downloads": {"artifact": {
+                        "path": "org/lwjgl/lwjgl/3.3.2/lwjgl-3.3.2.jar"}}},
+                    {"name": "org.lwjgl:lwjgl:3.3.1",
+                     "natives": {"linux": "natives-linux"},
+                     "downloads": {
+                         "artifact": {"path": "org/lwjgl/lwjgl/3.3.1/lwjgl-3.3.1.jar"},
+                         "classifiers": {"natives-linux": {
+                             "path": "org/lwjgl/lwjgl/3.3.1/lwjgl-3.3.1-natives-linux.jar"}}}},
+                    {"name": "foo:bar:2", "downloads": {"artifact": {"path": "foo/bar/2/bar-2.jar"}}},
+                    {"name": "foo:bar:2",
+                     "natives": {"linux": "natives-linux"},
+                     "downloads": {"classifiers": {"natives-linux": {
+                         "path": "foo/bar/2/bar-2-natives-linux.jar"}}}}
+                ]
+            }"#,
+        );
+
+        // 只有版本真正不同的键会出现在结果里；同版本分属两个条目不算不一致
+        assert_eq!(
+            native_version_mismatches(&json.libraries, Os::Linux, Arch::X86_64),
+            [(
+                "org.lwjgl:lwjgl".to_string(),
+                "3.3.2".to_string(),
+                "3.3.1".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn natives_without_a_download_url_are_still_planned() {
+        let reference = reference();
+        let json = version(
+            r#"{
+                "libraries": [{
+                    "name": "org.lwjgl:lwjgl-platform:2.9.4",
+                    "natives": {"linux": "natives-linux"},
+                    "downloads": {"classifiers": {"natives-linux": {
+                        "path": "org/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-linux.jar",
+                        "sha1": "cafe"}}}
+                }]
+            }"#,
+        );
+
+        let planned = plan_native_jars(&reference, &json.libraries, Os::Linux, Arch::X86_64);
+        assert_eq!(planned.len(), 1);
+        // 本地生成的 jar 没有下载地址，但仍要参与完整性检查
+        assert_eq!(planned[0].url, None);
+        assert_eq!(
+            planned[0].save_to,
+            PathBuf::from(
+                "/mc/libraries/org/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-linux.jar"
+            )
         );
     }
 

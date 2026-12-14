@@ -49,8 +49,11 @@ extract.rs    薄 extract_zip（zip 9 的安全解压）
 ### natives
 
 `ensure_natives` 按给定 os / arch 下载分类器 jar 并解压到 `dmcl_mcmeta::layout::natives_dir`
-约定的目录；`extract_natives` 跳过下载，只解压本地已有的 jar。缺失的 jar 跳过并记日志，
-不把「库还没下」当成失败；解压使用安全实现，不创建符号链接。
+约定的目录。没有下载地址的 jar（安装器或补丁在本地生成）只校验本地文件，缺失或内容
+不符时直接报错，不静默跳过；文档里连 `path` 都没给的条目不进入计划。`extract_natives`
+跳过下载，只解压本地已有的 jar，缺失的 jar 跳过并记日志，由调用方决定是否当成失败。
+同键的 classpath 库与当前平台 natives 版本不一致时记一条警告，只提示、不改选择。
+解压使用安全实现，不创建符号链接。
 
 ### 版本与加载器识别
 

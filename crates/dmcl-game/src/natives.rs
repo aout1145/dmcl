@@ -10,13 +10,13 @@ use dmcl_task::TaskContext;
 
 use crate::extract::extract_zip;
 use crate::options::{download_planned, GameFilesOptions};
-use crate::plan::{plan_native_jars, plan_natives};
+use crate::plan::{native_version_mismatches, plan_native_jars, plan_natives};
 use crate::version::ResolvedVersion;
 
 /// 下载该 os / arch 需要的 natives 分类器 jar，并解压到 [`natives_dir`]。
 ///
-/// 缺失的 jar 跳过并记一条日志：它通常会在完整性检查里被发现，这里不把「库还没下」
-/// 当成 natives 解压失败。
+/// 没有下载地址的 jar（安装器或补丁在本地生成）只校验本地文件：缺失或内容不符时
+/// 直接报错，不再静默跳过。文档里连 `path` 都没给的条目不会进入计划。
 pub async fn ensure_natives(
     version: &ResolvedVersion,
     os: Os,
@@ -32,13 +32,23 @@ pub async fn ensure_natives(
 
 /// 把本地已有的 natives jar 解压到 [`natives_dir`]，不下载任何文件。
 ///
-/// 缺失的 jar 跳过并记一条日志，由调用方决定是否把它当成失败。
+/// 缺失的 jar 跳过并记一条日志，由调用方决定是否把它当成失败。同键的 classpath 库与
+/// 当前平台 natives 版本不一致时记一条警告（只提示，不改选择）。
 pub async fn extract_natives(
     version: &ResolvedVersion,
     os: Os,
     arch: Arch,
     ctx: &TaskContext,
 ) -> Result<()> {
+    for (name, classpath_version, native_version) in
+        native_version_mismatches(&version.json.libraries, os, arch)
+    {
+        ctx.log(format!(
+            "警告：{name} 的 classpath 版本 {classpath_version} 与当前平台 natives 版本 \
+             {native_version} 不一致，JNI 库可能无法加载"
+        ));
+    }
+
     let target = natives_dir(version.reference.name.as_str(), os, arch);
     for (jar, name) in plan_natives(&version.reference, &version.json.libraries, os, arch) {
         if !jar.is_file() {
@@ -205,7 +215,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_native_jar_is_skipped() {
+    async fn a_missing_native_jar_without_a_download_url_is_an_error() {
         let root = work_dir("missing");
         let name = format!("natives-missing-{}", std::process::id());
         let os = Os::current();
@@ -232,18 +242,106 @@ mod tests {
         );
         let options = options();
         let downloads = downloads(&options);
-        run_node(move |ctx| {
-            let version = version.clone();
-            let options = options.clone();
-            let downloads = downloads.clone();
-            async move {
-                ensure_natives(&version, os, Arch::X86_64, &options, &downloads, &ctx).await
-            }
-        })
-        .await
-        .unwrap();
+        let error =
+            run_node(move |ctx| {
+                let version = version.clone();
+                let options = options.clone();
+                let downloads = downloads.clone();
+                async move {
+                    ensure_natives(&version, os, Arch::X86_64, &options, &downloads, &ctx).await
+                }
+            })
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{error:#}").contains("本地文件缺失且没有下载地址"),
+            "{error:#}"
+        );
 
         let _ = tokio::fs::remove_dir_all(&root).await;
         let _ = tokio::fs::remove_dir_all(natives_dir(&name, os, Arch::X86_64)).await;
+    }
+
+    #[tokio::test]
+    async fn a_native_jar_without_a_download_url_is_checked_locally() {
+        let root = work_dir("local-only");
+        let name = format!("natives-local-only-{}", std::process::id());
+        let os = Os::current();
+        let arch = Arch::X86_64;
+        let jar = zip_with("libfoo.so", b"native bytes");
+        let sha1 = hash_bytes(HashAlgorithm::Sha1, &jar);
+        write_version(
+            &root,
+            &name,
+            serde_json::json!({
+                "id": name,
+                "libraries": [{
+                    "name": "x:x:1",
+                    "natives": { os.mc_name(): "natives-test" },
+                    "downloads": {"classifiers": {
+                        "natives-test": {
+                            "path": "x/x/1/x-1-natives.jar",
+                            "sha1": sha1,
+                            "size": jar.len()
+                        }
+                    }}
+                }]
+            }),
+        )
+        .await;
+
+        let library = root.join("libraries/x/x/1/x-1-natives.jar");
+        tokio::fs::create_dir_all(library.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&library, &jar).await.unwrap();
+
+        let version = Arc::new(
+            resolve_version(&VersionRef::new(&root, &name))
+                .await
+                .unwrap(),
+        );
+        let options = options();
+        let downloads = downloads(&options);
+        let first_options = options.clone();
+        let first_downloads = downloads.clone();
+        run_node(move |ctx| {
+            let version = version.clone();
+            let options = first_options.clone();
+            let downloads = first_downloads.clone();
+            async move { ensure_natives(&version, os, arch, &options, &downloads, &ctx).await }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            tokio::fs::read(natives_dir(&name, os, arch).join("libfoo.so"))
+                .await
+                .unwrap(),
+            b"native bytes"
+        );
+
+        // 内容不符时同样不能静默跳过：没有下载地址就无从修复，只能报错。
+        tokio::fs::write(&library, b"corrupted").await.unwrap();
+        let version = Arc::new(
+            resolve_version(&VersionRef::new(&root, &name))
+                .await
+                .unwrap(),
+        );
+        let error = run_node(move |ctx| {
+            let version = version.clone();
+            let options = options.clone();
+            let downloads = downloads.clone();
+            async move { ensure_natives(&version, os, arch, &options, &downloads, &ctx).await }
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("本地文件缺失且没有下载地址"),
+            "{error:#}"
+        );
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
+        let _ = tokio::fs::remove_dir_all(natives_dir(&name, os, arch)).await;
     }
 }

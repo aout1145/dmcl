@@ -115,7 +115,7 @@ impl DownloadContext {
                 continue;
             }
             if item.urls.is_empty() {
-                anyhow::bail!("无法获取下载地址：{}", item.save_to.display());
+                anyhow::bail!("本地文件缺失且没有下载地址：{}", item.save_to.display());
             }
             if let Some(size) = item.size {
                 total = total.saturating_add(to_i64(size));
@@ -739,7 +739,7 @@ mod tests {
         );
         let error = builder.build(sink).unwrap().run(|_| {}).await.unwrap_err();
         assert!(
-            format!("{error:#}").contains("无法获取下载地址"),
+            format!("{error:#}").contains("本地文件缺失且没有下载地址"),
             "{error:#}"
         );
     }
