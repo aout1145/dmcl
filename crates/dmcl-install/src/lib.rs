@@ -1,4 +1,5 @@
-//! 在磁盘上装出一个可玩的 Minecraft 版本：原版、Fabric、Forge、NeoForge、OptiFine。
+//! 在磁盘上装出一个可玩的 Minecraft 版本：原版、Fabric、Forge、NeoForge、OptiFine，
+//! 以及 LWJGL 2.9.x 的中文输入补丁。
 //!
 //! 这个 crate 只做「把版本装起来」，不做任何决策：
 //!
@@ -108,7 +109,7 @@ mod update;
 pub mod vanilla;
 
 pub use io::{write_json_safe, write_safe};
-pub use loader::{fabric, forge, neoforge, optifine};
+pub use loader::{fabric, forge, lwjgl2_ime_fix, neoforge, optifine};
 pub use options::InstallOptions;
 pub use spec::{
     default_version_name, install_task, validate_version_name, InstallOutcome, InstallSpec,

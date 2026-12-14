@@ -26,9 +26,11 @@ use crate::config::{
 };
 use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
 use crate::gui::gtk4::pages::download::common::version_select::{
-    SelectIn, SelectOut, VersionItem, VersionSelect,
+    SelectAvailability, SelectOut, VersionItem, VersionSelect,
 };
-use crate::gui::gtk4::pages::download::custom::loaders::{loader_init, LoaderSlot, LOADER_KINDS};
+use crate::gui::gtk4::pages::download::custom::loaders::{
+    inputfix_selection, loader_init, LoaderSlot, LOADER_KINDS,
+};
 use crate::gui::gtk4::widgets::category_picker::{
     CategoryPicker, CategoryPickerInit, CategoryPickerMsg, CategoryPickerOut,
 };
@@ -138,14 +140,10 @@ impl GeneralPage {
     }
 
     fn loader_dirty(&self) -> bool {
-        let selected: Vec<(LoaderKind, &str)> = self
+        let selected: Vec<(LoaderKind, String)> = self
             .loaders
             .iter()
-            .filter_map(|slot| {
-                slot.selection
-                    .as_ref()
-                    .map(|item| (slot.kind, item.id.as_str()))
-            })
+            .filter_map(|slot| slot.selection().map(|item| (slot.kind, item.id)))
             .collect();
         if selected.len() != self.current_loaders.len() {
             return true;
@@ -226,6 +224,7 @@ impl GeneralPage {
             LoaderSupport::Supported {
                 mc_version,
                 loaders,
+                inputfix,
             } => {
                 self.loader_supported = true;
                 self.loader_reason = None;
@@ -234,20 +233,23 @@ impl GeneralPage {
                 self.current_loaders = loaders.clone();
                 for slot in &mut self.loaders {
                     if context_changed {
-                        let _ = slot
-                            .select
-                            .sender()
-                            .send(SelectIn::SetContext(Some(mc_version.clone())));
+                        slot.set_context(Some(mc_version.clone()));
                     }
                     let item = loaders
                         .iter()
                         .find(|loader| loader.kind == slot.kind)
                         .map(current_item);
-                    slot.selection = item.clone();
-                    let _ = slot
-                        .select
-                        .sender()
-                        .send(SelectIn::SetInitialSelection(item));
+                    slot.set_selection(item);
+                    // 可用性放最后：开关行切到不可用时，副标题要显示原因而不是版本号。
+                    if slot.kind == LoaderKind::Lwjgl2ImeFix {
+                        slot.set_availability(if inputfix {
+                            SelectAvailability::Shown
+                        } else {
+                            SelectAvailability::Unavailable(
+                                "该版本使用的 LWJGL 不受支持".to_string(),
+                            )
+                        });
+                    }
                 }
             }
             LoaderSupport::Unsupported(reason) => {
@@ -267,9 +269,9 @@ impl GeneralPage {
             .loaders
             .iter()
             .filter_map(|slot| {
-                slot.selection.as_ref().map(|item| LoaderRequest {
+                slot.selection().map(|item| LoaderRequest {
                     kind: slot.kind,
-                    version: item.id.clone(),
+                    version: item.id,
                 })
             })
             .collect();
@@ -606,19 +608,28 @@ impl SimpleComponent for GeneralPage {
         let mut loaders = Vec::new();
         if supported {
             for &kind in LOADER_KINDS {
-                let select = VersionSelect::builder()
-                    .launch(loader_init(kind, source.clone(), true))
-                    .forward(sender.input_sender(), move |out| {
-                        GeneralMsg::LoaderChanged {
-                            slot: loaders_index(kind),
-                            item: take_selection(out),
+                let loader = if kind == LoaderKind::Lwjgl2ImeFix {
+                    LoaderSlot::switch(kind, {
+                        let sender = sender.clone();
+                        move |active| {
+                            let _ = sender.input_sender().send(GeneralMsg::LoaderChanged {
+                                slot: loaders_index(kind),
+                                item: inputfix_selection(active),
+                            });
                         }
-                    });
-                loaders.push(LoaderSlot {
-                    kind,
-                    select,
-                    selection: None,
-                });
+                    })
+                } else {
+                    let select = VersionSelect::builder()
+                        .launch(loader_init(kind, source.clone(), true))
+                        .forward(sender.input_sender(), move |out| {
+                            GeneralMsg::LoaderChanged {
+                                slot: loaders_index(kind),
+                                item: take_selection(out),
+                            }
+                        });
+                    LoaderSlot::select(kind, select)
+                };
+                loaders.push(loader);
             }
         }
 
@@ -646,7 +657,7 @@ impl SimpleComponent for GeneralPage {
         let category_widget = model.category_picker.widget().clone();
         let widgets = view_output!();
         for slot in &model.loaders {
-            widgets.loader_group.add(slot.select.widget());
+            widgets.loader_group.add(&slot.widget());
         }
         // 加载器行在运行时才加入分组；把「应用加载器更改」重新挂到末尾。
         widgets.loader_group.remove(&widgets.apply_row);
@@ -859,15 +870,14 @@ impl SimpleComponent for GeneralPage {
                 if item.is_some() {
                     for (index, other) in self.loaders.iter_mut().enumerate() {
                         if index != slot
-                            && other.selection.is_some()
+                            && other.selection().is_some()
                             && kind.conflicts_with(other.kind)
                         {
-                            other.selection = None;
-                            let _ = other.select.sender().send(SelectIn::Deselect);
+                            other.deselect();
                         }
                     }
                 }
-                self.loaders[slot].selection = item;
+                self.loaders[slot].update_selection(item);
             }
             GeneralMsg::ApplyLoaders => self.apply_loaders(&sender),
             GeneralMsg::LoadersFinished(Ok(())) => {

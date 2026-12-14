@@ -244,6 +244,9 @@ pub enum Commands {
             value_parser = clap::builder::NonEmptyStringValueParser::new()
         )]
         optifine: Option<Option<String>>,
+        /// 应用中文输入补丁（LWJGL 2.9.x 的输入法修复）
+        #[arg(long)]
+        inputfix: bool,
     },
 
     /// 列出已安装的版本，或某一来源的可用版本
@@ -475,6 +478,7 @@ pub async fn dispatch(
             neoforge,
             fabric,
             optifine,
+            inputfix,
         } => {
             let args = commands::install::InstallArgs {
                 version_id,
@@ -484,6 +488,7 @@ pub async fn dispatch(
                 neoforge,
                 fabric,
                 optifine,
+                inputfix,
             };
             commands::install::run(args, config, root_path).await
         }

@@ -30,6 +30,12 @@ const FABRIC_SINCE: Date = date!(2018 - 10 - 24);
 const NEOFORGE_SINCE: Date = date!(2023 - 06 - 12);
 /// OptiFine 从 1.2.5 开始。
 const OPTIFINE_SINCE: Date = date!(2012 - 04 - 04);
+/// 中文输入补丁覆盖的 LWJGL 2.9.x 只在 1.7.5 到 1.12.2 之间使用。
+///
+/// 边界是两端正式版的发布时间；具体版本线仍以版本 JSON 里的 LWJGL 为准（见
+/// [`crate::lwjgl2_ime_fix::is_supported`]），这里只管界面上的粗筛。
+const INPUT_FIX_SINCE: Date = date!(2014 - 02 - 26);
+const INPUT_FIX_UNTIL: Date = date!(2017 - 09 - 18);
 
 impl LoaderKind {
     /// 加载器在发布时间为 `release_time` 的 Minecraft 版本上的可用性。
@@ -45,8 +51,12 @@ impl LoaderKind {
             LoaderKind::Fabric => FABRIC_SINCE,
             LoaderKind::NeoForge => NEOFORGE_SINCE,
             LoaderKind::OptiFine => OPTIFINE_SINCE,
+            LoaderKind::Lwjgl2ImeFix => INPUT_FIX_SINCE,
         };
         if release_date < supported_since {
+            return LoaderAvailability::Unsupported;
+        }
+        if self == LoaderKind::Lwjgl2ImeFix && release_date > INPUT_FIX_UNTIL {
             return LoaderAvailability::Unsupported;
         }
         if release_date < AUTO_INSTALL_SINCE {
@@ -134,6 +144,32 @@ mod tests {
         );
         assert_eq!(
             LoaderKind::OptiFine.availability("2013-06-25"),
+            LoaderAvailability::Auto
+        );
+    }
+
+    #[test]
+    fn input_fix_covers_the_lwjgl2_era_only() {
+        assert_eq!(
+            LoaderKind::Lwjgl2ImeFix.availability("2014-02-25"),
+            LoaderAvailability::Unsupported
+        );
+        // 1.7.5 / 1.12.2 是两端正式版。
+        assert_eq!(
+            LoaderKind::Lwjgl2ImeFix.availability("2014-02-26"),
+            LoaderAvailability::Auto
+        );
+        assert_eq!(
+            LoaderKind::Lwjgl2ImeFix.availability("2017-09-18"),
+            LoaderAvailability::Auto
+        );
+        assert_eq!(
+            LoaderKind::Lwjgl2ImeFix.availability("2017-09-19"),
+            LoaderAvailability::Unsupported
+        );
+        // 版本清单给的是完整时间戳。
+        assert_eq!(
+            LoaderKind::Lwjgl2ImeFix.availability("2014-02-26T09:00:00+00:00"),
             LoaderAvailability::Auto
         );
     }

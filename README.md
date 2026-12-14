@@ -34,7 +34,8 @@
 
 ### 一键安装
 
-原版与 Forge / Fabric / NeoForge / OptiFine 一键安装，装好即可启动。
+原版与 Forge / Fabric / NeoForge / OptiFine 一键安装，装好即可启动；老版本可一并应用
+「中文输入补丁」，修复 LWJGL 2.9.x 的输入法输入。
 
 <!-- ![一键安装](assets/screenshots/install.png) -->
 
@@ -85,6 +86,10 @@ cargo build --release --features gtk4
 [Minecraft Wiki](https://minecraft.wiki)、[NeoForged](https://neoforged.net) 和
 [OptiFine 官网](https://optifine.net)，版权归各自作者与 Mojang / Microsoft 所有，不适用
 本项目的 GPL 许可。
+
+`crates/dmcl-lwjgl2-ime-fix` 在构建时从
+[lwjgl2-ime-fix](https://github.com/aout1145/lwjgl2-ime-fix) 的 release 取回补丁 jar 并
+嵌入二进制；其中包含改写过的 LWJGL 2.9.x 类（LWJGL 以 BSD-3-Clause 发布）。
 
 `assets/icon.svg` 与 `assets/logo.svg` 中的材质取自
 [TerraFirmaCraft TNG](https://github.com/TerraFirmaCraft/TerraFirmaCraft)（EUPL-1.2），

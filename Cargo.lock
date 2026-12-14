@@ -808,6 +808,7 @@ dependencies = [
  "dmcl-download",
  "dmcl-game",
  "dmcl-java",
+ "dmcl-lwjgl2-ime-fix",
  "dmcl-mcmeta",
  "dmcl-mcpatch",
  "dmcl-mirror",
@@ -853,6 +854,17 @@ dependencies = [
  "sysinfo",
  "tokio",
  "version-compare",
+]
+
+[[package]]
+name = "dmcl-lwjgl2-ime-fix"
+version = "0.0.1"
+dependencies = [
+ "hex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
 ]
 
 [[package]]
@@ -2724,7 +2736,9 @@ dependencies = [
  "base64",
  "bytes",
  "encoding_rs",
+ "futures-channel",
  "futures-core",
+ "futures-util",
  "h2",
  "http",
  "http-body",

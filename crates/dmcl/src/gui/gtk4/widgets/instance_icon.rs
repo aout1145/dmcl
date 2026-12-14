@@ -56,19 +56,14 @@ impl IconKind {
 
     /// 安装页的自动图标：加载器优先于原版类型，Forge 又优先于其它加载器。
     pub(crate) fn auto(mc_kind: Option<&str>, loaders: &[LoaderKind]) -> Self {
-        for kind in [
-            LoaderKind::Forge,
-            LoaderKind::NeoForge,
-            LoaderKind::Fabric,
-            LoaderKind::OptiFine,
+        for (kind, icon) in [
+            (LoaderKind::Forge, Self::Forge),
+            (LoaderKind::NeoForge, Self::NeoForge),
+            (LoaderKind::Fabric, Self::Fabric),
+            (LoaderKind::OptiFine, Self::OptiFine),
         ] {
             if loaders.contains(&kind) {
-                return match kind {
-                    LoaderKind::Forge => Self::Forge,
-                    LoaderKind::NeoForge => Self::NeoForge,
-                    LoaderKind::Fabric => Self::Fabric,
-                    LoaderKind::OptiFine => Self::OptiFine,
-                };
+                return icon;
             }
         }
 

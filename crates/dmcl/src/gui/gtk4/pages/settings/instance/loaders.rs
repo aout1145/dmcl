@@ -25,6 +25,8 @@ pub(crate) enum LoaderSupport {
     Supported {
         mc_version: String,
         loaders: Vec<CurrentLoader>,
+        /// 目标版本的 LWJGL 是否属于中文输入补丁支持的版本线。
+        inputfix: bool,
     },
     /// 不能调整的原因。
     Unsupported(String),
@@ -85,6 +87,7 @@ fn read_support(root: &Path, name: &str) -> anyhow::Result<LoaderSupport> {
     Ok(LoaderSupport::Supported {
         mc_version: mc_version.to_string(),
         loaders,
+        inputfix: dmcl_install::lwjgl2_ime_fix::is_supported(&base.libraries),
     })
 }
 
@@ -108,7 +111,7 @@ fn ui_version(kind: LoaderKind, mc_version: &str, version: &str) -> (String, Str
                 .to_string();
             (id, label)
         }
-        LoaderKind::Fabric => (version.to_string(), version.to_string()),
+        LoaderKind::Fabric | LoaderKind::Lwjgl2ImeFix => (version.to_string(), version.to_string()),
     }
 }
 
@@ -141,6 +144,7 @@ mod tests {
             LoaderSupport::Supported {
                 mc_version,
                 loaders,
+                ..
             } => (mc_version, loaders),
             LoaderSupport::Unsupported(reason) => panic!("{reason}"),
         }
@@ -157,6 +161,7 @@ mod tests {
                     {"id": "1.20.1"},
                     {"name": "forge", "version": "1.20.1-47.2.0"},
                     {"name": "optifine", "version": "1.20.1_HD_U_I6"},
+                    {"name": "lwjgl2-ime-fix", "version": dmcl_install::lwjgl2_ime_fix::PATCH_VERSION},
                     {"name": "custom", "version": "1"}
                 ]
             }),
@@ -164,12 +169,50 @@ mod tests {
 
         let (mc_version, loaders) = loaders(read_loader_support(&root, "inst"));
         assert_eq!(mc_version, "1.20.1");
-        assert_eq!(loaders.len(), 2);
+        assert_eq!(loaders.len(), 3);
         assert_eq!(loaders[0].kind, LoaderKind::Forge);
         assert_eq!(loaders[0].id, "1.20.1-47.2.0");
         assert_eq!(loaders[0].label, "47.2.0");
         assert_eq!(loaders[1].kind, LoaderKind::OptiFine);
         assert_eq!(loaders[1].id, "HD_U_I6");
+        assert_eq!(loaders[2].kind, LoaderKind::Lwjgl2ImeFix);
+        assert_eq!(loaders[2].id, dmcl_install::lwjgl2_ime_fix::PATCH_VERSION);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn inputfix_support_follows_the_base_lwjgl() {
+        let root = root("inputfix");
+        write(
+            &root,
+            json!({
+                "id": "inst",
+                "dmcl-patches": [
+                    {
+                        "id": "1.8.9",
+                        "libraries": [
+                            {"name": "org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209"},
+                            {"name": "org.lwjgl.lwjgl:lwjgl-platform:2.9.4-nightly-20150209"}
+                        ]
+                    }
+                ]
+            }),
+        );
+
+        match read_loader_support(&root, "inst") {
+            LoaderSupport::Supported { inputfix, .. } => assert!(inputfix),
+            LoaderSupport::Unsupported(reason) => panic!("{reason}"),
+        }
+
+        write(
+            &root,
+            json!({"id": "inst", "dmcl-patches": [{"id": "1.20.1"}]}),
+        );
+        match read_loader_support(&root, "inst") {
+            LoaderSupport::Supported { inputfix, .. } => assert!(!inputfix),
+            LoaderSupport::Unsupported(reason) => panic!("{reason}"),
+        }
 
         std::fs::remove_dir_all(&root).unwrap();
     }

@@ -1,6 +1,7 @@
 # dmcl-install
 
-在磁盘上装出一个可玩的 Minecraft 版本：原版、Fabric、Forge、NeoForge、OptiFine。
+在磁盘上装出一个可玩的 Minecraft 版本：原版、Fabric、Forge、NeoForge、OptiFine，
+以及 LWJGL 2.9.x 的中文输入补丁。
 它只负责「创建版本目录、写元数据、安装加载器」这些安装器才负责的事；版本文件规划、
 完整性检查、补全与 natives 在 `dmcl-game`，Java 解析与 JRE 安装在 `dmcl-java`。
 
@@ -13,6 +14,7 @@
 ```text
 vanilla.rs    原版元数据落盘、launcher_profiles.json
 loader/       fabric / forge / neoforge / optifine / xforge（Forge 与 NeoForge 共用工具）
+              lwjgl2-ime-fix（中文输入补丁：替换 LWJGL，不是加载器）
 spec.rs       顶层任务图 install_task、InstallSpec / InstallOutcome / LoaderKind
 support.rs    加载器对 MC 版本的支持范围与能否自动安装
 update.rs     调整已安装实例的加载器：update_loaders_task / LoaderUpdate
@@ -63,6 +65,25 @@ Dacite 暂不支持自动安装这个组合，安装时直接报错。1.13.x、1
 `META-INF/services/cpw.mods.modlauncher.api.ITransformationService` 的 OptiFine
 同样会在安装时报错。
 
+### 中文输入补丁
+
+中文输入补丁（lwjgl2-ime-fix）不是加载器：它不改主类、不改启动参数，只把目标版本里的 LWJGL 2.9.x 换成改写
+过的副本，让 Windows / Linux 上输入法提交的字符能进游戏。可用性以 `dmcl-patches[0]`
+里的 `org.lwjgl.lwjgl:lwjgl` 版本为准，只接受 `2.9.1` 与 `2.9.4-nightly-20150209`；
+界面上的粗筛另外按发布时间把范围圈在 1.7.5–1.12.2。
+
+类修补必须写进官方 jar 的副本（`META-INF/MANIFEST.MF` 标了 `Sealed: true`），所以安装时用补丁 jar 覆盖
+同名条目；Linux natives 则把 `liblwjgl*.so` 里 `XSetLocaleModifiers("@im=none")` 的参数
+抹成空串。补丁 jar 由 `dmcl-lwjgl2-ime-fix` 提供：它在构建时按 crate 版本对应的 release
+tag 从 GitHub 取回并校验，离线时可用 `DMCL_LWJGL2_IME_FIX_DIR` 指向本地目录。两个产物写到
+`libraries/dmcl/lwjgl2-ime-fix/<sha1>/`，坐标与 rules 照抄原条目，`sha1` / `size` 按实际
+生成的字节计算；路径按内容寻址，不同启动器版本生成出不同字节时不会覆盖旧文件，产物也没有
+下载地址，启动时只做本地校验。macOS 的 LWJGL 走另一条输入路径，补丁不处理它：按 README
+仍生成文件，但官方 rules 会把条目挡在 macOS 外。
+
+安装图里拆成「解析 LWJGL 版本 → 并行下载两个官方 jar → 并行生成两个产物 → 合成 patch」，
+类补丁的下载 / 重打包与 natives 的下载 / 改写互不等待，最后一步只做合并。
+
 ### 加载器支持范围
 
 `LoaderKind::availability` 只按 MC 版本的发布时间判断三种状态：不支持的隐藏、支持但
@@ -75,7 +96,7 @@ Dacite 暂不支持自动安装这个组合，安装时直接报错。1.13.x、1
 `update_loaders_task` 只支持由 Dacite 安装的实例：版本 JSON 的 `dmcl-patches[0]` 是原版快照，
 其后是加载器 patch。任务以该快照为基底重建整组加载器：未变化的加载器复用已存 patch，
 新增或换版本的重新安装；自定义（非加载器）patch 原样保留，先于加载器应用。加载器统一按
-Forge、Fabric、NeoForge、OptiFine 的顺序重排，OptiFine 在 Forge 是否存在变化时也会重新生成。
+Forge、Fabric、NeoForge、OptiFine、中文输入补丁的顺序重排，OptiFine 在 Forge 是否存在变化时也会重新生成。
 只写版本 JSON，库文件继续作为共享缓存保留。
 
 ### 安装参数

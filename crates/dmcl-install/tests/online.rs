@@ -10,11 +10,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use dmcl_game::{download_planned, plan_libraries, resolve_version, GameFilesOptions, VersionRef};
+use dmcl_game::{
+    download_planned, plan_libraries, plan_native_jars, resolve_version, GameFilesOptions,
+    VersionRef,
+};
 use dmcl_install::optifine::{ForgeMode, LaunchWrapper};
 use dmcl_install::InstallOptions;
 use dmcl_java::{resolve_jre_component, JavaOption, JavaRuntimeOptions, JreAutoInstall};
-use dmcl_mcmeta::os::Arch;
+use dmcl_mcmeta::os::{Arch, Os};
 use dmcl_mcmeta::source::{official_source, McMetaSource};
 use dmcl_mcmeta::vanilla::current_jre_platform;
 use dmcl_task::{task_fn, ProgressHandle, TaskGraphBuilder};
@@ -414,4 +417,104 @@ async fn jre_components_can_be_resolved_from_the_real_index() {
     assert!(resolve_jre_component(&index, platform, Some(&component.name), 8).is_err());
     // Mojang 目前没有 Java 99；不退回 jre-legacy。
     assert!(resolve_jre_component(&index, platform, None, 99).is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires network access"]
+async fn inputfix_repacks_the_official_lwjgl_jars() {
+    let version_id = "1.8.9";
+    let root = work_dir("inputfix");
+    let options = options(root.clone());
+    dmcl_install::download_vanilla(&options, version_id, version_id)
+        .await
+        .expect("download_vanilla");
+    let version = Arc::new(
+        resolve_version(&VersionRef::new(&root, version_id))
+            .await
+            .expect("resolve_version"),
+    );
+
+    let mut builder = TaskGraphBuilder::new("生成中文输入补丁");
+    let step = builder.step("生成");
+    let downloads = options.game.download_context(builder.progress());
+    let task_version = Arc::clone(&version);
+    let sink = builder.add(
+        step,
+        "生成补丁文件",
+        (),
+        task_fn(move |_: (), ctx| {
+            let options = options.clone();
+            let downloads = downloads.clone();
+            let version = task_version.clone();
+            async move {
+                dmcl_install::lwjgl2_ime_fix::install_lwjgl2_ime_fix(
+                    &options, &downloads, &version, &ctx,
+                )
+                .await
+            }
+        }),
+    );
+    let patch = builder.build(sink).unwrap().run(|_| {}).await.unwrap();
+
+    assert_eq!(patch.name, "lwjgl2-ime-fix");
+    assert_eq!(patch.version, dmcl_install::lwjgl2_ime_fix::PATCH_VERSION);
+
+    // 两个产物都没有下载地址，校验值必须与落盘字节一致。
+    let mut generated = 0;
+    for library in &patch.libraries {
+        let downloads = library.downloads.as_ref().unwrap();
+        let artifacts = downloads
+            .artifact
+            .iter()
+            .chain(downloads.classifiers.iter().flat_map(|map| map.values()));
+        for artifact in artifacts {
+            let Some(path) = artifact.path.as_deref() else {
+                continue;
+            };
+            if !path.starts_with("dmcl/lwjgl2-ime-fix/") {
+                continue;
+            }
+            assert!(artifact.url.is_none(), "{path} 不应有下载地址");
+            let bytes = std::fs::read(root.join("libraries").join(path)).unwrap();
+            assert_eq!(artifact.size, Some(bytes.len() as u64), "{path}");
+            assert_eq!(
+                artifact.sha1.as_deref(),
+                Some(
+                    dmcl_download::hash_bytes(dmcl_download::HashAlgorithm::Sha1, &bytes).as_str()
+                ),
+                "{path}"
+            );
+            generated += 1;
+        }
+    }
+    assert_eq!(generated, 2);
+
+    // 应用 patch 后，规划层要能认出这些本地产物。
+    let mut document = dmcl_mcpatch::VersionJson {
+        version: version.json.clone(),
+        patches: Vec::new(),
+    };
+    document.apply_patch(&patch).unwrap();
+    let generated_library = plan_libraries(&version.reference, &document.version.libraries)
+        .into_iter()
+        .find(|file| {
+            file.save_to
+                .starts_with(root.join("libraries").join("dmcl"))
+        })
+        .expect("patch 后应规划出中文输入补丁的类 jar");
+    assert!(generated_library.url.is_none());
+    assert!(generated_library.save_to.is_file());
+
+    let generated_natives = plan_native_jars(
+        &version.reference,
+        &document.version.libraries,
+        Os::Linux,
+        Arch::X86_64,
+    );
+    assert!(
+        generated_natives.iter().any(|file| file
+            .save_to
+            .starts_with(root.join("libraries").join("dmcl"))),
+        "{generated_natives:?}"
+    );
 }

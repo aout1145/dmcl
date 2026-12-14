@@ -17,6 +17,7 @@ use dmcl_task::{task_fn, TaskGraph, TaskGraphBuilder};
 use crate::io::write_json_safe;
 use crate::loader::fabric::add_fabric_install;
 use crate::loader::forge::add_forge_install;
+use crate::loader::lwjgl2_ime_fix::add_lwjgl2_ime_fix_install;
 use crate::loader::neoforge::add_neoforge_install;
 use crate::loader::optifine::add_optifine_install;
 use crate::options::InstallOptions;
@@ -25,12 +26,13 @@ use crate::spec::{
     LoaderKind, LoaderRequest,
 };
 
-/// 加载器的规范应用顺序：Forge 必须在 OptiFine 之前。
-const LOADER_ORDER: [LoaderKind; 4] = [
+/// 加载器的规范应用顺序：Forge 必须在 OptiFine 之前；中文输入补丁只换 LWJGL，放最后。
+const LOADER_ORDER: [LoaderKind; 5] = [
     LoaderKind::Forge,
     LoaderKind::Fabric,
     LoaderKind::NeoForge,
     LoaderKind::OptiFine,
+    LoaderKind::Lwjgl2ImeFix,
 ];
 
 /// 一次加载器调整。
@@ -178,6 +180,13 @@ pub fn update_loaders_task(
                 mc_version,
                 request.version,
                 plan.has_forge,
+            ),
+            LoaderKind::Lwjgl2ImeFix => add_lwjgl2_ime_fix_install(
+                &mut builder,
+                step,
+                options.clone(),
+                downloads,
+                base.clone(),
             ),
         };
         generated.push(patch);

@@ -19,18 +19,21 @@ use sanitize_filename::{is_sanitized_with_options, OptionsForCheck};
 use crate::io::write_json_safe;
 use crate::loader::fabric::add_fabric_install;
 use crate::loader::forge::add_forge_install;
+use crate::loader::lwjgl2_ime_fix::{add_lwjgl2_ime_fix_install, PATCH_VERSION as IME_FIX_VERSION};
 use crate::loader::neoforge::add_neoforge_install;
 use crate::loader::optifine::add_optifine_install;
 use crate::options::InstallOptions;
 use crate::vanilla::download_vanilla;
 
-/// 一种模组加载器，或叠加在原版 / Forge 上的 OptiFine。
+/// 一种模组加载器、叠加在原版 / Forge 上的 OptiFine，或 LWJGL 输入法修复。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoaderKind {
     Fabric,
     Forge,
     NeoForge,
     OptiFine,
+    /// LWJGL 2.9.x 的中文输入补丁（界面名）；不是加载器，也不参与互斥。
+    Lwjgl2ImeFix,
 }
 
 impl LoaderKind {
@@ -41,6 +44,7 @@ impl LoaderKind {
             LoaderKind::Forge => "forge",
             LoaderKind::NeoForge => "neoforge",
             LoaderKind::OptiFine => "optifine",
+            LoaderKind::Lwjgl2ImeFix => "lwjgl2-ime-fix",
         }
     }
 
@@ -51,6 +55,7 @@ impl LoaderKind {
             LoaderKind::Forge => "Forge",
             LoaderKind::NeoForge => "NeoForge",
             LoaderKind::OptiFine => "OptiFine",
+            LoaderKind::Lwjgl2ImeFix => "中文输入补丁",
         }
     }
 
@@ -58,11 +63,13 @@ impl LoaderKind {
     ///
     /// Forge / Fabric / NeoForge 同属 `"loader"`；Fabric / NeoForge 又与 OptiFine 同属
     /// `"optifine"`。因此 Forge 可以和 OptiFine 叠加，而 Fabric / NeoForge 与其它加载器冲突。
+    /// 中文输入补丁只换 LWJGL，不和任何加载器冲突。
     pub fn conflict_groups(self) -> &'static [&'static str] {
         match self {
             LoaderKind::Forge => &["loader"],
             LoaderKind::Fabric | LoaderKind::NeoForge => &["loader", "optifine"],
             LoaderKind::OptiFine => &["optifine"],
+            LoaderKind::Lwjgl2ImeFix => &[],
         }
     }
 
@@ -80,6 +87,7 @@ impl LoaderKind {
             "forge" => LoaderKind::Forge,
             "neoforge" => LoaderKind::NeoForge,
             "optifine" => LoaderKind::OptiFine,
+            "lwjgl2-ime-fix" => LoaderKind::Lwjgl2ImeFix,
             _ => return None,
         })
     }
@@ -143,14 +151,23 @@ impl InstallSpec {
     pub fn with_optifine(self, version: impl Into<String>) -> Self {
         self.with_loader(LoaderKind::OptiFine, version)
     }
+
+    /// 加上中文输入补丁；版本由目标版本里的 LWJGL 决定，安装请求里只带补丁版本。
+    pub fn with_inputfix(self) -> Self {
+        self.with_loader(LoaderKind::Lwjgl2ImeFix, IME_FIX_VERSION)
+    }
 }
 
 /// 默认的本地版本目录名：`mcversion-[loadername[-loaderversion]]*n`。
 ///
 /// 加载器版本未知（`None`）时只写加载器名（`1.20.1-forge`），不硬凑版本号。
+/// 中文输入补丁不改变版本身份，不写进名字。
 pub fn default_version_name(mc_version: &str, loaders: &[(LoaderKind, Option<&str>)]) -> String {
     let mut name = mc_version.to_string();
     for (kind, version) in loaders {
+        if *kind == LoaderKind::Lwjgl2ImeFix {
+            continue;
+        }
         name.push('-');
         name.push_str(kind.as_str());
         if let Some(version) = version {
@@ -542,6 +559,13 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
                 version_name,
                 loader_version,
             ),
+            LoaderKind::Lwjgl2ImeFix => add_lwjgl2_ime_fix_install(
+                &mut builder,
+                step,
+                options.clone(),
+                downloads.clone(),
+                resolved.clone(),
+            ),
         };
         patches.push(patch);
     }
@@ -593,6 +617,15 @@ mod tests {
             assert!(b.conflicts_with(a), "{b} 与 {a} 应冲突");
         }
         assert!(!LoaderKind::Forge.conflicts_with(LoaderKind::OptiFine));
+        for kind in [
+            LoaderKind::Forge,
+            LoaderKind::Fabric,
+            LoaderKind::NeoForge,
+            LoaderKind::OptiFine,
+        ] {
+            assert!(!kind.conflicts_with(LoaderKind::Lwjgl2ImeFix));
+            assert!(!LoaderKind::Lwjgl2ImeFix.conflicts_with(kind));
+        }
     }
 
     #[test]
@@ -779,6 +812,33 @@ mod tests {
         assert_eq!(
             default_version_name("1.19", &[(LoaderKind::OptiFine, Some("HD_U_H8"))]),
             "1.19-optifine-HD_U_H8"
+        );
+        // 中文输入补丁不写进名字。
+        assert_eq!(
+            default_version_name(
+                "1.8.9",
+                &[
+                    (LoaderKind::Forge, Some("1.8.9-11.15.1.2318")),
+                    (LoaderKind::Lwjgl2ImeFix, Some(IME_FIX_VERSION)),
+                ],
+            ),
+            "1.8.9-forge-1.8.9-11.15.1.2318"
+        );
+    }
+
+    #[test]
+    fn inputfix_adds_its_generation_step() {
+        let graph = install_task(
+            options("/tmp/.minecraft"),
+            InstallSpec::new("1.8.9", "1.8.9").with_inputfix(),
+        );
+        let names: Vec<_> = graph.steps().iter().map(|step| step.name.clone()).collect();
+        assert_eq!(
+            names.iter().position(
+                |name| name == &format!("安装 {}", LoaderKind::Lwjgl2ImeFix.display_name())
+            ),
+            names.len().checked_sub(2),
+            "{names:?}"
         );
     }
 

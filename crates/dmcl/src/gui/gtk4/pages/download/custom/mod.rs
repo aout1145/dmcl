@@ -4,8 +4,9 @@
 //!
 //! * [`InstanceSummary`]：图标 + 名称（自动命名 / 用户改过后不再覆盖）+ 分类（v1 禁用）
 //!   + 安装按钮；
-//! * 五个 [`VersionSelect`]：Minecraft、Forge、Fabric、NeoForge、OptiFine。加载器列表随
+//! * 五个 [`VersionSelect`]：Minecraft、Forge、Fabric、NeoForge、OptiFine，加载器列表随
 //!   所选 MC 版本动态取；「最新 / 推荐」的判定与徽标在 `versions` 子模块里做，组件本身只展示。
+//! * 一个 [`adw::SwitchRow`]：中文输入补丁。它没有版本可选，开启即按目标版本的 LWJGL 生成补丁。
 //!
 //! 加载器互斥规则来自 `dmcl_install::LoaderKind::conflicts_with`：Forge / Fabric /
 //! NeoForge 互斥，Fabric / NeoForge 与 OptiFine 互斥。因此 Forge 可以和 OptiFine 叠加，
@@ -41,7 +42,7 @@ use crate::gui::gtk4::pages::download::common::version_select::{
 };
 use crate::gui::gtk4::widgets::instance_icon::{save_png, IconKind, InstanceIcon};
 
-use loaders::{loader_init, LoaderSlot, LOADER_KINDS};
+use loaders::{inputfix_selection, loader_init, LoaderSlot, LOADER_KINDS};
 use message::CustomMsg;
 use versions::mc_fetcher;
 
@@ -81,11 +82,11 @@ impl CustomPage {
                 .enumerate()
                 .find_map(|(other_index, other)| {
                     (other_index != index
-                        && other.selection.is_some()
+                        && other.selection().is_some()
                         && slot.kind.conflicts_with(other.kind))
                     .then(|| other.kind.display_name().to_string())
                 });
-            let _ = slot.select.sender().send(SelectIn::SetConflict(conflict));
+            slot.set_conflict(conflict);
         }
     }
 
@@ -111,13 +112,10 @@ impl CustomPage {
                 _ => (SelectAvailability::Hidden, None),
             };
             if !matches!(availability, SelectAvailability::Shown) {
-                slot.selection = None;
+                slot.clear_selection();
             }
-            let _ = slot
-                .select
-                .sender()
-                .send(SelectIn::SetAvailability(availability));
-            let _ = slot.select.sender().send(SelectIn::SetContext(context));
+            slot.set_availability(availability);
+            slot.set_context(context);
         }
     }
 
@@ -125,16 +123,19 @@ impl CustomPage {
     ///
     /// 用户手动改过名称或图标时，概要组件自己会忽略自动值（它记着「改过没有」）。
     fn refresh_auto(&mut self) {
-        let loaders: Vec<(LoaderKind, Option<&str>)> = self
+        let selected: Vec<(LoaderKind, String)> = self
             .loaders
             .iter()
             .filter_map(|slot| {
-                slot.selection
-                    .as_ref()
+                slot.selection()
                     // 自动名用展示版本：Forge 的 label 是 version 字段（不带 mcversion），
                     // 安装 id 仍是 full_name。
-                    .map(|item| (slot.kind, Some(item.label.as_str())))
+                    .map(|item| (slot.kind, item.label))
             })
+            .collect();
+        let loaders: Vec<(LoaderKind, Option<&str>)> = selected
+            .iter()
+            .map(|(kind, label)| (*kind, Some(label.as_str())))
             .collect();
 
         match &self.mc_version {
@@ -144,7 +145,7 @@ impl CustomPage {
                 let loaders: Vec<LoaderKind> = self
                     .loaders
                     .iter()
-                    .filter(|slot| slot.selection.is_some())
+                    .filter(|slot| slot.selection().is_some())
                     .map(|slot| slot.kind)
                     .collect();
                 let icon = IconKind::auto(Some(&mc.kind), &loaders);
@@ -182,9 +183,9 @@ impl CustomPage {
         };
         let mut spec = InstallSpec::new(mc.id, name.clone());
         for slot in &self.loaders {
-            if let Some(item) = &slot.selection {
+            if let Some(item) = slot.selection() {
                 // 安装用 id（Forge 是 full_name）；label 只用于展示和自动命名。
-                spec = spec.with_loader(slot.kind, item.id.clone());
+                spec = spec.with_loader(slot.kind, item.id);
             }
         }
         let options = {
@@ -309,20 +310,29 @@ impl SimpleComponent for CustomPage {
                 CustomMsg::McChanged(take_selection(out))
             });
 
-        // 加载器下拉：按表逐个建，输出带上槽位下标。
+        // 加载器行：按表逐个建，输出带上槽位下标。中文输入补丁没有版本可选，用开关。
         let mut loaders = Vec::new();
         for (slot, &kind) in LOADER_KINDS.iter().enumerate() {
-            let select = VersionSelect::builder()
-                .launch(loader_init(kind, source.clone(), false))
-                .forward(sender.input_sender(), move |out| CustomMsg::LoaderChanged {
-                    slot,
-                    item: take_selection(out),
-                });
-            loaders.push(LoaderSlot {
-                kind,
-                select,
-                selection: None,
-            });
+            let loader = if kind == LoaderKind::Lwjgl2ImeFix {
+                LoaderSlot::switch(kind, {
+                    let sender = sender.clone();
+                    move |active| {
+                        let _ = sender.input_sender().send(CustomMsg::LoaderChanged {
+                            slot,
+                            item: inputfix_selection(active),
+                        });
+                    }
+                })
+            } else {
+                let select = VersionSelect::builder()
+                    .launch(loader_init(kind, source.clone(), false))
+                    .forward(sender.input_sender(), move |out| CustomMsg::LoaderChanged {
+                        slot,
+                        item: take_selection(out),
+                    });
+                LoaderSlot::select(kind, select)
+            };
+            loaders.push(loader);
         }
 
         let summary_widget = summary.widget().clone();
@@ -331,7 +341,7 @@ impl SimpleComponent for CustomPage {
         versions_list.set_selection_mode(gtk::SelectionMode::None);
         versions_list.append(mc.widget());
         for slot in &loaders {
-            versions_list.append(slot.select.widget());
+            versions_list.append(&slot.widget());
         }
 
         // 打开页面时：MC 版本清单先取起来（不依赖上下文）。
@@ -365,7 +375,7 @@ impl SimpleComponent for CustomPage {
                 // 只有 MC 上下文真的变了才让加载器选择失效；重复选同一个版本时保留。
                 if old_context != context {
                     for slot in &mut self.loaders {
-                        slot.selection = None;
+                        slot.clear_selection();
                     }
                     self.refresh_loader_availability();
                     self.refresh_loader_conflicts();
@@ -373,7 +383,7 @@ impl SimpleComponent for CustomPage {
                 self.refresh_auto();
             }
             CustomMsg::LoaderChanged { slot, item } => {
-                self.loaders[slot].selection = item;
+                self.loaders[slot].update_selection(item);
                 // 同组其它行由组件自己禁用；这里只同步「与 xx 冲突」提示。
                 self.refresh_loader_conflicts();
                 self.refresh_auto();
