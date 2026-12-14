@@ -6,17 +6,18 @@
 //! 产出的 [`PlannedFile::url`] 仍然是文档里的真实地址，真正下载时才由
 //! [`dmcl_mirror::Source::candidates`] 展开成候选地址。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use dmcl_download::{Checksum, DownloadItem};
 use dmcl_mcmeta::layout::{
     assets_index_path, assets_objects_dir, assets_virtual_dir, libraries_dir, resources_dir,
 };
-use dmcl_mcmeta::maven::lib_name_to_path;
+use dmcl_mcmeta::maven::{lib_name_get_name, lib_name_to_path};
 use dmcl_mcmeta::os::{Arch, Os};
 use dmcl_mcmeta::vanilla::{
-    asset_object_url, maven_library_url, rules_allow, Artifact, AssetIndexFile, AssetIndexRef,
-    Library, RuleContext, VersionDownloads,
+    asset_object_url, maven_library_url, rules_allow, version_is_higher, Artifact, AssetIndexFile,
+    AssetIndexRef, Library, RuleContext, VersionDownloads,
 };
 
 use crate::options::GameFilesOptions;
@@ -136,10 +137,7 @@ pub fn plan_libraries(reference: &VersionRef, libraries: &[Library]) -> Vec<Plan
     let rules = RuleContext::current();
     let mut planned = Vec::new();
 
-    for lib in libraries {
-        if !rules_allow(&lib.rules, &rules) {
-            continue;
-        }
+    for lib in library_winners(libraries, &rules) {
         let coord = lib.name.as_str();
         let lib_path = lib_name_to_path(coord);
 
@@ -158,16 +156,6 @@ pub fn plan_libraries(reference: &VersionRef, libraries: &[Library]) -> Vec<Plan
                 size: artifact.size,
                 name: base_name(&relative),
             });
-            continue;
-        }
-
-        // 只有 natives 分类器的库由 `plan_native_jars` 负责，不生成普通库计划。
-        let natives_only = lib
-            .downloads
-            .as_ref()
-            .and_then(|d| d.classifiers.as_ref())
-            .is_some_and(|classifiers| !classifiers.is_empty());
-        if natives_only {
             continue;
         }
 
@@ -191,6 +179,87 @@ pub fn plan_libraries(reference: &VersionRef, libraries: &[Library]) -> Vec<Plan
     planned
 }
 
+/// rules 过滤后每个库键（`group:artifact:classifier`）只留一份：版本号高者胜，
+/// 版本相同或无法比较时保留先出现的，与启动拼 classpath 的选择一致。
+///
+/// 只有 natives 分类器的条目不进 classpath，也不参与竞争。
+fn library_winners<'a>(libraries: &'a [Library], rules: &RuleContext) -> Vec<&'a Library> {
+    let mut winners: Vec<&Library> = Vec::new();
+    let mut positions: BTreeMap<String, usize> = BTreeMap::new();
+
+    for lib in libraries {
+        if !rules_allow(&lib.rules, rules) {
+            continue;
+        }
+        let natives_only = lib.downloads.as_ref().is_some_and(|downloads| {
+            downloads.artifact.is_none()
+                && downloads
+                    .classifiers
+                    .as_ref()
+                    .is_some_and(|classifiers| !classifiers.is_empty())
+        });
+        if natives_only {
+            continue;
+        }
+
+        let key = lib_name_get_name(&lib.name);
+        match positions.get(&key) {
+            Some(&index) => {
+                if version_is_higher(&lib.name, &winners[index].name) {
+                    winners[index] = lib;
+                }
+            }
+            None => {
+                positions.insert(key, winners.len());
+                winners.push(lib);
+            }
+        }
+    }
+
+    winners
+}
+
+/// 当前平台生效的 natives 分类器：同一库键只留版本最高的条目，版本相同（或无法比较）
+/// 时保留先出现的。
+///
+/// 只考虑能解析出当前 `os` / `arch` 分类器的条目，避免同键的高版本条目没有当前平台的
+/// natives 时把真正可用的低版本条目挤掉。
+fn native_candidates<'a>(
+    libraries: &'a [Library],
+    rules: &RuleContext,
+    os: Os,
+    arch: Arch,
+) -> Vec<&'a Artifact> {
+    let mut candidates: Vec<(&Library, &Artifact)> = Vec::new();
+    let mut positions: BTreeMap<String, usize> = BTreeMap::new();
+
+    for lib in libraries {
+        if !rules_allow(&lib.rules, rules) {
+            continue;
+        }
+        let Some(artifact) = native_artifact(lib, os, arch) else {
+            continue;
+        };
+        let key = lib_name_get_name(&lib.name);
+        match positions.get(&key) {
+            Some(&index) => {
+                if version_is_higher(&lib.name, &candidates[index].0.name) {
+                    candidates[index] = (lib, artifact);
+                }
+            }
+            None => {
+                positions.insert(key, candidates.len());
+                candidates.push((lib, artifact));
+            }
+        }
+    }
+
+    candidates
+        .into_iter()
+        .map(|(_, artifact)| artifact)
+        .collect()
+}
+
 /// natives 分类器 jar（按 java 架构 `arch` 选分类器）。
 ///
 /// 与普通库分开规划：natives 只有在启动时选好 java、知道架构后才能确定要哪一个。
@@ -204,26 +273,21 @@ pub fn plan_native_jars(
     let rules = RuleContext::current();
     let mut planned = Vec::new();
 
-    for lib in libraries {
-        if !rules_allow(&lib.rules, &rules) {
+    for artifact in native_candidates(libraries, &rules, os, arch) {
+        let (Some(url), Some(path)) = (
+            artifact.url.clone().filter(|url| !url.trim().is_empty()),
+            artifact.path.clone(),
+        ) else {
+            // 文档里没给地址的 natives 直接跳过
             continue;
-        }
-        if let Some(artifact) = native_artifact(lib, os, arch) {
-            let (Some(url), Some(path)) = (
-                artifact.url.clone().filter(|url| !url.trim().is_empty()),
-                artifact.path.clone(),
-            ) else {
-                // 文档里没给地址的 natives 直接跳过
-                continue;
-            };
-            planned.push(PlannedFile {
-                url: Some(url),
-                save_to: libraries_dir.join(&path),
-                checksum: artifact.sha1.clone().map(Checksum::sha1),
-                size: artifact.size,
-                name: base_name(&path),
-            });
-        }
+        };
+        planned.push(PlannedFile {
+            url: Some(url),
+            save_to: libraries_dir.join(&path),
+            checksum: artifact.sha1.clone().map(Checksum::sha1),
+            size: artifact.size,
+            name: base_name(&path),
+        });
     }
 
     planned
@@ -238,10 +302,8 @@ pub fn plan_natives(
 ) -> Vec<(PathBuf, String)> {
     let libraries_dir = libraries_dir(&reference.root);
     let rules = RuleContext::current();
-    libraries
-        .iter()
-        .filter(|lib| rules_allow(&lib.rules, &rules))
-        .filter_map(|lib| native_artifact(lib, os, arch))
+    native_candidates(libraries, &rules, os, arch)
+        .into_iter()
         .filter_map(|artifact| artifact.path.clone())
         .map(|path| {
             let name = base_name(&path);
@@ -423,7 +485,7 @@ mod tests {
                     {"name": "difficult:lib:2"},
                     {"name": "reposed:lib:3", "url": "https://maven.example.com/repo/"},
                     {"name": "net.minecraftforge:forge:1.20.1-47.2.0", "url": "https://maven.minecraftforge.net/"},
-                    {"name": "net.minecraftforge:forge:1.12.2-14.23.5.2864", "downloads": {}},
+                    {"name": "net.minecraftforge:forge-extras:1.12.2-14.23.5.2864", "downloads": {}},
                     {"name": "org.lwjgl:lwjgl:3.3.1",
                      "downloads": {"classifiers": {"natives-linux": {"path": "org/lwjgl/lwjgl/3.3.1/lwjgl-3.3.1-natives-linux.jar"}}}},
                     {"name": "skipped:lib:9", "rules": [{"action": "allow", "os": {"name": "plan9"}}]},
@@ -443,7 +505,7 @@ mod tests {
                 "lib-2.jar",
                 "lib-3.jar",
                 "forge-1.20.1-47.2.0.jar",
-                "forge-1.12.2-14.23.5.2864.jar",
+                "forge-extras-1.12.2-14.23.5.2864.jar",
                 "url-1.jar",
                 "lib-4.jar"
             ]
@@ -477,7 +539,7 @@ mod tests {
         assert_eq!(planned[4].url, None);
         assert_eq!(
             planned[4].save_to,
-            PathBuf::from("/mc/libraries/net/minecraftforge/forge/1.12.2-14.23.5.2864/forge-1.12.2-14.23.5.2864.jar")
+            PathBuf::from("/mc/libraries/net/minecraftforge/forge-extras/1.12.2-14.23.5.2864/forge-extras-1.12.2-14.23.5.2864.jar")
         );
         // 只有 natives 分类器的库不生成普通库计划
         assert!(
@@ -498,6 +560,36 @@ mod tests {
             planned[6].save_to,
             PathBuf::from("/mc/libraries/old/lib/4/lib-4.jar")
         );
+    }
+
+    #[test]
+    fn each_library_key_is_planned_once_with_the_highest_version() {
+        let reference = reference();
+        let json = version(
+            r#"{
+                "libraries": [
+                    {"name": "foo:bar:1", "downloads": {"artifact": {
+                        "url": "https://libraries.minecraft.net/foo/bar/1/bar-1.jar",
+                        "path": "foo/bar/1/bar-1.jar"}}},
+                    {"name": "foo:bar:2", "downloads": {"artifact": {
+                        "url": "https://libraries.minecraft.net/foo/bar/2/bar-2.jar",
+                        "path": "foo/bar/2/bar-2.jar"}}},
+                    {"name": "foo:bar:3",
+                     "rules": [{"action": "allow", "os": {"name": "plan9"}}],
+                     "downloads": {"artifact": {"path": "foo/bar/3/bar-3.jar"}}},
+                    {"name": "foo:baz:2",
+                     "downloads": {"classifiers": {"natives-linux": {"path": "foo/baz/2/baz-2-natives-linux.jar"}}}},
+                    {"name": "foo:baz:1", "downloads": {"artifact": {
+                        "url": "https://libraries.minecraft.net/foo/baz/1/baz-1.jar",
+                        "path": "foo/baz/1/baz-1.jar"}}}
+                ]
+            }"#,
+        );
+
+        let planned = plan_libraries(&reference, &json.libraries);
+        let names: Vec<&str> = planned.iter().map(|file| file.name.as_str()).collect();
+        // 只有当前 rules 通过的最高版本；natives-only 条目不参与竞争
+        assert_eq!(names, ["bar-2.jar", "baz-1.jar"]);
     }
 
     #[test]
@@ -562,6 +654,51 @@ mod tests {
         // 32 位时 `${arch}` 取 32，找不到对应分类器就不下载
         let planned = plan_native_jars(&reference, &json.libraries, os, Arch::X86);
         assert!(!planned.iter().any(|file| file.name.contains("arch-1")));
+    }
+
+    #[test]
+    fn each_library_key_gets_one_native_jar() {
+        let reference = reference();
+        let json = version(
+            r#"{
+                "libraries": [
+                    {"name": "foo:native:1", "natives": {"linux": "natives-linux"},
+                     "downloads": {"classifiers": {"natives-linux": {
+                         "url": "https://libraries.minecraft.net/foo/native/1/native-1-natives-linux.jar",
+                         "path": "foo/native/1/native-1-natives-linux.jar"}}}},
+                    {"name": "foo:native:2", "natives": {"linux": "natives-linux"},
+                     "downloads": {"classifiers": {"natives-linux": {
+                         "url": "https://libraries.minecraft.net/foo/native/2/native-2-natives-linux.jar",
+                         "path": "foo/native/2/native-2-natives-linux.jar"}}}},
+                    {"name": "foo:native:3", "natives": {"windows": "natives-windows"},
+                     "downloads": {"classifiers": {"natives-windows": {
+                         "path": "foo/native/3/native-3-natives-windows.jar"}}}},
+                    {"name": "foo:same:1", "natives": {"linux": "natives-linux"},
+                     "downloads": {"classifiers": {"natives-linux": {
+                         "url": "https://libraries.minecraft.net/foo/same/1/a.jar",
+                         "path": "foo/same/1/a.jar"}}}},
+                    {"name": "foo:same:1", "natives": {"linux": "natives-linux"},
+                     "downloads": {"classifiers": {"natives-linux": {
+                         "url": "https://libraries.minecraft.net/foo/same/1/b.jar",
+                         "path": "foo/same/1/b.jar"}}}}
+                ]
+            }"#,
+        );
+
+        let planned = plan_native_jars(&reference, &json.libraries, Os::Linux, Arch::X86_64);
+        let names: Vec<&str> = planned.iter().map(|file| file.name.as_str()).collect();
+        // 高版本胜出；更高版本没有当前平台的 natives 时不影响可用条目；版本相同保留先出现的
+        assert_eq!(names, ["native-2-natives-linux.jar", "a.jar"]);
+
+        let natives = plan_natives(&reference, &json.libraries, Os::Linux, Arch::X86_64);
+        let paths: Vec<&Path> = natives.iter().map(|(path, _)| path.as_path()).collect();
+        assert_eq!(
+            paths,
+            [
+                Path::new("/mc/libraries/foo/native/2/native-2-natives-linux.jar"),
+                Path::new("/mc/libraries/foo/same/1/a.jar")
+            ]
+        );
     }
 
     #[test]
