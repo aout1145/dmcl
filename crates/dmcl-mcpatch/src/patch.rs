@@ -5,10 +5,8 @@
 
 use anyhow::Result;
 use dmcl_mcmeta::json::JsonMap;
-use dmcl_mcmeta::maven::library_key;
 use dmcl_mcmeta::vanilla::{
-    combine_libraries, same_rules, version_is_higher, Argument, Arguments, Library, Rule,
-    VersionJson,
+    combine_libraries, version_is_higher, Argument, Arguments, Library, VersionJson,
 };
 use serde_json::Value;
 
@@ -54,19 +52,7 @@ impl crate::version_json::VersionJson {
     /// 第一次调用（`dmcl-patches` 为空）会先把当前文档记录为原版快照；即使传入空列表，
     /// 也会留下这条历史，因此原版安装同样会得到 `dmcl-patches[0]`。
     pub fn apply_patches(&mut self, patches: &[VersionJsonPatch]) -> Result<()> {
-        // 1. 先解析已有历史，并预先序列化新 patch，保证失败时不做任何修改。
-        let mut forced: Vec<(String, Option<Vec<Rule>>)> = Vec::new();
-        for value in self.patches.iter().skip(1) {
-            let applied: VersionJsonPatch = serde_json::from_value(value.clone())
-                .map_err(|err| anyhow::anyhow!("无法解析已应用的 patch 历史：{err}"))?;
-            forced.extend(
-                applied
-                    .libraries
-                    .iter()
-                    .map(|library| (library_key(&library.name), library.rules.clone())),
-            );
-        }
-
+        // 先序列化新 patch，保证失败时不做任何修改。
         let encoded_patches: Vec<Value> = patches
             .iter()
             .map(serde_json::to_value)
@@ -78,13 +64,12 @@ impl crate::version_json::VersionJson {
             None
         };
 
-        // 2. 以下步骤不再失败。
         if let Some(original) = original {
             self.patches.push(original);
         }
 
         for (patch, encoded) in patches.iter().zip(encoded_patches) {
-            apply_patch(&mut self.version, patch, &mut forced);
+            apply_patch(&mut self.version, patch);
             self.patches.push(encoded);
         }
 
@@ -92,13 +77,9 @@ impl crate::version_json::VersionJson {
     }
 }
 
-fn apply_patch(
-    version: &mut VersionJson,
-    patch: &VersionJsonPatch,
-    forced: &mut Vec<(String, Option<Vec<Rule>>)>,
-) {
+fn apply_patch(version: &mut VersionJson, patch: &VersionJsonPatch) {
     let current_libraries = std::mem::take(&mut version.libraries);
-    version.libraries = apply_patch_libraries(&current_libraries, &patch.libraries, forced);
+    version.libraries = apply_patch_libraries(&current_libraries, &patch.libraries);
 
     if let Some(main_class) = &patch.main_class {
         version.main_class = Some(main_class.clone());
@@ -111,33 +92,12 @@ fn apply_patch(
     for tweaker in &patch.tweakers {
         append_tweaker(version, tweaker);
     }
-
-    // 后面的 patch 命中这些库键 + rules 时要无条件覆盖
-    forced.extend(
-        patch
-            .libraries
-            .iter()
-            .map(|library| (library_key(&library.name), library.rules.clone())),
-    );
 }
 
-/// patch 的库合并规则：
-/// 之前 patch 改过的同键 + 同 rules 库无条件用新 patch 覆盖；
-/// 其它情况仍按版本号高者胜出。
-fn apply_patch_libraries(
-    current: &[Library],
-    patch: &[Library],
-    forced: &[(String, Option<Vec<Rule>>)],
-) -> Vec<Library> {
+/// patch 的库合并规则：同键 + 同 rules 的库按版本号高者胜出，不同 rules 的变体共存。
+fn apply_patch_libraries(current: &[Library], patch: &[Library]) -> Vec<Library> {
     combine_libraries(current, patch, |current, patch| {
-        !is_forced(patch, forced) && version_is_higher(&current.name, &patch.name)
-    })
-}
-
-fn is_forced(library: &Library, forced: &[(String, Option<Vec<Rule>>)]) -> bool {
-    let key = library_key(&library.name);
-    forced.iter().any(|(forced_key, forced_rules)| {
-        forced_key == &key && same_rules(forced_rules, &library.rules)
+        version_is_higher(&current.name, &patch.name)
     })
 }
 
@@ -411,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn later_patches_override_earlier_patches_unconditionally() {
+    fn later_patches_keep_the_higher_version() {
         let mut document = document(serde_json::json!({
             "libraries": [{"name": "foo:bar:1"}],
             "arguments": {"game": []}
@@ -433,7 +393,7 @@ mod tests {
 
         document.apply_patches(&[first, second]).unwrap();
 
-        assert_eq!(library_names(&document), ["foo:bar:1"]);
+        assert_eq!(library_names(&document), ["foo:bar:2"]);
         assert_eq!(document.version.main_class.as_deref(), Some("C"));
         let game = plain_arguments(&document.version.arguments.unwrap().game);
         assert_eq!(
@@ -460,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn a_later_apply_call_still_overrides_an_earlier_patch() {
+    fn a_later_apply_call_keeps_the_higher_version_from_an_earlier_patch() {
         let mut document = document(serde_json::json!({
             "libraries": [{"name": "foo:bar:1"}]
         }));
@@ -478,7 +438,7 @@ mod tests {
         document.apply_patch(&first).unwrap();
         document.apply_patch(&second).unwrap();
 
-        assert_eq!(library_names(&document), ["foo:bar:1"]);
+        assert_eq!(library_names(&document), ["foo:bar:2"]);
         assert_eq!(document.patches.len(), 3);
 
         let history: Vec<&str> = document.patches[1..]
@@ -562,24 +522,6 @@ mod tests {
             ["foo:bar:1", "org.lwjgl:lwjgl:3.2.2"]
         );
         assert!(document.version.libraries[1].natives.is_some());
-    }
-
-    #[test]
-    fn an_unparsable_history_fails_without_modifying_the_version() {
-        let mut document = document(serde_json::json!({
-            "mainClass": "A",
-            "dmcl-patches": [{"id": "original"}, {"libraries": []}]
-        }));
-        let before = serde_json::to_value(&document).unwrap();
-        let patch = patch(serde_json::json!({
-            "name": "p",
-            "version": "1",
-            "mainClass": "B"
-        }));
-
-        let err = document.apply_patch(&patch).unwrap_err();
-        assert!(format!("{err:#}").contains("patch 历史"), "{err:#}");
-        assert_eq!(serde_json::to_value(&document).unwrap(), before);
     }
 
     #[test]
