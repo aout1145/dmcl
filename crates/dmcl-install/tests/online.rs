@@ -466,10 +466,16 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
             let Some(path) = artifact.path.as_deref() else {
                 continue;
             };
-            if !path.starts_with("dmcl/lwjgl2-ime-fix/") {
+            if artifact.url.is_some() {
                 continue;
             }
-            assert!(artifact.url.is_none(), "{path} 不应有下载地址");
+            assert!(
+                path.contains(&format!(
+                    "-{}-ime-fix",
+                    dmcl_install::lwjgl2_ime_fix::PATCH_VERSION
+                )),
+                "{path}"
+            );
             let bytes = std::fs::read(root.join("libraries").join(path)).unwrap();
             assert_eq!(artifact.size, Some(bytes.len() as u64), "{path}");
             assert_eq!(
@@ -492,12 +498,16 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
     document.apply_patch(&patch).unwrap();
     let generated_library = plan_libraries(&version.reference, &document.version.libraries)
         .into_iter()
-        .find(|file| {
-            file.save_to
-                .starts_with(root.join("libraries").join("dmcl"))
-        })
+        .find(|file| file.url.is_none())
         .expect("patch 后应规划出中文输入补丁的类 jar");
     assert!(generated_library.url.is_none());
+    assert!(generated_library
+        .save_to
+        .to_string_lossy()
+        .contains(&format!(
+            "-{}-ime-fix",
+            dmcl_install::lwjgl2_ime_fix::PATCH_VERSION
+        )));
     assert!(generated_library.save_to.is_file());
 
     let generated_natives = plan_native_jars(
@@ -506,10 +516,12 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
         Os::Linux,
         Arch::X86_64,
     );
-    assert!(
-        generated_natives.iter().any(|file| file
-            .save_to
-            .starts_with(root.join("libraries").join("dmcl"))),
-        "{generated_natives:?}"
-    );
+    let natives = generated_natives
+        .iter()
+        .find(|file| file.url.is_none())
+        .expect("patch 后应规划出中文输入补丁的 natives jar");
+    assert!(natives.save_to.to_string_lossy().contains(&format!(
+        "-{}-ime-fix",
+        dmcl_install::lwjgl2_ime_fix::PATCH_VERSION
+    )));
 }

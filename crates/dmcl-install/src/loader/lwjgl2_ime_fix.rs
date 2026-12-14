@@ -10,10 +10,13 @@
 //!   `XSetLocaleModifiers`，输入法被整个关掉；这里把该字符串抹成空串。
 //!
 //! 类必须写进官方 jar 的副本（`META-INF/MANIFEST.MF` 标了 `Sealed: true`，不能另挂一个
-//! 补丁 jar），所以安装时用嵌入的补丁 jar 覆盖同名条目；natives 直接改字节。两个产物写到
-//! `libraries/dmcl/lwjgl2-ime-fix/<sha1>/`，patch 条目沿用官方库的坐标与 rules，`sha1` /
-//! `size` 用实际生成的字节现算。路径按内容寻址，不同启动器版本生成出不同字节时不会互相
-//! 覆盖，旧实例 JSON 里的校验值也不会被新文件顶掉。
+//! 补丁 jar），所以安装时用嵌入的补丁 jar 覆盖同名条目；natives 直接改字节。两个产物按
+//! Maven 坐标写进 `libraries/`：补丁条目的坐标在版本段后追加 `-<补丁版本>-ime-fix`，类
+//! jar 与 natives jar 分别落在 `lib_name_to_path(name)` 与
+//! `lib_name_to_path("<name>:natives-linux")`。`-ime-fix` 必须放最末，合并时按版本取高者
+//! 才会选中补丁条目；写成 `…-ime-fix-<补丁版本>` 会被当成预发布，反而低于上游版本。
+//! `rules` 沿用官方库，`sha1` / `size` 用实际生成的字节现算；产物没有下载地址，启动时只做
+//! 本地校验。
 //!
 //! 补丁 jar 由 [`dmcl_lwjgl2_ime_fix`] 在构建时按 crate 版本对应的 release tag 取回并
 //! 嵌入；这里只消费它的字节。
@@ -269,7 +272,7 @@ pub async fn install_lwjgl2_ime_fix(
     let libraries = libraries_dir(&version.reference.root);
     let class = generate_class(&target, &class_path, &libraries).await?;
     let natives = generate_natives(&target, &natives_path, &libraries).await?;
-    ctx.log("补丁文件已写入 libraries/dmcl/lwjgl2-ime-fix");
+    ctx.log("补丁文件已写入 libraries/org/lwjgl/lwjgl");
     Ok(assemble_patch(&target, class, natives))
 }
 
@@ -300,9 +303,9 @@ async fn generate_class(target: &Target, official: &Path, libraries: &Path) -> R
         .with_context(|| format!("无法读取 {}", official.display()))?;
     let patched = overwrite_entries(&bytes, target.patch.bytes)
         .with_context(|| format!("无法生成 lwjgl-{lwjgl}-ime-fix.jar"))?;
-    let (relative, artifact) = generated_artifact(format!("lwjgl-{lwjgl}-ime-fix.jar"), &patched);
-    write_safe(&libraries.join(relative), &patched).await?;
-    Ok(artifact)
+    let path = lib_name_to_path(&patched_name(&target.class_library.name));
+    write_safe(&libraries.join(&path), &patched).await?;
+    Ok(generated_artifact(path, &patched))
 }
 
 /// 用官方 Linux natives jar 生成抹掉 `@im=none` 的副本。
@@ -313,21 +316,29 @@ async fn generate_natives(target: &Target, official: &Path, libraries: &Path) ->
         .with_context(|| format!("无法读取 {}", official.display()))?;
     let patched = patch_natives(&bytes)
         .with_context(|| format!("无法生成中文输入补丁的 Linux natives jar（{lwjgl}）"))?;
-    let (relative, artifact) = generated_artifact(
-        format!("lwjgl-platform-{lwjgl}-ime-fix-{LINUX_NATIVES}.jar"),
-        &patched,
-    );
-    write_safe(&libraries.join(relative), &patched).await?;
-    Ok(artifact)
+    let name = patched_name(&target.platform_library.name);
+    let path = lib_name_to_path(&format!("{name}:{LINUX_NATIVES}"));
+    write_safe(&libraries.join(&path), &patched).await?;
+    Ok(generated_artifact(path, &patched))
+}
+
+/// 补丁库的版本串：在上游版本后追加补丁版本与 `-ime-fix`。
+///
+/// `-ime-fix` 必须在最末：写成 `…-ime-fix-0.0.3` 会被 version-compare 当成预发布，
+/// 反而低于上游版本，与官方库合并时补丁条目就被丢掉。
+fn patched_name(name: &str) -> String {
+    format!("{name}-{PATCH_VERSION}-ime-fix")
 }
 
 /// 把两个产物合成要应用的 patch：坐标与 rules 照抄官方条目。
 fn assemble_patch(target: &Target, class: Artifact, natives: Artifact) -> VersionJsonPatch {
     let mut class_patch = target.class_library.clone();
+    class_patch.name = patched_name(&class_patch.name);
     let class_downloads = class_patch.downloads.get_or_insert_with(Default::default);
     class_downloads.artifact = Some(class);
 
     let mut platform_patch = target.platform_library.clone();
+    platform_patch.name = patched_name(&platform_patch.name);
     let classifiers = platform_patch
         .downloads
         .get_or_insert_with(Default::default)
@@ -373,18 +384,15 @@ fn official_file(
     })
 }
 
-/// 生成的产物路径按 sha1 寻址，返回相对路径与没有下载地址的 artifact。
-fn generated_artifact(name: String, data: &[u8]) -> (String, Artifact) {
-    let sha1 = hash_bytes(HashAlgorithm::Sha1, data);
-    let path = format!("dmcl/lwjgl2-ime-fix/{sha1}/{name}");
-    let artifact = Artifact {
+/// 生成的产物按 Maven 坐标寻址，返回没有下载地址、校验值现算的 artifact。
+fn generated_artifact(path: String, data: &[u8]) -> Artifact {
+    Artifact {
         url: None,
-        sha1: Some(sha1),
-        path: Some(path.clone()),
+        sha1: Some(hash_bytes(HashAlgorithm::Sha1, data)),
+        path: Some(path),
         size: Some(data.len() as u64),
         extra: JsonMap::new(),
-    };
-    (path, artifact)
+    }
 }
 
 /// 把补丁 jar 里的同名条目覆盖进官方 jar 的副本。
@@ -644,14 +652,24 @@ mod tests {
     }
 
     #[test]
-    fn generated_artifacts_are_addressed_by_content() {
-        let sha1 = hash_bytes(HashAlgorithm::Sha1, b"data");
-        let (path, artifact) = generated_artifact("x.jar".to_string(), b"data");
-        assert_eq!(path, format!("dmcl/lwjgl2-ime-fix/{sha1}/x.jar"));
+    fn patch_library_names_put_ime_fix_last() {
+        assert_eq!(
+            patched_name("org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209"),
+            format!("org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209-{PATCH_VERSION}-ime-fix")
+        );
+    }
+
+    #[test]
+    fn generated_artifacts_keep_the_given_path_and_hash_the_bytes() {
+        let path = "org/lwjgl/lwjgl/lwjgl/1/x.jar".to_string();
+        let artifact = generated_artifact(path.clone(), b"data");
         assert!(artifact.url.is_none());
         assert_eq!(artifact.path.as_deref(), Some(path.as_str()));
         assert_eq!(artifact.size, Some(4));
-        assert_eq!(artifact.sha1.as_deref(), Some(sha1.as_str()));
+        assert_eq!(
+            artifact.sha1.as_deref(),
+            Some(hash_bytes(HashAlgorithm::Sha1, b"data").as_str())
+        );
         assert_eq!(artifact.extra, JsonMap::new());
     }
 }

@@ -28,9 +28,7 @@ use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
 use crate::gui::gtk4::pages::download::common::version_select::{
     SelectAvailability, SelectOut, VersionItem, VersionSelect,
 };
-use crate::gui::gtk4::pages::download::custom::loaders::{
-    inputfix_selection, loader_init, LoaderSlot, LOADER_KINDS,
-};
+use crate::gui::gtk4::pages::download::custom::loaders::{loader_init, LoaderSlot, LOADER_KINDS};
 use crate::gui::gtk4::widgets::category_picker::{
     CategoryPicker, CategoryPickerInit, CategoryPickerMsg, CategoryPickerOut,
 };
@@ -608,28 +606,15 @@ impl SimpleComponent for GeneralPage {
         let mut loaders = Vec::new();
         if supported {
             for &kind in LOADER_KINDS {
-                let loader = if kind == LoaderKind::Lwjgl2ImeFix {
-                    LoaderSlot::switch(kind, {
-                        let sender = sender.clone();
-                        move |active| {
-                            let _ = sender.input_sender().send(GeneralMsg::LoaderChanged {
-                                slot: loaders_index(kind),
-                                item: inputfix_selection(active),
-                            });
+                let select = VersionSelect::builder()
+                    .launch(loader_init(kind, source.clone(), true))
+                    .forward(sender.input_sender(), move |out| {
+                        GeneralMsg::LoaderChanged {
+                            slot: loaders_index(kind),
+                            item: take_selection(out),
                         }
-                    })
-                } else {
-                    let select = VersionSelect::builder()
-                        .launch(loader_init(kind, source.clone(), true))
-                        .forward(sender.input_sender(), move |out| {
-                            GeneralMsg::LoaderChanged {
-                                slot: loaders_index(kind),
-                                item: take_selection(out),
-                            }
-                        });
-                    LoaderSlot::select(kind, select)
-                };
-                loaders.push(loader);
+                    });
+                loaders.push(LoaderSlot::select(kind, select));
             }
         }
 

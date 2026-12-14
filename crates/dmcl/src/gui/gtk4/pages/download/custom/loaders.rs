@@ -1,4 +1,4 @@
-//! 加载器下拉与中文输入补丁开关的静态定义、运行时槽位与初始化。
+//! 加载器下拉、中文输入补丁的开关 / 版本列表、运行时槽位与初始化。
 
 use relm4::adw;
 use relm4::adw::prelude::*;
@@ -25,7 +25,7 @@ pub(crate) const LOADER_KINDS: &[LoaderKind] = &[
     LoaderKind::Lwjgl2ImeFix,
 ];
 
-/// 中文输入补丁没有可选版本：开关打开时给安装器一个固定的补丁版本。
+/// 下载页里中文输入补丁用开关：打开时给安装器内置的补丁版本。
 pub(crate) fn inputfix_selection(active: bool) -> Option<VersionItem> {
     active.then(|| VersionItem {
         id: PATCH_VERSION.to_string(),
@@ -36,7 +36,7 @@ pub(crate) fn inputfix_selection(active: bool) -> Option<VersionItem> {
     })
 }
 
-/// 一行加载器：有版本可选的用下拉，中文输入补丁用开关。
+/// 一行加载器：普通加载器与实例设置里的中文输入补丁用下拉，下载页的中文输入补丁用开关。
 pub(crate) enum LoaderRow {
     Select {
         select: Controller<VersionSelect>,
@@ -174,7 +174,7 @@ impl LoaderSlot {
     }
 }
 
-/// 开关行的副标题：关着时「不安装」，开着时显示 lwjgl2-ime-fix 的版本。
+/// 开关行的副标题：关着时「不安装」，开着时显示内置的 lwjgl2-ime-fix 版本。
 fn switch_subtitle(active: bool) -> String {
     if active {
         PATCH_VERSION.to_string()
@@ -262,6 +262,23 @@ pub(crate) fn loader_init(
             initially_expanded: false,
             initially_visible,
         },
-        LoaderKind::Lwjgl2ImeFix => unreachable!("中文输入补丁用开关行，不取版本列表"),
+        // 中文输入补丁只有启动器内置的一个版本：列表就一条，够实例设置页改版本。
+        LoaderKind::Lwjgl2ImeFix => VersionSelectInit {
+            title: format!("{} 版本", kind.display_name()),
+            fetch: fetcher(|_| async {
+                Ok(vec![VersionItem {
+                    id: PATCH_VERSION.to_string(),
+                    label: PATCH_VERSION.to_string(),
+                    kind: String::new(),
+                    badges: Vec::new(),
+                    detail: None,
+                }])
+            }),
+            chips: Vec::new(),
+            show_search: false,
+            allow_none: true,
+            initially_expanded: false,
+            initially_visible,
+        },
     }
 }
