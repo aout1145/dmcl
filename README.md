@@ -88,8 +88,8 @@ cargo build --release --features gtk4
 本项目的 GPL 许可。
 
 `crates/dmcl-lwjgl2-ime-fix` 在构建时从
-[lwjgl2-ime-fix](https://github.com/aout1145/lwjgl2-ime-fix) 的 release 取回补丁 jar 并
-嵌入二进制；其中包含改写过的 LWJGL 2.9.x 类（LWJGL 以 BSD-3-Clause 发布）。
+[lwjgl2-ime-fix](https://github.com/aout1145/lwjgl2-ime-fix) 的 release 取回补丁 jar 与
+Windows 辅助 DLL 并嵌入二进制；其中包含改写过的 LWJGL 2.9.x 类（LWJGL 以 BSD-3-Clause 发布）。
 
 `assets/icon.svg` 与 `assets/logo.svg` 中的材质取自
 [TerraFirmaCraft TNG](https://github.com/TerraFirmaCraft/TerraFirmaCraft)（EUPL-1.2），

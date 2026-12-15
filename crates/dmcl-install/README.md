@@ -73,18 +73,20 @@ Dacite 暂不支持自动安装这个组合，安装时直接报错。1.13.x、1
 界面上的粗筛另外按发布时间把范围圈在 1.7.5–1.12.2。
 
 类修补必须写进官方 jar 的副本（`META-INF/MANIFEST.MF` 标了 `Sealed: true`），所以安装时用补丁 jar 覆盖
-同名条目；Linux natives 则把 `liblwjgl*.so` 里 `XSetLocaleModifiers("@im=none")` 的参数
-抹成空串。补丁 jar 由 `dmcl-lwjgl2-ime-fix` 提供：它在构建时按 crate 版本对应的 release
-tag 从 GitHub 取回并校验，离线时可用 `DMCL_LWJGL2_IME_FIX_DIR` 指向本地目录。两个产物按
-Maven 坐标写进 `libraries/`：补丁条目的坐标在版本段后追加 `-<补丁版本>-ime-fix`，类 jar 与
-natives jar 分别写到 `lib_name_to_path(name)` 与 `lib_name_to_path("<name>:natives-linux")`。
-`-ime-fix` 必须放最末，合并时按版本取高者才会选中补丁条目；写成 `…-ime-fix-<补丁版本>` 会被
-当成预发布，反而低于上游版本。`rules` 沿用官方条目，`sha1` / `size` 按实际生成的字节计算；
-产物没有下载地址，启动时只做本地校验。macOS 的 LWJGL 走另一条输入路径，补丁不处理它：按 README
-仍生成文件，但官方 rules 会把条目挡在 macOS 外。
+同名条目；Linux natives 把 `liblwjgl*.so` 里 `XSetLocaleModifiers("@im=none")` 的参数抹成空串；
+Windows natives 追加两个辅助 DLL（`lwjgl2_ime_fix.dll` / `lwjgl2_ime_fix64.dll`）。补丁 jar 与
+辅助 DLL 由 `dmcl-lwjgl2-ime-fix` 提供：它在构建时按 crate 版本对应的 release tag 从 GitHub
+取回并校验，离线时可用 `DMCL_LWJGL2_IME_FIX_DIR` 指向本地目录。三个产物按 Maven 坐标写进
+`libraries/`：补丁条目的坐标在版本段后追加 `-<补丁版本>-ime-fix`，类 jar 与两个 natives jar
+分别写到 `lib_name_to_path(name)`、`lib_name_to_path("<name>:natives-linux")` 与
+`lib_name_to_path("<name>:natives-windows")`，`downloads.classifiers` 同时填上
+`natives-linux` 与 `natives-windows`。`-ime-fix` 必须放最末，合并时按版本取高者才会选中补丁
+条目；写成 `…-ime-fix-<补丁版本>` 会被当成预发布，反而低于上游版本。`rules` 沿用官方条目，
+`sha1` / `size` 按实际生成的字节计算；产物没有下载地址，启动时只做本地校验。macOS 的 LWJGL
+走另一条输入路径，补丁不处理它：按 README 仍生成文件，但官方 rules 会把条目挡在 macOS 外。
 
-安装图里拆成「解析 LWJGL 版本 → 并行下载两个官方 jar → 并行生成两个产物 → 合成 patch」，
-类补丁的下载 / 重打包与 natives 的下载 / 改写互不等待，最后一步只做合并。
+安装图里拆成「解析 LWJGL 版本 → 并行下载三个官方 jar → 并行生成三个产物 → 合成 patch」，
+类补丁的下载 / 重打包与两个 natives 的下载 / 改写互不等待，最后一步只做合并。
 
 ### 加载器支持范围
 

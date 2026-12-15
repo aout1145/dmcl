@@ -1,10 +1,11 @@
-//! 构建时取回 lwjgl2-ime-fix 的 manifest 与类补丁 jar，交给 lib 嵌入。
+//! 构建时取回 lwjgl2-ime-fix 的 manifest、类补丁 jar 与 Windows 辅助 DLL，交给 lib 嵌入。
 //!
 //! 资源不放进仓库：按钉死的 release tag 从 GitHub 下载 `manifest.json`，再按它列出的
-//! 类补丁取回对应 jar，校验 `sha1` / `size` 后写进 `OUT_DIR`。离线环境用
-//! `DMCL_LWJGL2_IME_FIX_DIR` 指向含 `manifest.json` 与同名 jar 的目录（例如
+//! 组件取回对应文件，校验 `sha1` / `size` 后写进 `OUT_DIR`。离线环境用
+//! `DMCL_LWJGL2_IME_FIX_DIR` 指向含 `manifest.json` 与同名文件的目录（例如
 //! lwjgl2-ime-fix 的 `out/`）。
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,12 +19,21 @@ const RELEASE_BASE: &str = "https://github.com/aout1145/lwjgl2-ime-fix/releases/
 /// 本地覆盖目录的环境变量。
 const LOCAL_DIR: &str = "DMCL_LWJGL2_IME_FIX_DIR";
 
-/// 构建脚本只关心「取哪个文件、怎么校验」；完整结构在 `src/manifest.rs`。
+/// 构建脚本只关心「取哪些文件、怎么校验」；完整结构在 `src/manifest.rs`。
+#[derive(Deserialize)]
+struct Manifest {
+    downloads: Downloads,
+}
+
+#[derive(Deserialize)]
+struct Downloads {
+    class_patches: BTreeMap<String, Asset>,
+    windows_helpers: BTreeMap<String, Asset>,
+}
+
 #[derive(Deserialize)]
 struct Asset {
     artifact: String,
-    #[serde(default)]
-    platform: Option<String>,
     size: u64,
     sha1: String,
 }
@@ -40,20 +50,25 @@ fn main() {
     let manifest_path = out_dir.join("manifest.json");
     let tag_path = out_dir.join("release-tag");
     let cached_tag = fs::read_to_string(&tag_path).ok();
-    let manifest = match &local_dir {
+    let manifest_bytes = match &local_dir {
         Some(dir) => read(&dir.join("manifest.json")),
         None if cached_tag.as_deref() != Some(RELEASE_TAG) => download("manifest.json"),
         None => fs::read(&manifest_path).unwrap_or_else(|_| download("manifest.json")),
     };
-    let assets: Vec<Asset> = serde_json::from_slice(&manifest)
+    let manifest: Manifest = serde_json::from_slice(&manifest_bytes)
         .unwrap_or_else(|err| panic!("manifest.json 无法解析：{err}"));
 
-    fs::write(&manifest_path, &manifest)
+    fs::write(&manifest_path, &manifest_bytes)
         .unwrap_or_else(|err| panic!("无法写入 {}：{err}", manifest_path.display()));
     fs::write(&tag_path, RELEASE_TAG)
         .unwrap_or_else(|err| panic!("无法写入 {}：{err}", tag_path.display()));
 
-    for asset in assets.iter().filter(|asset| asset.platform.is_none()) {
+    let assets = manifest
+        .downloads
+        .class_patches
+        .values()
+        .chain(manifest.downloads.windows_helpers.values());
+    for asset in assets {
         let target = out_dir.join(&asset.artifact);
         if sha1_of(&target).is_some_and(|sha1| sha1 == asset.sha1) {
             continue;

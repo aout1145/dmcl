@@ -3,23 +3,26 @@
 //! 它不是加载器：不改主类、不改启动参数，只把版本里的 LWJGL 换成改写过的副本。
 //! 补丁最初来自 <https://github.com/aout1145/lwjgl2-ime-fix>：
 //!
-//! * 类：`WindowsKeyboard` 把 `WM_CHAR` 送来的字符按「按下」入队；`LinuxDisplay` 先
-//!   过 `XFilterEvent` 再判断窗口，被输入法消费的按键交给新增的
-//!   `LinuxKeyboard.handleIMEEvent` 上屏；
+//! * 类：`WindowsKeyboard` 把 `WM_CHAR` 送来的字符按「按下」入队，`WindowsDisplay`
+//!   在鼠标被抓时切换窗口 IME；`LinuxDisplay` 先过 `XFilterEvent` 再判断窗口，被输入法
+//!   消费的按键交给 `LinuxKeyboard` 上屏；
 //! * Linux natives：`liblwjgl*.so` 在 `XOpenIM` 之前把 `@im=none` 塞给
-//!   `XSetLocaleModifiers`，输入法被整个关掉；这里把该字符串抹成空串。
+//!   `XSetLocaleModifiers`，输入法被整个关掉；这里把该字符串抹成空串；
+//! * Windows natives：追加辅助 DLL `lwjgl2_ime_fix.dll` / `lwjgl2_ime_fix64.dll`，供
+//!   `WindowsDisplay` 调用窗口 IME 接口。
 //!
 //! 类必须写进官方 jar 的副本（`META-INF/MANIFEST.MF` 标了 `Sealed: true`，不能另挂一个
-//! 补丁 jar），所以安装时用嵌入的补丁 jar 覆盖同名条目；natives 直接改字节。两个产物按
+//! 补丁 jar），所以安装时用嵌入的补丁 jar 覆盖同名条目；natives 直接改字节。三个产物按
 //! Maven 坐标写进 `libraries/`：补丁条目的坐标在版本段后追加 `-<补丁版本>-ime-fix`，类
-//! jar 与 natives jar 分别落在 `lib_name_to_path(name)` 与
-//! `lib_name_to_path("<name>:natives-linux")`。`-ime-fix` 必须放最末，合并时按版本取高者
+//! jar 与两个 natives jar 分别落在 `lib_name_to_path(name)`、
+//! `lib_name_to_path("<name>:natives-linux")` 与
+//! `lib_name_to_path("<name>:natives-windows")`。`-ime-fix` 必须放最末，合并时按版本取高者
 //! 才会选中补丁条目；写成 `…-ime-fix-<补丁版本>` 会被当成预发布，反而低于上游版本。
 //! `rules` 沿用官方库，`sha1` / `size` 用实际生成的字节现算；产物没有下载地址，启动时只做
 //! 本地校验。
 //!
-//! 补丁 jar 由 [`dmcl_lwjgl2_ime_fix`] 在构建时按 crate 版本对应的 release tag 取回并
-//! 嵌入；这里只消费它的字节。
+//! 补丁 jar 与辅助 DLL 由 [`dmcl_lwjgl2_ime_fix`] 在构建时按 crate 版本对应的 release
+//! tag 取回并嵌入；这里只消费它们的字节。
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
@@ -53,8 +56,9 @@ pub use dmcl_lwjgl2_ime_fix::VERSION as PATCH_VERSION;
 const CLASS_LIBRARY: &str = "org.lwjgl.lwjgl:lwjgl";
 /// natives jar 的坐标前缀。
 const PLATFORM_LIBRARY: &str = "org.lwjgl.lwjgl:lwjgl-platform";
-/// 补丁只做 Linux 的原生库。
+/// Linux 与 Windows 的 natives 分类器。
 const LINUX_NATIVES: &str = "natives-linux";
+const WINDOWS_NATIVES: &str = "natives-windows";
 /// natives jar 里要改的原生库。
 const NATIVE_LIBRARIES: [&str; 2] = ["liblwjgl.so", "liblwjgl64.so"];
 /// `XSetLocaleModifiers` 的硬编码参数。
@@ -85,7 +89,7 @@ fn find_patch(libraries: &[Library]) -> Result<(&'static Patch, &Library, &Libra
             "中文输入补丁不支持 LWJGL {version}（只支持 {}）",
             dmcl_lwjgl2_ime_fix::patches()
                 .iter()
-                .map(|patch| patch.entry.target.as_str())
+                .map(|patch| patch.target)
                 .collect::<Vec<_>>()
                 .join(" / ")
         )
@@ -117,17 +121,18 @@ fn has_coordinate(name: &str, coordinate: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(':'))
 }
 
-/// 目标版本的补丁与两个官方文件的下载计划。
+/// 目标版本的补丁与三个官方文件的下载计划。
 #[derive(Debug, Clone)]
 struct Target {
     patch: &'static Patch,
     class_library: Library,
     platform_library: Library,
     class_file: PlannedFile,
-    natives_file: PlannedFile,
+    linux_natives_file: PlannedFile,
+    windows_natives_file: PlannedFile,
 }
 
-/// 解析目标版本，算出两个官方文件的下载计划。
+/// 解析目标版本，算出三个官方文件的下载计划。
 fn resolve_target(reference: &VersionRef, libraries: &[Library]) -> Result<Target> {
     let (patch, class_library, platform_library) = find_patch(libraries)?;
     let class_artifact = class_library
@@ -135,17 +140,8 @@ fn resolve_target(reference: &VersionRef, libraries: &[Library]) -> Result<Targe
         .as_ref()
         .and_then(|downloads| downloads.artifact.as_ref())
         .with_context(|| format!("{} 没有官方 jar 的下载信息", class_library.name))?;
-    let natives_artifact = platform_library
-        .downloads
-        .as_ref()
-        .and_then(|downloads| downloads.classifiers.as_ref())
-        .and_then(|classifiers| classifiers.get(LINUX_NATIVES))
-        .with_context(|| {
-            format!(
-                "{} 没有 {LINUX_NATIVES} 分类器，无法生成 Linux natives",
-                platform_library.name
-            )
-        })?;
+    let linux_artifact = native_artifact(platform_library, LINUX_NATIVES)?;
+    let windows_artifact = native_artifact(platform_library, WINDOWS_NATIVES)?;
 
     let root = libraries_dir(&reference.root);
     let class_file = official_file(
@@ -154,22 +150,50 @@ fn resolve_target(reference: &VersionRef, libraries: &[Library]) -> Result<Targe
         class_artifact,
         base_name(lib_name_to_path(&class_library.name)),
     )?;
-    let natives_file = official_file(
+    let linux_natives_file = official_file(
         &root,
         &platform_library.name,
-        natives_artifact,
-        base_name(lib_name_to_path(&platform_library.name)),
+        linux_artifact,
+        base_name(lib_name_to_path(&format!(
+            "{}:{LINUX_NATIVES}",
+            platform_library.name
+        ))),
+    )?;
+    let windows_natives_file = official_file(
+        &root,
+        &platform_library.name,
+        windows_artifact,
+        base_name(lib_name_to_path(&format!(
+            "{}:{WINDOWS_NATIVES}",
+            platform_library.name
+        ))),
     )?;
     Ok(Target {
         patch,
         class_library: class_library.clone(),
         platform_library: platform_library.clone(),
         class_file,
-        natives_file,
+        linux_natives_file,
+        windows_natives_file,
     })
 }
 
-/// 往安装图里追加中文输入补丁：解析后两条分支并行，最后合成 patch。
+/// 从官方 natives 库条目里取某个分类器的下载信息。
+fn native_artifact<'a>(library: &'a Library, classifier: &str) -> Result<&'a Artifact> {
+    library
+        .downloads
+        .as_ref()
+        .and_then(|downloads| downloads.classifiers.as_ref())
+        .and_then(|classifiers| classifiers.get(classifier))
+        .with_context(|| {
+            format!(
+                "{} 没有 {classifier} 分类器，无法生成补丁后的 natives",
+                library.name
+            )
+        })
+}
+
+/// 往安装图里追加中文输入补丁：解析后三条分支并行，最后合成 patch。
 pub(crate) fn add_lwjgl2_ime_fix_install(
     builder: &mut TaskGraphBuilder,
     step: StepId,
@@ -204,15 +228,43 @@ pub(crate) fn add_lwjgl2_ime_fix_install(
     );
 
     let generated_libraries = libraries_dir(&options.root_path);
-    let natives_file = builder.add(
+    let linux_natives_file = builder.add(
         step,
-        "下载官方 natives jar",
+        "下载官方 natives-linux jar",
+        target.clone(),
+        task_fn({
+            let options = options.clone();
+            let downloads = downloads.clone();
+            move |target: Arc<Target>, ctx: TaskContext| {
+                let options = options.clone();
+                let downloads = downloads.clone();
+                async move {
+                    download_official(
+                        &options,
+                        &downloads,
+                        target.linux_natives_file.clone(),
+                        &ctx,
+                    )
+                    .await
+                }
+            }
+        }),
+    );
+    let windows_natives_file = builder.add(
+        step,
+        "下载官方 natives-windows jar",
         target.clone(),
         task_fn(move |target: Arc<Target>, ctx: TaskContext| {
             let options = options.clone();
             let downloads = downloads.clone();
             async move {
-                download_official(&options, &downloads, target.natives_file.clone(), &ctx).await
+                download_official(
+                    &options,
+                    &downloads,
+                    target.windows_natives_file.clone(),
+                    &ctx,
+                )
+                .await
             }
         }),
     );
@@ -229,24 +281,46 @@ pub(crate) fn add_lwjgl2_ime_fix_install(
             }
         }),
     );
-    let natives_patch = builder.add(
+    let linux_patch = builder.add(
         step,
-        "生成 natives jar",
-        (target.clone(), natives_file),
+        "生成 Linux natives jar",
+        (target.clone(), linux_natives_file),
+        task_fn({
+            let generated_libraries = generated_libraries.clone();
+            move |(target, path): (Arc<Target>, Arc<PathBuf>), _ctx| {
+                let generated_libraries = generated_libraries.clone();
+                async move { generate_linux_natives(&target, &path, &generated_libraries).await }
+            }
+        }),
+    );
+    let windows_patch = builder.add(
+        step,
+        "生成 Windows natives jar",
+        (target.clone(), windows_natives_file),
         task_fn(move |(target, path): (Arc<Target>, Arc<PathBuf>), _ctx| {
             let generated_libraries = generated_libraries.clone();
-            async move { generate_natives(&target, &path, &generated_libraries).await }
+            async move { generate_windows_natives(&target, &path, &generated_libraries).await }
         }),
     );
 
     builder.add(
         step,
         "生成 patch",
-        (target, class_patch, natives_patch),
+        (target, class_patch, linux_patch, windows_patch),
         task_fn(
-            |(target, class, natives): (Arc<Target>, Arc<Artifact>, Arc<Artifact>),
+            |(target, class, linux, windows): (
+                Arc<Target>,
+                Arc<Artifact>,
+                Arc<Artifact>,
+                Arc<Artifact>,
+            ),
              ctx: TaskContext| async move {
-                let patch = assemble_patch(&target, (*class).clone(), (*natives).clone());
+                let patch = assemble_patch(
+                    &target,
+                    (*class).clone(),
+                    (*linux).clone(),
+                    (*windows).clone(),
+                );
                 ctx.log(format!("已生成中文输入补丁 {}", patch.version));
                 Ok(patch)
             },
@@ -254,7 +328,7 @@ pub(crate) fn add_lwjgl2_ime_fix_install(
     )
 }
 
-/// 顺序执行各步骤并返回要应用的 patch；任务图会把两条分支并行化。
+/// 顺序执行各步骤并返回要应用的 patch；任务图会把三条分支并行化。
 pub async fn install_lwjgl2_ime_fix(
     options: &InstallOptions,
     downloads: &Arc<DownloadContext>,
@@ -262,18 +336,18 @@ pub async fn install_lwjgl2_ime_fix(
     ctx: &TaskContext,
 ) -> Result<VersionJsonPatch> {
     let target = resolve_target(&version.reference, &version.json.libraries)?;
-    ctx.log(format!(
-        "用 LWJGL {} 生成中文输入补丁",
-        target.patch.entry.target
-    ));
+    ctx.log(format!("用 LWJGL {} 生成中文输入补丁", target.patch.target));
     let class_path = download_official(options, downloads, target.class_file.clone(), ctx).await?;
-    let natives_path =
-        download_official(options, downloads, target.natives_file.clone(), ctx).await?;
+    let linux_path =
+        download_official(options, downloads, target.linux_natives_file.clone(), ctx).await?;
+    let windows_path =
+        download_official(options, downloads, target.windows_natives_file.clone(), ctx).await?;
     let libraries = libraries_dir(&version.reference.root);
     let class = generate_class(&target, &class_path, &libraries).await?;
-    let natives = generate_natives(&target, &natives_path, &libraries).await?;
+    let linux = generate_linux_natives(&target, &linux_path, &libraries).await?;
+    let windows = generate_windows_natives(&target, &windows_path, &libraries).await?;
     ctx.log("补丁文件已写入 libraries/org/lwjgl/lwjgl");
-    Ok(assemble_patch(&target, class, natives))
+    Ok(assemble_patch(&target, class, linux, windows))
 }
 
 /// 下载一个官方文件；本地已有且校验一致时直接复用。
@@ -297,7 +371,7 @@ async fn download_official(
 
 /// 用官方类 jar 与嵌入的补丁 jar 生成补丁后的类 jar，写入共享的 `libraries/`。
 async fn generate_class(target: &Target, official: &Path, libraries: &Path) -> Result<Artifact> {
-    let lwjgl = target.patch.entry.target.as_str();
+    let lwjgl = target.patch.target;
     let bytes = tokio::fs::read(official)
         .await
         .with_context(|| format!("无法读取 {}", official.display()))?;
@@ -309,8 +383,12 @@ async fn generate_class(target: &Target, official: &Path, libraries: &Path) -> R
 }
 
 /// 用官方 Linux natives jar 生成抹掉 `@im=none` 的副本。
-async fn generate_natives(target: &Target, official: &Path, libraries: &Path) -> Result<Artifact> {
-    let lwjgl = target.patch.entry.target.as_str();
+async fn generate_linux_natives(
+    target: &Target,
+    official: &Path,
+    libraries: &Path,
+) -> Result<Artifact> {
+    let lwjgl = target.patch.target;
     let bytes = tokio::fs::read(official)
         .await
         .with_context(|| format!("无法读取 {}", official.display()))?;
@@ -318,6 +396,28 @@ async fn generate_natives(target: &Target, official: &Path, libraries: &Path) ->
         .with_context(|| format!("无法生成中文输入补丁的 Linux natives jar（{lwjgl}）"))?;
     let name = patched_name(&target.platform_library.name);
     let path = lib_name_to_path(&format!("{name}:{LINUX_NATIVES}"));
+    write_safe(&libraries.join(&path), &patched).await?;
+    Ok(generated_artifact(path, &patched))
+}
+
+/// 用官方 Windows natives jar 追加两个辅助 DLL。
+async fn generate_windows_natives(
+    target: &Target,
+    official: &Path,
+    libraries: &Path,
+) -> Result<Artifact> {
+    let lwjgl = target.patch.target;
+    let bytes = tokio::fs::read(official)
+        .await
+        .with_context(|| format!("无法读取 {}", official.display()))?;
+    let helpers: Vec<_> = dmcl_lwjgl2_ime_fix::helpers()
+        .iter()
+        .map(|helper| (helper.entry.artifact.as_str(), helper.bytes))
+        .collect();
+    let patched = append_helpers(&bytes, &helpers)
+        .with_context(|| format!("无法生成中文输入补丁的 Windows natives jar（{lwjgl}）"))?;
+    let name = patched_name(&target.platform_library.name);
+    let path = lib_name_to_path(&format!("{name}:{WINDOWS_NATIVES}"));
     write_safe(&libraries.join(&path), &patched).await?;
     Ok(generated_artifact(path, &patched))
 }
@@ -330,8 +430,13 @@ fn patched_name(name: &str) -> String {
     format!("{name}-{PATCH_VERSION}-ime-fix")
 }
 
-/// 把两个产物合成要应用的 patch：坐标与 rules 照抄官方条目。
-fn assemble_patch(target: &Target, class: Artifact, natives: Artifact) -> VersionJsonPatch {
+/// 把三个产物合成要应用的 patch：坐标与 rules 照抄官方条目。
+fn assemble_patch(
+    target: &Target,
+    class: Artifact,
+    linux: Artifact,
+    windows: Artifact,
+) -> VersionJsonPatch {
     let mut class_patch = target.class_library.clone();
     class_patch.name = patched_name(&class_patch.name);
     let class_downloads = class_patch.downloads.get_or_insert_with(Default::default);
@@ -344,7 +449,8 @@ fn assemble_patch(target: &Target, class: Artifact, natives: Artifact) -> Versio
         .get_or_insert_with(Default::default)
         .classifiers
         .get_or_insert_with(Default::default);
-    classifiers.insert(LINUX_NATIVES.to_string(), natives);
+    classifiers.insert(LINUX_NATIVES.to_string(), linux);
+    classifiers.insert(WINDOWS_NATIVES.to_string(), windows);
 
     VersionJsonPatch {
         name: "lwjgl2-ime-fix".to_string(),
@@ -473,6 +579,33 @@ fn patch_natives(official: &[u8]) -> Result<Vec<u8>> {
     Ok(writer.finish()?.into_inner())
 }
 
+/// 把辅助 DLL 追加进官方 Windows natives jar 的副本。
+///
+/// 已有条目原样保留（含注释），新条目按文件名排序写入，时间戳固定为 1980 年，
+/// 保证生成结果可复现。
+fn append_helpers(official: &[u8], helpers: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+    let mut helpers = helpers.to_vec();
+    helpers.sort_by_key(|(name, _)| *name);
+
+    let mut source = open_archive(official.to_vec())?;
+    let comment = source.comment().to_vec();
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..source.len() {
+        writer.raw_copy_file(source.by_index_raw(index)?)?;
+    }
+    for (name, data) in helpers {
+        writer.start_file(
+            name,
+            SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated)
+                .unix_permissions(0o644),
+        )?;
+        writer.write_all(data)?;
+    }
+    writer.set_raw_comment(comment.into())?;
+    Ok(writer.finish()?.into_inner())
+}
+
 /// 单个原生库里的标记必须恰好出现一次；抹成同长度的 0 等价于空串
 /// （`XSetLocaleModifiers("")` 会走默认修饰符）。
 fn clear_ime_marker(data: &[u8], name: &str) -> Result<Vec<u8>> {
@@ -579,6 +712,37 @@ mod tests {
     }
 
     #[test]
+    fn windows_helpers_are_appended_and_existing_entries_kept() {
+        let official = zip_of(&[("lwjgl.dll", b"official"), ("liblwjgl.so", b"linux")]);
+        let packed = append_helpers(
+            &official,
+            &[
+                ("lwjgl2_ime_fix64.dll", b"x64"),
+                ("lwjgl2_ime_fix.dll", b"x86"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(content(&packed, "lwjgl.dll"), b"official");
+        assert_eq!(content(&packed, "liblwjgl.so"), b"linux");
+        assert_eq!(content(&packed, "lwjgl2_ime_fix.dll"), b"x86");
+        assert_eq!(content(&packed, "lwjgl2_ime_fix64.dll"), b"x64");
+
+        let mut archive = open_archive(packed).unwrap();
+        let names: Vec<String> = (0..archive.len())
+            .map(|index| archive.by_index(index).unwrap().name().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "lwjgl.dll",
+                "liblwjgl.so",
+                "lwjgl2_ime_fix.dll",
+                "lwjgl2_ime_fix64.dll"
+            ]
+        );
+    }
+
+    #[test]
     fn a_marker_appearing_twice_is_rejected() {
         let data = b"@im=none\0 and @im=none\0";
         let err = clear_ime_marker(data, "liblwjgl.so").unwrap_err();
@@ -627,7 +791,7 @@ mod tests {
             ),
         ];
         let (patch, class, platform) = find_patch(&libraries).unwrap();
-        assert_eq!(patch.entry.target, "2.9.4-nightly-20150209");
+        assert_eq!(patch.target, "2.9.4-nightly-20150209");
         assert_eq!(class.name, "org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209");
         assert_eq!(
             platform.name,

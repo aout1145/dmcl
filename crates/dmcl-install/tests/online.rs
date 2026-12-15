@@ -454,7 +454,7 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
     assert_eq!(patch.name, "lwjgl2-ime-fix");
     assert_eq!(patch.version, dmcl_install::lwjgl2_ime_fix::PATCH_VERSION);
 
-    // 两个产物都没有下载地址，校验值必须与落盘字节一致。
+    // 三个产物都没有下载地址，校验值必须与落盘字节一致。
     let mut generated = 0;
     for library in &patch.libraries {
         let downloads = library.downloads.as_ref().unwrap();
@@ -488,7 +488,7 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
             generated += 1;
         }
     }
-    assert_eq!(generated, 2);
+    assert_eq!(generated, 3);
 
     // 应用 patch 后，规划层要能认出这些本地产物。
     let mut document = dmcl_mcpatch::VersionJson {
@@ -510,18 +510,32 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
         )));
     assert!(generated_library.save_to.is_file());
 
-    let generated_natives = plan_native_jars(
-        &version.reference,
-        &document.version.libraries,
-        Os::Linux,
-        Arch::X86_64,
-    );
-    let natives = generated_natives
-        .iter()
-        .find(|file| file.url.is_none())
-        .expect("patch 后应规划出中文输入补丁的 natives jar");
-    assert!(natives.save_to.to_string_lossy().contains(&format!(
-        "-{}-ime-fix",
-        dmcl_install::lwjgl2_ime_fix::PATCH_VERSION
-    )));
+    for os in [Os::Linux, Os::Windows] {
+        let generated_natives = plan_native_jars(
+            &version.reference,
+            &document.version.libraries,
+            os,
+            Arch::X86_64,
+        );
+        let natives = generated_natives
+            .iter()
+            .find(|file| file.url.is_none())
+            .unwrap_or_else(|| panic!("patch 后应规划出中文输入补丁的 {os:?} natives jar"));
+        assert!(natives.save_to.to_string_lossy().contains(&format!(
+            "-{}-ime-fix",
+            dmcl_install::lwjgl2_ime_fix::PATCH_VERSION
+        )));
+        assert!(natives.save_to.is_file());
+        if os == Os::Windows {
+            let bytes = std::fs::read(&natives.save_to).unwrap();
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            for helper in dmcl_lwjgl2_ime_fix::helpers() {
+                assert!(
+                    archive.by_name(&helper.entry.artifact).is_ok(),
+                    "Windows natives jar 缺少 {}",
+                    helper.entry.artifact
+                );
+            }
+        }
+    }
 }
