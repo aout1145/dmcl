@@ -121,6 +121,21 @@ fn font_css(percent: u32) -> String {
     format!(":root {{ font-size: {}em; }}", f64::from(percent) / 100.0)
 }
 
+const FONT_SCALE_STEP: u32 = 5;
+
+/// 把一次步进方向对齐到相邻的 5 的倍数。
+///
+/// 只用于 +/- 步进；直接输入的值不经过这里，保留用户输入的任意整数。
+fn stepped_font_scale(current: u32, next: u32) -> u32 {
+    if next > current {
+        ((current / FONT_SCALE_STEP) + 1) * FONT_SCALE_STEP
+    } else if next < current {
+        ((current - 1) / FONT_SCALE_STEP) * FONT_SCALE_STEP
+    } else {
+        current
+    }
+}
+
 /// 「外观」分类收到的消息。
 #[derive(Debug)]
 pub(crate) enum AppearanceMsg {
@@ -150,6 +165,8 @@ pub(crate) struct AppearancePage {
     active_renderer: Option<String>,
     /// 同步控件时临时屏蔽信号。
     syncing: Rc<Cell<bool>>,
+    /// 字体大小行最近一次显示的值，用来识别 +/- 步进的方向。
+    font_scale_value: Rc<Cell<u32>>,
     font_scale_row: adw::SpinRow,
     renderer_row: adw::ComboRow,
 }
@@ -224,6 +241,7 @@ impl AppearancePage {
     }
 
     fn sync_font_scale_row(&self) {
+        self.font_scale_value.set(self.font_scale);
         let value = f64::from(self.font_scale);
         if self.font_scale_row.value() == value {
             return;
@@ -542,6 +560,8 @@ impl SimpleComponent for AppearancePage {
             )
         };
         let syncing = Rc::new(Cell::new(false));
+        let font_scale_value = Rc::new(Cell::new(font_scale));
+        let typed_font_scale = Rc::new(Cell::new(None::<u32>));
 
         let font_scale_row = adw::SpinRow::builder()
             .title("字体大小")
@@ -550,7 +570,7 @@ impl SimpleComponent for AppearancePage {
                 f64::from(font_scale),
                 f64::from(FONT_SCALE_MIN),
                 f64::from(FONT_SCALE_MAX),
-                5.0,
+                f64::from(FONT_SCALE_STEP),
                 10.0,
                 0.0,
             ))
@@ -559,16 +579,43 @@ impl SimpleComponent for AppearancePage {
             .numeric(true)
             .value(f64::from(font_scale))
             .build();
+        font_scale_row.connect_input({
+            let typed_font_scale = Rc::clone(&typed_font_scale);
+            move |row| {
+                let value = row
+                    .text()
+                    .trim()
+                    .parse::<f64>()
+                    .unwrap_or(0.0)
+                    .round()
+                    .clamp(f64::from(FONT_SCALE_MIN), f64::from(FONT_SCALE_MAX));
+                typed_font_scale.set(Some(value as u32));
+                None
+            }
+        });
         font_scale_row.connect_value_notify({
             let syncing = Rc::clone(&syncing);
+            let font_scale_value = Rc::clone(&font_scale_value);
+            let typed_font_scale = Rc::clone(&typed_font_scale);
             let sender = sender.clone();
             move |row| {
                 if syncing.get() {
                     return;
                 }
-                let _ = sender
-                    .input_sender()
-                    .send(AppearanceMsg::FontScale(row.value().round() as u32));
+                let raw = row.value().round() as u32;
+                let typed = typed_font_scale.replace(None) == Some(raw);
+                let value = if typed {
+                    raw
+                } else {
+                    stepped_font_scale(font_scale_value.get(), raw)
+                };
+                font_scale_value.set(value);
+                if value != raw {
+                    syncing.set(true);
+                    row.set_value(f64::from(value));
+                    syncing.set(false);
+                }
+                let _ = sender.input_sender().send(AppearanceMsg::FontScale(value));
             }
         });
 
@@ -612,6 +659,7 @@ impl SimpleComponent for AppearancePage {
             initial_renderer,
             active_renderer: None,
             syncing,
+            font_scale_value,
             font_scale_row: font_scale_row.clone(),
             renderer_row: renderer_row.clone(),
         };
@@ -743,5 +791,26 @@ impl SimpleComponent for AppearancePage {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_scale_step_aligns_to_multiples_of_five() {
+        assert_eq!(stepped_font_scale(100, 105), 105);
+        assert_eq!(stepped_font_scale(100, 95), 95);
+        assert_eq!(stepped_font_scale(103, 108), 105);
+        assert_eq!(stepped_font_scale(103, 98), 100);
+        assert_eq!(stepped_font_scale(105, 111), 110);
+        assert_eq!(stepped_font_scale(103, 113), 105);
+        assert_eq!(stepped_font_scale(148, 150), 150);
+        assert_eq!(stepped_font_scale(82, 80), 80);
+        assert_eq!(
+            stepped_font_scale(FONT_SCALE_MAX, FONT_SCALE_MAX),
+            FONT_SCALE_MAX
+        );
     }
 }
