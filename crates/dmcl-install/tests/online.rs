@@ -31,10 +31,14 @@ fn work_dir(tag: &str) -> PathBuf {
 }
 
 fn options(root: PathBuf) -> Arc<InstallOptions> {
+    options_with_java(root, PathBuf::from("/nonexistent/java"))
+}
+
+fn options_with_java(root: PathBuf, java: PathBuf) -> Arc<InstallOptions> {
     let game = GameFilesOptions::new(official_source())
         .with_download(dmcl_download::DownloadOptions::with_max_connections(8));
     let java = Arc::new(JavaOption {
-        path: PathBuf::from("/nonexistent/java"),
+        path: java,
         major: 17,
         arch: Arch::X86_64,
     });
@@ -419,7 +423,7 @@ async fn jre_components_can_be_resolved_from_the_real_index() {
 async fn inputfix_repacks_the_official_lwjgl_jars() {
     let version_id = "1.8.9";
     let root = work_dir("inputfix");
-    let options = options(root.clone());
+    let options = options_with_java(root.clone(), PathBuf::from("java"));
     dmcl_install::download_vanilla(&options, version_id, version_id)
         .await
         .expect("download_vanilla");
@@ -454,7 +458,7 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
     assert_eq!(patch.name, "lwjgl2-ime-fix");
     assert_eq!(patch.version, dmcl_install::lwjgl2_ime_fix::PATCH_VERSION);
 
-    // 三个产物都没有下载地址，校验值必须与落盘字节一致。
+    // 产物都没有下载地址，校验值必须与安装器生成的落盘字节一致。
     let mut generated = 0;
     for library in &patch.libraries {
         let downloads = library.downloads.as_ref().unwrap();
@@ -466,9 +470,13 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
             let Some(path) = artifact.path.as_deref() else {
                 continue;
             };
-            if artifact.url.is_some() {
-                continue;
-            }
+            assert!(
+                artifact
+                    .url
+                    .as_deref()
+                    .is_none_or(|url| url.trim().is_empty()),
+                "{path} 不应有下载地址"
+            );
             assert!(
                 path.contains(&format!(
                     "-{}-ime-fix",
@@ -488,7 +496,26 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
             generated += 1;
         }
     }
-    assert_eq!(generated, 3);
+    assert_eq!(generated, 4);
+    let platform = patch
+        .libraries
+        .iter()
+        .find(|library| library.name.starts_with("org.lwjgl.lwjgl:lwjgl-platform:"))
+        .and_then(|library| library.downloads.as_ref())
+        .and_then(|downloads| downloads.artifact.as_ref())
+        .expect("2.9.4 的补丁条目应带 lwjgl-platform 主 jar");
+    assert!(platform
+        .url
+        .as_deref()
+        .is_none_or(|url| url.trim().is_empty()));
+    let platform_suffix = format!(
+        "-ime-fix/lwjgl-platform-2.9.4-nightly-20150209-{}-ime-fix.jar",
+        dmcl_install::lwjgl2_ime_fix::PATCH_VERSION
+    );
+    assert!(platform
+        .path
+        .as_deref()
+        .is_some_and(|path| path.ends_with(&platform_suffix)));
 
     // 应用 patch 后，规划层要能认出这些本地产物。
     let mut document = dmcl_mcpatch::VersionJson {
@@ -526,14 +553,26 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
             dmcl_install::lwjgl2_ime_fix::PATCH_VERSION
         )));
         assert!(natives.save_to.is_file());
-        if os == Os::Windows {
-            let bytes = std::fs::read(&natives.save_to).unwrap();
-            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-            for helper in dmcl_lwjgl2_ime_fix::helpers() {
+        let bytes = std::fs::read(&natives.save_to).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let helpers: &[&str] = match os {
+            Os::Linux => &["liblwjgl2_ime_fix.so", "liblwjgl2_ime_fix64.so"],
+            Os::Windows => &["lwjgl2_ime_fix.dll", "lwjgl2_ime_fix64.dll"],
+            _ => unreachable!(),
+        };
+        for helper in helpers {
+            assert!(
+                archive.by_name(helper).is_ok(),
+                "{os:?} natives jar 缺少 {helper}"
+            );
+        }
+        if os == Os::Linux {
+            for name in ["liblwjgl.so", "liblwjgl64.so"] {
+                let mut data = Vec::new();
+                std::io::Read::read_to_end(&mut archive.by_name(name).unwrap(), &mut data).unwrap();
                 assert!(
-                    archive.by_name(&helper.entry.artifact).is_ok(),
-                    "Windows natives jar 缺少 {}",
-                    helper.entry.artifact
+                    !data.windows(9).any(|window| window == b"@im=none\0"),
+                    "{name} 里仍残留 @im=none"
                 );
             }
         }

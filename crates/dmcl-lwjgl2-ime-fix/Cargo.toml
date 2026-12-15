@@ -1,27 +1,20 @@
 [package]
 name = "dmcl-lwjgl2-ime-fix"
-description = "Embedded lwjgl2-ime-fix patch jars and their manifest."
+description = "Embedded lwjgl2-ime-fix installer jar."
 # 版本独立于启动器：它就是补丁资源的版本，release tag 是 `v` + 它。
-version = "0.0.4"
+version = "0.0.5"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
 [dependencies]
-serde.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
-sha1.workspace = true
-hex.workspace = true
+zip.workspace = true
 
 [build-dependencies]
 reqwest = { workspace = true, features = ["blocking"] }
-serde.workspace = true
-serde_json.workspace = true
-sha1.workspace = true
-hex.workspace = true
 
 [lints]
 workspace = true

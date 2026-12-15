@@ -858,13 +858,10 @@ dependencies = [
 
 [[package]]
 name = "dmcl-lwjgl2-ime-fix"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
- "hex",
  "reqwest",
- "serde",
- "serde_json",
- "sha1",
+ "zip",
 ]
 
 [[package]]

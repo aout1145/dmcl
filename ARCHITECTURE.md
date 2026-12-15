@@ -25,7 +25,7 @@ dmcl-rs/
     ├── dmcl-game/             # 版本引用、文件规划 / 完整性 / 补全、natives
     ├── dmcl-java/             # Java 探测 / 扫描 / 选择、Mojang JRE 安装
     ├── dmcl-install/          # 原版 + Fabric/Forge/NeoForge/OptiFine 安装、中文输入补丁
-    ├── dmcl-lwjgl2-ime-fix/   # 中文输入补丁的 manifest、类补丁与辅助 DLL（构建时从 release 取回）
+    ├── dmcl-lwjgl2-ime-fix/   # 中文输入补丁的统一 installer jar（构建时从 release 取回并整体嵌入）
     ├── dmcl-account/          # 账户快照、离线账户、微软登录
     ├── dmcl-launch/           # Java 选择、命令行生成、启动
     ├── dmcl-crash-analysis/   # 从游戏日志分析异常退出的可能原因
@@ -65,8 +65,8 @@ dmcl ───────────► 全部
 - `dmcl-download` 依赖 `dmcl-mirror`（重试 / 限流辅助）与 `dmcl-task`；
 - `dmcl-game` 负责「一个版本在磁盘上是什么、该有哪些文件、缺了什么、怎么补齐」；
 - `dmcl-java` 负责 Java 探测 / 选择与 JRE 安装，不认识游戏文件；
-- `dmcl-lwjgl2-ime-fix` 只有资源：类型化的 `manifest.json`、嵌入的类补丁 jar 与 Windows
-  辅助 DLL，不认识 Minecraft 的版本、文件或安装流程；
+- `dmcl-lwjgl2-ime-fix` 只有资源：整体嵌入的上游 unified installer jar，不理解其中的
+  清单、模板或生成逻辑；
 - `dmcl-account` 负责账户快照、离线账户与微软登录，不认识启动链、任务系统或配置文件；
 - `dmcl-crash-analysis` 只做日志文本分析，不读文件、不认识启动链，调用方把日志拼好传进来；
 - `dmcl-content` 负责本地内容扫描、在线内容提供方与已装内容识别；游戏目录和提供方由调用方传入，不读配置、不写盘；
@@ -91,7 +91,7 @@ dmcl ───────────► 全部
 | `dmcl-download` | `DownloadOptions`（并发、分块、重试、UA 等）                                          |
 | `dmcl-game`     | `GameFilesOptions`（下载源、下载策略、是否跳过音乐）                                  |
 | `dmcl-java`     | `JavaResolver`（选 Java）、`JavaRuntimeOptions` + `JreInstallRequest`（装 JRE）       |
-| `dmcl-lwjgl2-ime-fix` | 无（构建时按固定 release 取资源）                                              |
+| `dmcl-lwjgl2-ime-fix` | 无（构建时按固定 release 取 installer jar）                                  |
 | `dmcl-install`  | `InstallOptions`（根目录、游戏文件选项、Java 解析器、JRE 安装位置）                   |
 | `dmcl-account`  | `RefreshTokenStore`（凭据存取）、`DeviceCodePresenter`（登录提示展示）                |
 | `dmcl-launch`   | `LaunchChainOptions`（账户登录源、`VersionRef`、`JavaResolver`、JVM 兼容性、文件完整性、内存偏好）、`GameLaunchOptions`、`ProcessOptions`、`GameFilesOptions` |
@@ -114,7 +114,7 @@ dmcl ───────────► 全部
 | `dmcl-download` | 多文件并发 + 大文件分块的下载任务 | [crates/dmcl-download/README.md](crates/dmcl-download/README.md) |
 | `dmcl-game` | 版本引用、文件规划 / 完整性 / 补全、natives | [crates/dmcl-game/README.md](crates/dmcl-game/README.md) |
 | `dmcl-java` | Java 探测 / 扫描 / 选择、Mojang JRE 安装 | [crates/dmcl-java/README.md](crates/dmcl-java/README.md) |
-| `dmcl-lwjgl2-ime-fix` | 中文输入补丁的 manifest、嵌入的补丁 jar 与辅助 DLL | [crates/dmcl-lwjgl2-ime-fix/README.md](crates/dmcl-lwjgl2-ime-fix/README.md) |
+| `dmcl-lwjgl2-ime-fix` | 中文输入补丁的统一 installer jar | [crates/dmcl-lwjgl2-ime-fix/README.md](crates/dmcl-lwjgl2-ime-fix/README.md) |
 | `dmcl-install` | 原版元数据、加载器 / OptiFine 安装、版本目录原子性 | [crates/dmcl-install/README.md](crates/dmcl-install/README.md) |
 | `dmcl-account` | 账户快照、离线账户、微软设备代码登录与静默刷新 | [crates/dmcl-account/README.md](crates/dmcl-account/README.md) |
 | `dmcl-launch` | Java 选择、命令行生成、启动与监控 | [crates/dmcl-launch/README.md](crates/dmcl-launch/README.md) |
@@ -153,9 +153,8 @@ DMCL_MICROSOFT_CLIENT_ID=<client-id> cargo build --release --features gtk4
 不设置也能编译，只是登录 Microsoft 账户时会提示缺少应用 ID；离线账户不受影响。
 
 `dmcl-lwjgl2-ime-fix` 的 build script 会从 lwjgl2-ime-fix 的 release（tag 为 `v` + 该 crate
-自己的版本，不跟 workspace）取回 manifest、类补丁 jar 与 Windows 辅助 DLL 并嵌入二进制；首次
-构建需要联网，之后由 `OUT_DIR` 缓存。离线构建时把 `DMCL_LWJGL2_IME_FIX_DIR` 指向含 manifest
-与同名文件的目录。
+自己的版本，不跟 workspace）取回统一 installer jar 并整体嵌入二进制；首次构建需要联网，之后
+由 `OUT_DIR` 缓存。离线构建时把 `DMCL_LWJGL2_IME_FIX_DIR` 指向含该 installer jar 的目录。
 
 ## 打包与发布
 
