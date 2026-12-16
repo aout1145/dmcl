@@ -6,6 +6,7 @@ use std::path::Path;
 ///
 /// 先请求 Mesa 的 PRIME（AMD / Intel 开源驱动）；NVIDIA 闭源驱动加载时再追加 NVIDIA
 /// PRIME Render Offload 的变量。
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn linux_env_vars(nvidia_driver_loaded: bool) -> Vec<(&'static str, &'static str)> {
     let mut vars = vec![("DRI_PRIME", "1")];
     if nvidia_driver_loaded {
