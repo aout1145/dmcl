@@ -186,10 +186,21 @@ where
     let Some(reader) = reader else {
         return;
     };
-    let mut lines = BufReader::new(reader).lines();
+    let mut reader = BufReader::new(reader);
+    let mut buffer = Vec::new();
     loop {
-        match lines.next_line().await {
-            Ok(Some(line)) => {
+        buffer.clear();
+        match reader.read_until(b'\n', &mut buffer).await {
+            Ok(0) => return,
+            Ok(_) => {
+                if buffer.last() == Some(&b'\n') {
+                    buffer.pop();
+                    if buffer.last() == Some(&b'\r') {
+                        buffer.pop();
+                    }
+                }
+                // 子进程可能输出非 UTF-8（例如中文 Windows 的 GBK），不能因解码失败丢弃日志。
+                let line = String::from_utf8_lossy(&buffer).into_owned();
                 ctx.log(&line);
                 if let Ok(mut tail) = tail.lock() {
                     if tail.len() == TAIL_LINES {
@@ -201,7 +212,6 @@ where
                     return;
                 }
             }
-            Ok(None) => return,
             Err(_) => return,
         }
     }
@@ -282,6 +292,34 @@ mod tests {
             err.chain()
                 .any(|cause| cause.downcast_ref::<Cancelled>().is_some()),
             "{err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_utf8_output_is_not_dropped() {
+        let graph = single(
+            CommandTask::new("sh")
+                .arg("-c")
+                .arg(r#"printf '\377out\n'; printf '\377err\n' >&2; exit 7"#),
+        );
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let collected = events.clone();
+        let err = graph
+            .run(move |event| collected.lock().unwrap().push(event))
+            .await
+            .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("退出码 7"), "{text}");
+        assert!(text.contains("err"), "{text}");
+        assert!(text.contains("--- 输出结尾 ---"), "{text}");
+
+        let events = events.lock().unwrap();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                TaskEvent::Log { message, .. } if message.ends_with("out")
+            )),
+            "{events:?}"
         );
     }
 
