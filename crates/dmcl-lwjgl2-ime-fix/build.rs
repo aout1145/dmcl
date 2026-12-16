@@ -38,7 +38,6 @@ fn main() {
     }
 
     let url = format!("{RELEASE_BASE}/{RELEASE_TAG}/{installer_name}");
-    println!("cargo:warning=下载 {url}");
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("dmcl-lwjgl2-ime-fix/", env!("CARGO_PKG_VERSION")))
         .build()
