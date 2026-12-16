@@ -265,6 +265,14 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # nightly tag 每次发布都强制挪到当前提交，避免指向旧提交。
+      - name: Update nightly tag
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          git tag -f nightly "$GITHUB_SHA"
+          git push -f origin refs/tags/nightly
+
       # 先清空旧资产：版本号变了以后，旧命名的 zip/安装包不会自己消失。
       # 首次运行时 nightly 还不存在，gh release view 会失败（pipefail 下整条管道也跟着失败），
       # 所以先判断存在再清。
