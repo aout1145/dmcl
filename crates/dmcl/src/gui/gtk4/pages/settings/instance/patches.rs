@@ -559,6 +559,8 @@ impl SimpleComponent for PatchesPage {
             patch_group -> adw::PreferencesGroup {},
 
             adw::PreferencesGroup {
+                set_title: "补丁",
+                set_description: Some("补丁按从上到下的顺序应用。"),
                 #[watch]
                 set_visible: !model.supported,
 
