@@ -9,6 +9,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use dmcl_mcmeta::vanilla::{Argument, Library, VersionJson};
+use dmcl_mcpatch::VersionJsonPatch;
 use serde_json::Value;
 
 use crate::class_parse::{class_strings, constant_pool_strings, Zip};
@@ -87,7 +88,7 @@ fn detect_json(json: &VersionJson, patches: &[Value]) -> DetectedVersion {
     let mut detected = if patches.is_empty() {
         detect_libraries(&json.libraries)
     } else {
-        detect_patches(patches)
+        detect_patches(patches).unwrap_or_else(|| detect_libraries(&json.libraries))
     };
     detected.kind = json.kind.as_deref().and_then(version_kind);
     supplement_fml_arguments(json, &mut detected);
@@ -176,34 +177,27 @@ pub async fn detect_version(reference: &VersionRef) -> Result<DetectedVersion> {
 // patch 历史
 // ---------------------------------------------------------------------------
 
-fn detect_patches(patches: &[Value]) -> DetectedVersion {
-    let minecraft = patches[0]
-        .get("id")
-        .and_then(|value| value.as_str())
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned);
+/// 解析 patch 历史；任意一条无法解析时返回 `None`，由调用方回退到库坐标识别。
+fn detect_patches(patches: &[Value]) -> Option<DetectedVersion> {
+    let base: VersionJson = serde_json::from_value(patches.first()?.clone()).ok()?;
+    let minecraft = base.id.filter(|id| !id.is_empty());
 
     let mut loaders = LoaderSet::default();
     for patch in &patches[1..] {
-        let Some(id) = patch.get("id").and_then(|value| value.as_str()) else {
+        let patch: VersionJsonPatch = serde_json::from_value(patch.clone()).ok()?;
+        let Some(kind) = loader_kind(&patch.id) else {
             continue;
         };
-        let Some(kind) = loader_kind(id) else {
-            continue;
-        };
-        let version = patch
-            .get("version")
-            .and_then(|value| value.as_str())
-            .filter(|version| !version.is_empty())
-            .map(|version| loader_version_label(kind, version));
+        let version =
+            (!patch.version.is_empty()).then(|| loader_version_label(kind, &patch.version));
         loaders.add(kind, version);
     }
 
-    DetectedVersion {
+    Some(DetectedVersion {
         minecraft,
         kind: None,
         loaders: loaders.finish(),
-    }
+    })
 }
 
 fn loader_kind(id: &str) -> Option<DetectedLoaderKind> {
@@ -651,6 +645,39 @@ mod tests {
         let detected = detect(json);
         assert_eq!(detected.minecraft, None);
         assert!(detected.loaders.is_empty());
+    }
+
+    #[test]
+    fn unparsable_patch_history_falls_back_to_libraries() {
+        let json = serde_json::json!({
+            "dmcl-patches": [
+                {"id": "1.20.1"},
+                {"id": "forge", "version": "1.20.1-47.2.0"}
+            ],
+            "libraries": [{"name": "net.fabricmc:fabric-loader:0.15.0"}]
+        });
+
+        let detected = detect(json);
+        assert_eq!(detected.minecraft, None);
+        assert_eq!(
+            detected.loaders,
+            [loader(DetectedLoaderKind::Fabric, "0.15.0")]
+        );
+    }
+
+    #[test]
+    fn unparsable_patch_history_field_falls_back_to_libraries() {
+        let json = serde_json::json!({
+            "dmcl-patches": "broken",
+            "libraries": [{"name": "net.fabricmc:fabric-loader:0.15.0"}]
+        });
+
+        let detected = detect(json);
+        assert_eq!(detected.minecraft, None);
+        assert_eq!(
+            detected.loaders,
+            [loader(DetectedLoaderKind::Fabric, "0.15.0")]
+        );
     }
 
     #[test]

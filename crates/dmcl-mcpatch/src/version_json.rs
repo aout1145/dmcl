@@ -9,6 +9,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use dmcl_mcmeta::layout::version_json_path;
 use dmcl_mcmeta::vanilla::VersionJson as VanillaJson;
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::patch::VersionJsonPatch;
@@ -26,9 +27,19 @@ pub struct VersionJson {
     #[serde(
         default,
         rename = "dmcl-patches",
+        deserialize_with = "deserialize_patches",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub patches: Vec<Value>,
+}
+
+/// 无法解析成数组的 `dmcl-patches` 视为没有历史，避免损坏字段拖垮整个版本文档的读取。
+fn deserialize_patches<'de, D>(deserializer: D) -> Result<Vec<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 impl VersionJson {

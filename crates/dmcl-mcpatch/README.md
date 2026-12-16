@@ -11,7 +11,7 @@ Dacite 对版本 JSON 的扩展：加载器 patch、patch 历史与 `versions/<n
 - **应用规则**：把 patch 按顺序叠加到原版版本 JSON；同键 + 同 rules 的库按 maven
   版本号高者胜出，版本相同或无法比较时以**后应用的 patch** 为准，不同 rules 的变体共存。
 - **patch 历史**：应用过的 patch 写进 `dmcl-patches`，`[0]` 永远是应用前的原版快照。
-  没有这条历史就说明版本不是 Dacite 安装的。
+  没有这条历史就说明版本不是 Dacite 安装的；字段无法解析成数组时也按没有历史处理。
 - **版本文档**（`VersionJson`）：原版版本 JSON + `dmcl-patches` 的落盘形态，
   并负责 `inheritsFrom` 链的读取与合并。
 
