@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl-lwjgl2-ime-fix"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "reqwest",
  "zip",
