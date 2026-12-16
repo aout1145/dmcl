@@ -33,9 +33,15 @@ mod tests {
         let mut archive = zip::ZipArchive::new(Cursor::new(installer_jar())).unwrap();
         for name in [
             "install_profile.json",
+            "versions/2.9.0/version.json",
             "versions/2.9.1/version.json",
+            "versions/2.9.1-nightly-20131120/version.json",
+            "versions/2.9.3/version.json",
             "versions/2.9.4-nightly-20150209/version.json",
+            "data/lwjgl-ime-fix-2.9.0.jar",
             "data/lwjgl-ime-fix-2.9.1.jar",
+            "data/lwjgl-ime-fix-2.9.1-nightly-20131120.jar",
+            "data/lwjgl-ime-fix-2.9.3.jar",
             "data/lwjgl-ime-fix-2.9.4-nightly-20150209.jar",
             "data/liblwjgl2_ime_fix.so",
             "data/liblwjgl2_ime_fix64.so",

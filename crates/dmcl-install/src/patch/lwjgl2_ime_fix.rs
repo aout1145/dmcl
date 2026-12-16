@@ -43,8 +43,8 @@ pub use dmcl_lwjgl2_ime_fix::VERSION as PATCH_VERSION;
 
 /// 内置补丁定义（内置补丁表与安装 / 更新流程共用）。
 ///
-/// 补丁依赖由统一元数据描述：发布时间覆盖 1.7.5（2014-02-26）到 1.12.2（2017-09-18），
-/// 原版 libraries 里的 LWJGL 必须是 installer 支持的两条版本线之一。
+/// 补丁依赖由统一元数据描述：发布时间覆盖 1.1（2012-01-11）到 1.12.2（2017-09-18），
+/// 原版 libraries 里的 LWJGL 必须是 installer 支持的五条版本线之一。
 pub(crate) const BUILTIN_PATCH: BuiltinPatch = BuiltinPatch {
     id: "lwjgl2-ime-fix",
     name: "LWJGL2 IME Fix",
@@ -57,14 +57,17 @@ pub(crate) const BUILTIN_PATCH: BuiltinPatch = BuiltinPatch {
     task: lwjgl2_ime_fix_task,
 };
 
-/// 适用性要求：发布时间覆盖 1.7.5 到 1.12.2，原版 LWJGL 是支持的两条版本线之一。
+/// 适用性要求：发布时间覆盖 1.1 到 1.12.2，原版 LWJGL 是支持的五条版本线之一。
 fn requirements() -> Vec<PatchRequirement> {
     vec![
-        PatchRequirement::minecraft_release(Some("2014-02-26"), Some("2017-09-18")),
+        PatchRequirement::minecraft_release(Some("2012-01-11"), Some("2017-09-18")),
         PatchRequirement::library(
             CLASS_LIBRARY,
             Some(VersionConstraint::one_of([
+                "2.9.0",
+                "2.9.1-nightly-20131120",
                 "2.9.1",
+                "2.9.3",
                 "2.9.4-nightly-20150209",
             ])),
         ),
@@ -427,15 +430,17 @@ mod tests {
     #[test]
     fn availability_covers_the_lwjgl2_era_only() {
         let requirements = BUILTIN_PATCH.requirements();
-        assert!(!release_requirements_match(&requirements, "2014-02-25"));
-        // 1.7.5 / 1.12.2 是两端正式版。
-        assert!(release_requirements_match(&requirements, "2014-02-26"));
+        // 1.1 才开始接受并显示中文；更早的版本游戏本身会丢弃中文。
+        assert!(!release_requirements_match(&requirements, "2011-11-17"));
+        assert!(!release_requirements_match(&requirements, "2012-01-10"));
+        // 1.1 / 1.12.2 是两端正式版。
+        assert!(release_requirements_match(&requirements, "2012-01-11"));
         assert!(release_requirements_match(&requirements, "2017-09-18"));
         assert!(!release_requirements_match(&requirements, "2017-09-19"));
         // 版本清单给的是完整时间戳。
         assert!(release_requirements_match(
             &requirements,
-            "2014-02-26T09:00:00+00:00"
+            "2012-01-11T22:00:00+00:00"
         ));
     }
 
@@ -473,19 +478,34 @@ mod tests {
         assert!(err.to_string().contains("LWJGL 3"), "{err}");
         assert!(!is_supported(&lwjgl3));
 
-        let old = vec![
-            library("org.lwjgl.lwjgl:lwjgl:2.9.0", None),
-            library("org.lwjgl.lwjgl:lwjgl-platform:2.9.0", None),
+        let unsupported = vec![
+            library("org.lwjgl.lwjgl:lwjgl:2.9.2-nightly-20140822", None),
+            library(
+                "org.lwjgl.lwjgl:lwjgl-platform:2.9.2-nightly-20140822",
+                None,
+            ),
         ];
-        assert_eq!(official_lwjgl_version(&old).unwrap(), "2.9.0");
-        assert!(!is_supported(&old));
+        assert_eq!(
+            official_lwjgl_version(&unsupported).unwrap(),
+            "2.9.2-nightly-20140822"
+        );
+        assert!(!is_supported(&unsupported));
     }
 
     #[test]
-    fn the_embedded_installer_lists_both_supported_lines_and_templates() {
+    fn the_embedded_installer_lists_all_supported_lines_and_templates() {
         let data = installer_data().unwrap();
         let targets: Vec<_> = data.targets.keys().map(String::as_str).collect();
-        assert_eq!(targets, ["2.9.1", "2.9.4-nightly-20150209"]);
+        assert_eq!(
+            targets,
+            [
+                "2.9.0",
+                "2.9.1",
+                "2.9.1-nightly-20131120",
+                "2.9.3",
+                "2.9.4-nightly-20150209",
+            ]
+        );
 
         for (lwjgl, target) in &data.targets {
             assert!(!target.inputs.is_empty(), "{lwjgl}");
@@ -518,7 +538,7 @@ mod tests {
             let classifiers = downloads.classifiers.as_ref().unwrap();
             assert!(classifiers.contains_key("natives-linux"));
             assert!(classifiers.contains_key("natives-windows"));
-            if *lwjgl == "2.9.4-nightly-20150209" {
+            if *lwjgl == "2.9.3" || *lwjgl == "2.9.4-nightly-20150209" {
                 assert!(downloads.artifact.is_some());
             } else {
                 assert!(downloads.artifact.is_none());
