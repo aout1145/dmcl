@@ -3,12 +3,14 @@
 //! patch 里的字段（库、主类、启动参数、tweaker）本来就不属于 Mojang 的版本 JSON，
 //! 所以单独建模；应用过的 patch 追加到 [`crate::version_json::VersionJson::patches`]。
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use dmcl_mcmeta::json::JsonMap;
 use dmcl_mcmeta::vanilla::{
     combine_libraries, version_is_higher, Argument, Arguments, Library, VersionJson,
 };
 use serde_json::Value;
+
+use crate::deps::PatchRequirement;
 
 /// 一份版本 patch。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -38,9 +40,27 @@ pub struct VersionJsonPatch {
     /// 要追加到目标版本参数末尾的启动参数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<Arguments>,
+    /// 对 Minecraft、libraries 或其他补丁的依赖。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<PatchRequirement>,
+    /// 与 Minecraft 版本、库版本或其他补丁的冲突。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<PatchRequirement>,
     /// 未知字段原样保留（例如 `priority`、`min_java_version`）。
     #[serde(flatten)]
     pub extra: JsonMap,
+}
+
+impl VersionJsonPatch {
+    /// 校验依赖与冲突声明本身是否合法（不检查当前版本是否满足）。
+    pub fn validate_requirements(&self) -> Result<()> {
+        for requirement in self.requires.iter().chain(&self.conflicts) {
+            if let Err(err) = requirement.validate() {
+                bail!("补丁「{}」的依赖声明无效：{err:#}", self.id);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl crate::version_json::VersionJson {

@@ -65,6 +65,11 @@ pub(crate) fn attach(
     });
     handle.add_controller(drag_source);
 
+    attach_drop_target(row, key, on_move);
+}
+
+/// 在 `row` 上接收落点。
+fn attach_drop_target(row: &gtk::Widget, key: String, on_move: impl Fn(DragMove) + 'static) {
     let drop_target = gtk::DropTarget::new(glib::Type::STRING, gdk::DragAction::MOVE);
     drop_target.connect_enter({
         let row = row.clone();

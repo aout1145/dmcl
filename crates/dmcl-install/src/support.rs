@@ -3,9 +3,9 @@
 //! 只按版本发布时间判断，不去解析版本号：调用方把版本清单里的 `releaseTime` 传进来，
 //! 预发布版、快照就和正式版落在同一条时间轴上。
 
-use time::format_description::well_known::{Iso8601, Rfc3339};
+use dmcl_mcpatch::parse_release_date;
 use time::macros::date;
-use time::{Date, OffsetDateTime, UtcOffset};
+use time::Date;
 
 use crate::LoaderKind;
 
@@ -23,15 +23,35 @@ pub enum LoaderAvailability {
 /// 1.6 之前的 Forge / OptiFine 是旧式文件覆盖安装，没有可自动执行的安装器。
 const AUTO_INSTALL_SINCE: Date = date!(2013 - 06 - 25);
 /// Forge 从 1.1 开始。
-const FORGE_SINCE: Date = date!(2012 - 01 - 12);
+pub(crate) const FORGE_SINCE: Date = date!(2012 - 01 - 12);
 /// Fabric 从 1.14 开始；18w43b 是它支持的第一个 1.14 快照。
-const FABRIC_SINCE: Date = date!(2018 - 10 - 24);
+pub(crate) const FABRIC_SINCE: Date = date!(2018 - 10 - 24);
 /// NeoForge 从 1.20.1 开始。
-const NEOFORGE_SINCE: Date = date!(2023 - 06 - 12);
+pub(crate) const NEOFORGE_SINCE: Date = date!(2023 - 06 - 12);
 /// OptiFine 从 1.2.5 开始。
-const OPTIFINE_SINCE: Date = date!(2012 - 04 - 04);
+pub(crate) const OPTIFINE_SINCE: Date = date!(2012 - 04 - 04);
+
+/// 把日期格式化成依赖 JSON 使用的 `YYYY-MM-DD`。
+pub(crate) fn format_date(date: Date) -> String {
+    format!(
+        "{:04}-{:02}-{:02}",
+        date.year(),
+        u8::from(date.month()),
+        date.day()
+    )
+}
 
 impl LoaderKind {
+    /// 该加载器最早支持的发布日期。
+    pub(crate) fn supported_since(self) -> Date {
+        match self {
+            LoaderKind::Forge => FORGE_SINCE,
+            LoaderKind::Fabric => FABRIC_SINCE,
+            LoaderKind::NeoForge => NEOFORGE_SINCE,
+            LoaderKind::OptiFine => OPTIFINE_SINCE,
+        }
+    }
+
     /// 加载器在发布时间为 `release_time` 的 Minecraft 版本上的可用性。
     ///
     /// 接受 RFC 3339 时间戳（版本清单原样）或 `YYYY-MM-DD` 日期；解析失败时按不支持
@@ -40,13 +60,7 @@ impl LoaderKind {
         let Some(release_date) = parse_release_date(release_time) else {
             return LoaderAvailability::Unsupported;
         };
-        let supported_since = match self {
-            LoaderKind::Forge => FORGE_SINCE,
-            LoaderKind::Fabric => FABRIC_SINCE,
-            LoaderKind::NeoForge => NEOFORGE_SINCE,
-            LoaderKind::OptiFine => OPTIFINE_SINCE,
-        };
-        if release_date < supported_since {
+        if release_date < self.supported_since() {
             return LoaderAvailability::Unsupported;
         }
         if release_date < AUTO_INSTALL_SINCE {
@@ -55,14 +69,6 @@ impl LoaderKind {
             LoaderAvailability::Auto
         }
     }
-}
-
-/// 解析版本清单的 `releaseTime`（RFC 3339）或 `YYYY-MM-DD`。
-pub(crate) fn parse_release_date(value: &str) -> Option<Date> {
-    if let Ok(datetime) = OffsetDateTime::parse(value, &Rfc3339) {
-        return Some(datetime.to_offset(UtcOffset::UTC).date());
-    }
-    Date::parse(value, &Iso8601::DATE).ok()
 }
 
 #[cfg(test)]

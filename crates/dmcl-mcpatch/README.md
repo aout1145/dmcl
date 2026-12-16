@@ -6,8 +6,10 @@ Dacite 对版本 JSON 的扩展：加载器 patch、patch 历史与 `versions/<n
 ## 职责
 
 - **patch 文档**（`VersionJsonPatch`）：一次要做的版本改动，包含稳定的 `id`、展示用的
-  `name`、库、主类、启动参数、tweaker，以及只用于显示的 `type` / `releaseTime`。
-  `id` 用来区分与匹配 patch，`name` 不参与匹配。
+  `name`、库、主类、启动参数、tweaker，依赖与冲突声明 `requires` / `conflicts`，以及只用于
+  显示的 `type` / `releaseTime`。`id` 用来区分与匹配 patch，`name` 不参与匹配。
+- **补丁依赖**（`deps.rs`）：声明对 Minecraft 版本 / 发布时间、原版 libraries 与其他补丁的
+  要求；统一对照 `dmcl-patches[0]` 校验并给出问题列表，补丁间依赖还负责稳定拓扑排序。
 - **应用规则**：把 patch 按顺序叠加到原版版本 JSON；同键 + 同 rules 的库按 maven
   版本号高者胜出，版本相同或无法比较时以**后应用的 patch** 为准，不同 rules 的变体共存。
 - **patch 历史**：应用过的 patch 写进 `dmcl-patches`，`[0]` 永远是应用前的原版快照。
@@ -19,6 +21,7 @@ Dacite 对版本 JSON 的扩展：加载器 patch、patch 历史与 `versions/<n
 
 ```text
 src/lib.rs       公开类型与模块入口
+src/deps.rs      依赖 / 冲突声明、Minecraft 与 libraries 校验、补丁排序
 src/patch.rs     VersionJsonPatch、apply_patch(es) 与参数 / tweaker 合并
 src/version_json.rs  VersionJson、路径读取、继承链解析、URL 归一化
 ```
@@ -41,6 +44,37 @@ src/version_json.rs  VersionJson、路径读取、继承链解析、URL 归一�
 `dmcl-patches` 这个键刻意避开 `patches`：HMCL 会在版本 JSON 里写同名字段，两者不能
 互相覆盖。读取时 `VersionJson` 只认 `dmcl-patches`，其它同名字段留在原版文档的
 `extra` 里。
+
+### 补丁依赖
+
+每个 patch 的 `requires` / `conflicts` 是扁平数组，用 `kind` 区分目标：
+
+```json
+{
+  "requires": [
+    { "kind": "minecraft", "version": { "min": "1.20", "max": "1.21" } },
+    { "kind": "minecraft", "released": { "since": "2023-06-12", "until": "2023-06-13" } },
+    {
+      "kind": "library",
+      "name": "org.lwjgl.lwjgl:lwjgl",
+      "version": ["2.9.1", "2.9.4-nightly-20150209"]
+    },
+    { "kind": "patch", "id": "forge", "version": "1.20.1-47.2.0" }
+  ],
+  "conflicts": [{ "kind": "patch", "id": "fabric" }]
+}
+```
+
+`version` 是统一的版本约束：字符串表示精确版本，数组表示允许列表，对象
+`{ "min": "...", "max": "..." }` 表示 `min` 含、`max` 不含的范围，且范围对象只接受这两个
+字段；省略表示任意版本。
+Minecraft 也允许 `version` 范围，但快照、预发布版和远古版本的版本号不一定能按版本号比较，
+跨较大范围时建议改用 `released` 发布时间范围。`released` 的 `since` / `until` 都是闭区间。
+
+`libraries` 依赖只对照原版快照 `dmcl-patches[0]` 的 libraries 判断，按 `group:artifact`
+匹配坐标，任一匹配条目满足版本条件即可；其他补丁提供的库用补丁间依赖表达。补丁间依赖要求
+目标补丁存在且版本满足，并按稳定拓扑顺序把依赖排在依赖者之前。依赖不满足、冲突或循环都
+返回具体问题，由调用方阻止安装 / 更新。
 
 ### 同版本覆盖
 

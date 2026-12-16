@@ -414,6 +414,7 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 pub(crate) fn installer_patch(
     kind: LoaderKind,
     version: impl Into<String>,
+    mc_version: &str,
     json: &VersionJson,
 ) -> VersionJsonPatch {
     let (tweakers, arguments) = if json.arguments.is_some() {
@@ -435,6 +436,8 @@ pub(crate) fn installer_patch(
         kind: json.kind.clone(),
         release_time: json.release_time.clone(),
         arguments,
+        requires: kind.patch_requirements(mc_version),
+        conflicts: kind.patch_conflicts(),
         extra: JsonMap::new(),
     }
 }
@@ -476,9 +479,13 @@ mod tests {
         )
         .unwrap();
 
-        let patch = installer_patch(LoaderKind::Forge, "1.20.1-47.2.0", &json);
+        let patch = installer_patch(LoaderKind::Forge, "1.20.1-47.2.0", "1.20.1", &json);
 
         assert_eq!(patch.id, "forge");
+        assert_eq!(
+            patch.requires,
+            vec![dmcl_mcpatch::PatchRequirement::minecraft_equals("1.20.1")]
+        );
         assert_eq!(patch.name, "Forge");
         assert_eq!(patch.version, "1.20.1-47.2.0");
         assert_eq!(patch.kind.as_deref(), Some("release"));
@@ -517,7 +524,7 @@ mod tests {
         )
         .unwrap();
 
-        let patch = installer_patch(LoaderKind::Forge, "1.11.2-13.20.1.2429", &json);
+        let patch = installer_patch(LoaderKind::Forge, "1.11.2-13.20.1.2429", "1.11.2", &json);
 
         assert_eq!(
             patch.tweakers,

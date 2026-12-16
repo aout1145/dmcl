@@ -233,7 +233,7 @@ async fn optifine_downloads_extracts_launchwrapper_and_rewrites_the_json() {
                     &ctx,
                 )
                 .await?;
-                let patch = dmcl_install::optifine::install_optifine(&files)?;
+                let patch = dmcl_install::optifine::install_optifine(&files, &[], &[])?;
                 let mut document = dmcl_mcpatch::VersionJson {
                     version: previous.json.clone(),
                     patches: previous.patches.clone(),
@@ -311,7 +311,7 @@ async fn optifine_for_1_16_5_is_a_classpath_library_without_a_tweaker() {
                     &ctx,
                 )
                 .await?;
-                dmcl_install::optifine::install_optifine(&files)
+                dmcl_install::optifine::install_optifine(&files, &[], &[])
             }
         }),
     );

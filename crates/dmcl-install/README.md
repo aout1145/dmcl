@@ -5,8 +5,8 @@
 它只负责「创建版本目录、写元数据、安装加载器」这些安装器才负责的事；版本文件规划、
 完整性检查、补全与 natives 在 `dmcl-game`，Java 解析与 JRE 安装在 `dmcl-java`。
 
-在 workspace 内依赖 `dmcl-game`、`dmcl-java`、`dmcl-mcmeta`、`dmcl-mirror`、
-`dmcl-download` 和 `dmcl-task`。配置（根目录、下载策略、Java 解析器、JRE 安装位置）由
+在 workspace 内依赖 `dmcl-game`、`dmcl-java`、`dmcl-mcmeta`、`dmcl-mcpatch`、
+`dmcl-mirror`、`dmcl-download` 和 `dmcl-task`。配置（根目录、下载策略、Java 解析器、JRE 安装位置）由
 调用者通过 `InstallOptions` 传入，**这个 crate 不读任何配置文件**。
 
 ## 模块布局
@@ -14,7 +14,7 @@
 ```text
 vanilla.rs    原版元数据落盘、launcher_profiles.json
 loader/       fabric / forge / neoforge / optifine / xforge（Forge 与 NeoForge 共用工具）
-patch/        内置补丁表 BuiltinPatch 与 lwjgl2-ime-fix（中文输入补丁：替换 LWJGL）
+patch/        内置补丁表 BuiltinPatch、依赖元数据 PatchMeta 与依赖校验、lwjgl2-ime-fix
 spec.rs       顶层任务图 install_task、InstallSpec / InstallOutcome / LoaderKind
 support.rs    加载器对 MC 版本的支持范围与能否自动安装
 update.rs     调整已安装实例的补丁：update_patches_task / update_loaders_task /
@@ -66,27 +66,52 @@ Dacite 暂不支持自动安装这个组合，安装时直接报错。1.13.x、1
 `META-INF/services/cpw.mods.modlauncher.api.ITransformationService` 的 OptiFine
 同样会在安装时报错。
 
+### 补丁依赖
+
+加载器与内置补丁都用声明式的 `requires` / `conflicts` 元数据描述依赖，生成
+`VersionJsonPatch` 时写进 patch JSON，使 `dmcl-patches` 自描述。`PatchMeta` 统一汇总待
+校验的补丁，`validate_patch_metas` 对照 `dmcl-patches[0]` 原版快照检查；内置补丁始终用较宽
+的适用性要求校验，写入 / 复用 patch 时才换成按原版快照算出的具体依赖：
+
+- Minecraft 版本约束与 `released` 发布时间范围；
+- 原版 `libraries` 的 Maven 坐标（`group:artifact`）与版本约束；
+- 其他补丁是否存在、版本是否满足、是否冲突，以及依赖顺序（稳定拓扑排序）；
+- 不满足时返回具体问题并阻止安装 / 更新，不做隐式安装。
+
+加载器对 MC 版本的最低发布时间与互斥关系也放在加载器元数据里：CLI 与加载器选择器共用
+这份冲突声明；校验加载器能否用于目标版本时用宽适用性要求，生成或补齐加载器 patch 时则
+写入精确的 Minecraft 版本依赖。OptiFine 有 Forge 时额外声明依赖 Forge 补丁，没有 Forge 时
+则声明与 Forge 补丁冲突；这既决定生成时的 Forge 模式，也让添加 / 移除 Forge 时自动判断旧
+OptiFine patch 是否需要重新生成。
+
 ### 内置补丁
 
 内置补丁不是加载器：它们不改加载器选择，也不参与加载器互斥。`BuiltinPatch` 是通用描述：
-稳定的 `id`、展示名称与说明、产物版本 `version`、是否默认启用、按发布时间粗判可用的
-`available_on`、按原版版本 JSON 精确判断适用的 `applies`，以及一个返回安装 `Task` 的
-`task` 函数。安装与更新流程在启用内置补丁时调用该函数，把返回的任务按列表顺序放进任务图；
-任务接收原版版本，自行完成下载库、运行安装器等副作用，并产出 `VersionJsonPatch`。
+稳定的 `id`、展示名称与说明、产物版本 `version`、是否默认启用、`requires` / `conflicts`
+依赖声明，以及一个返回安装 `Task` 的 `task` 函数。安装与更新流程在启用内置补丁时调用该
+函数，把返回的任务按列表顺序放进任务图；任务接收原版版本，自行完成下载库、运行安装器等
+副作用，并产出 `VersionJsonPatch`。
 
-`InstallSpec::with_default_builtin_patches` 按版本发布时间把默认开启且可用的内置补丁加入
-安装图；这类默认补丁的任务包了一层降级：失败且不是用户取消时记录日志并跳过该补丁，安装
-继续。`with_builtin_patch` 显式启用的补丁和更新流程里用户手动启用的补丁不降级，失败即报错。
-更新补丁时，已存 patch 的版本与内置补丁当前 `version` 相同就复用，否则重新执行任务；
-`upgrade_builtin_patches_task` 检查实例里已启用的内置补丁：版本落后时按原顺序重装，不再
-适用于当前版本时移除，供调用方按需静默处理。加载器与内置补丁的 id 是保留标识，用户补丁不能占用（匹配不区分大小写）。
+`InstallSpec::with_default_builtin_patches` 按版本发布时间预筛选默认开启的内置补丁，安装图
+取得原版版本 JSON 后还会检查完整依赖与冲突；默认补丁的任务包了一层降级：依赖或冲突不满足、
+安装失败且不是用户取消时记录日志并跳过该补丁，安装继续。`with_builtin_patch` 显式启用的
+补丁和更新流程里用户手动启用的补丁不降级，依赖不满足、冲突或失败即报错。更新补丁时，已存 patch 的版本与
+内置补丁当前 `version` 相同就复用并补齐依赖元数据，否则重新执行任务；
+`upgrade_builtin_patches_task` 检查实例里已启用的内置补丁：版本落后、依赖元数据缺失或不再
+适用于当前版本时按原顺序重装 / 补齐 / 移除，供调用方按需静默处理。加载器与内置补丁的 id
+是保留标识，用户补丁不能占用（匹配不区分大小写）。
 
 ### 中文输入补丁
 
 中文输入补丁（lwjgl2-ime-fix）是内置补丁之一：它不改主类、不改启动参数，只把目标版本里的
-LWJGL 2.9.x 换成改写过的副本，让 Windows / Linux 上输入法提交的字符能进游戏。可用性以
-`dmcl-patches[0]` 里的 `org.lwjgl.lwjgl:lwjgl` 版本为准，只接受 `2.9.1` 与
-`2.9.4-nightly-20150209`；按发布时间可把默认启用的范围粗筛到 1.7.5–1.12.2。
+LWJGL 2.9.x 换成改写过的副本，让 Windows / Linux 上输入法提交的字符能进游戏。它的适用性
+要求声明 `minecraft` 发布时间 2014-02-26 至 2017-09-18，以及原版 libraries 里的
+`org.lwjgl.lwjgl:lwjgl` 版本必须为 `2.9.1` 或 `2.9.4-nightly-20150209`。
+
+实际生成的 patch 会把具体命中的版本写进自身依赖，而不是保留适用性列表：例如原版是
+1.7.10 + LWJGL 2.9.1 时写 `minecraft` 版本 `1.7.10` 与库版本 `2.9.1`；1.8.9 +
+LWJGL 2.9.4-nightly 时则写对应的 `1.8.9` 与 `2.9.4-nightly-20150209`，因此不同原版版本
+生成的 `dmcl-patches` JSON 不同。
 
 生成逻辑在上游统一的 installer jar 里，`dmcl-lwjgl2-ime-fix` 在构建时取回并整体嵌入。安装时：
 
@@ -114,12 +139,13 @@ LWJGL 2.9.x 换成改写过的副本，让 Windows / Linux 上输入法提交的
 ### 调整已安装实例的补丁
 
 `update_patches_task` 只支持由 Dacite 安装的实例：版本 JSON 的 `dmcl-patches[0]` 是原版快照，
-其后是按顺序排列的 patch。任务以该快照为基底，按目标列表顺序重建：加载器与内置补丁复用
-版本一致的已存 patch，新增或版本变化时重新安装；其余 patch 原样应用，不再适用于当前版本的
-内置补丁直接移除。OptiFine 在 Forge 是否存在变化时也会重新生成。`update_loaders_task` 是
-只调整加载器的变体：保留现有 patch 的顺序，只增删 / 更新加载器项，新加载器插入到最后一个
-加载器之后（没有加载器时放在最前）。更新任务先取得实例锁再读取版本 JSON 并构图，保证与后台
-静默任务和启动链串行。
+其后是按顺序排列的 patch。任务先按统一元数据校验 Minecraft、libraries 与补丁间依赖并稳定
+排序，再以该快照为基底重建：加载器与内置补丁复用版本一致的已存 patch 并补齐依赖元数据，
+新增或版本变化时重新安装；其余 patch 原样应用，不再适用于当前版本的内置补丁直接移除。
+OptiFine 的 Forge 依赖变化时也会重新生成。`update_loaders_task` 是只调整加载器的变体：
+保留现有 patch 的顺序，只增删 / 更新加载器项，新加载器插入到最后一个加载器之后（没有加载器
+时放在最前）。更新任务先取得实例锁再读取版本 JSON 并构图，保证与后台静默任务和启动链
+串行。
 任务只写版本 JSON，库文件继续作为共享缓存保留；版本 JSON 通过临时文件加 `rename` 原子写入，
 失败时不会留下半截文件。
 

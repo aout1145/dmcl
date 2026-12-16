@@ -28,43 +28,69 @@ use dmcl_mcmeta::layout::libraries_dir;
 use dmcl_mcmeta::maven::{lib_name_get_version, lib_name_to_path};
 use dmcl_mcmeta::os::Os;
 use dmcl_mcmeta::vanilla::{rules_allow, Artifact, Library, RuleContext, VersionJson};
-use dmcl_mcpatch::VersionJsonPatch;
+use dmcl_mcpatch::{PatchRequirement, VersionConstraint, VersionJsonPatch};
 use dmcl_task::{task_fn, CommandTask, Task, TaskContext};
 use serde::Deserialize;
-use time::macros::date;
-use time::Date;
 
 use crate::archive::read_entry;
 use crate::options::InstallOptions;
 use crate::patch::{BuiltinPatch, BuiltinPatchContext, BuiltinPatchTask};
-use crate::support::parse_release_date;
 
 /// patch 条目的版本，与补丁 release 的 tag 对齐。
 ///
 /// 补丁内容变化时递增：内置补丁据此判断要不要重新生成产物。
 pub use dmcl_lwjgl2_ime_fix::VERSION as PATCH_VERSION;
 
-/// 补丁覆盖的 LWJGL 2.9.x 只在 1.7.5 到 1.12.2 之间使用。
-///
-/// 边界是两端正式版的发布时间；具体版本线仍以版本 JSON 里的 LWJGL 为准（见
-/// [`is_supported`]），这里只管粗筛。
-const AVAILABLE_SINCE: Date = date!(2014 - 02 - 26);
-const AVAILABLE_UNTIL: Date = date!(2017 - 09 - 18);
-
 /// 内置补丁定义（内置补丁表与安装 / 更新流程共用）。
+///
+/// 补丁依赖由统一元数据描述：发布时间覆盖 1.7.5（2014-02-26）到 1.12.2（2017-09-18），
+/// 原版 libraries 里的 LWJGL 必须是 installer 支持的两条版本线之一。
 pub(crate) const BUILTIN_PATCH: BuiltinPatch = BuiltinPatch {
     id: "lwjgl2-ime-fix",
     name: "LWJGL2 IME Fix",
     description: "修复 LWJGL 2.9.x 的输入法输入。",
     version: PATCH_VERSION,
     default_enabled: true,
-    available_on,
-    applies,
+    requires: requirements,
+    conflicts,
+    concrete_requires: Some(concrete_requirements),
     task: lwjgl2_ime_fix_task,
 };
 
+/// 适用性要求：发布时间覆盖 1.7.5 到 1.12.2，原版 LWJGL 是支持的两条版本线之一。
+fn requirements() -> Vec<PatchRequirement> {
+    vec![
+        PatchRequirement::minecraft_release(Some("2014-02-26"), Some("2017-09-18")),
+        PatchRequirement::library(
+            CLASS_LIBRARY,
+            Some(VersionConstraint::one_of([
+                "2.9.1",
+                "2.9.4-nightly-20150209",
+            ])),
+        ),
+    ]
+}
+
+fn conflicts() -> Vec<PatchRequirement> {
+    Vec::new()
+}
+
 /// 类 jar 的坐标前缀。
 const CLASS_LIBRARY: &str = "org.lwjgl.lwjgl:lwjgl";
+
+/// 生成 patch 时写入具体依赖：实际命中的 LWJGL 版本和原版 Minecraft 版本。
+fn concrete_requirements(base: &VersionJson) -> Option<Vec<PatchRequirement>> {
+    let lwjgl = supported_version(&base.libraries)?;
+    let mut requirements = Vec::new();
+    if let Some(id) = base.id.as_deref().filter(|id| !id.is_empty()) {
+        requirements.push(PatchRequirement::minecraft_equals(id));
+    }
+    requirements.push(PatchRequirement::library(
+        CLASS_LIBRARY,
+        Some(VersionConstraint::exact(lwjgl)),
+    ));
+    Some(requirements)
+}
 
 #[derive(Debug, Deserialize)]
 struct InstallProfile {
@@ -160,10 +186,16 @@ struct Target {
 ///
 /// 只看非 macOS 的条目：1.8 起 macOS 另用 `2.9.2-nightly-*`，本补丁不处理它。
 pub fn is_supported(libraries: &[Library]) -> bool {
-    let Ok(version) = official_lwjgl_version(libraries) else {
-        return false;
-    };
-    installer_data().is_ok_and(|data| data.targets.contains_key(&version))
+    supported_version(libraries).is_some()
+}
+
+fn supported_version(libraries: &[Library]) -> Option<String> {
+    let version = official_lwjgl_version(libraries).ok()?;
+    installer_data()
+        .ok()?
+        .targets
+        .contains_key(&version)
+        .then_some(version)
 }
 
 /// 从原版版本 JSON 里取非 macOS 的 LWJGL 版本。
@@ -298,6 +330,7 @@ async fn run_installer(
     options: &InstallOptions,
     downloads: &Arc<DownloadContext>,
     target: &Target,
+    requires: &[PatchRequirement],
     ctx: &TaskContext,
 ) -> Result<VersionJsonPatch> {
     let java = options
@@ -318,11 +351,11 @@ async fn run_installer(
         .await;
     let _ = tokio::fs::remove_file(&jar_path).await;
     result.with_context(|| format!("运行安装器失败（LWJGL {}）", target.lwjgl))?;
-    Ok(patch_for(target))
+    Ok(patch_for(target, requires))
 }
 
 /// 模板里的库列表就是需要应用的 patch。
-fn patch_for(target: &Target) -> VersionJsonPatch {
+fn patch_for(target: &Target, requires: &[PatchRequirement]) -> VersionJsonPatch {
     VersionJsonPatch {
         id: BUILTIN_PATCH.id.to_string(),
         name: BUILTIN_PATCH.name.to_string(),
@@ -333,19 +366,10 @@ fn patch_for(target: &Target) -> VersionJsonPatch {
         kind: None,
         release_time: None,
         arguments: None,
+        requires: requires.to_vec(),
+        conflicts: BUILTIN_PATCH.conflicts(),
         extra: Default::default(),
     }
-}
-
-/// 按发布时间粗略判断补丁是否覆盖这个 Minecraft 版本。
-pub fn available_on(release_time: &str) -> bool {
-    parse_release_date(release_time)
-        .is_some_and(|date| date >= AVAILABLE_SINCE && date <= AVAILABLE_UNTIL)
-}
-
-/// 按原版版本 JSON 判断目标版本的 LWJGL 是否受支持。
-fn applies(version: &VersionJson) -> bool {
-    is_supported(&version.libraries)
 }
 
 /// 创建内置补丁任务：依次解析安装器清单、下载所需库并运行安装器。
@@ -369,13 +393,16 @@ pub async fn install_lwjgl2_ime_fix(
     ctx: &TaskContext,
 ) -> Result<VersionJsonPatch> {
     let target = resolve_target(version)?;
+    let requires = concrete_requirements(&version.json)
+        .ok_or_else(|| anyhow!("无法确定当前版本的 LWJGL 依赖"))?;
     download_inputs(options, downloads, &target, ctx).await?;
-    run_installer(options, downloads, &target, ctx).await
+    run_installer(options, downloads, &target, &requires, ctx).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::patch::release_requirements_match;
 
     fn library(name: &str, rules: Option<Vec<dmcl_mcmeta::vanilla::Rule>>) -> Library {
         Library {
@@ -400,13 +427,17 @@ mod tests {
 
     #[test]
     fn availability_covers_the_lwjgl2_era_only() {
-        assert!(!available_on("2014-02-25"));
+        let requirements = BUILTIN_PATCH.requirements();
+        assert!(!release_requirements_match(&requirements, "2014-02-25"));
         // 1.7.5 / 1.12.2 是两端正式版。
-        assert!(available_on("2014-02-26"));
-        assert!(available_on("2017-09-18"));
-        assert!(!available_on("2017-09-19"));
+        assert!(release_requirements_match(&requirements, "2014-02-26"));
+        assert!(release_requirements_match(&requirements, "2017-09-18"));
+        assert!(!release_requirements_match(&requirements, "2017-09-19"));
         // 版本清单给的是完整时间戳。
-        assert!(available_on("2014-02-26T09:00:00+00:00"));
+        assert!(release_requirements_match(
+            &requirements,
+            "2014-02-26T09:00:00+00:00"
+        ));
     }
 
     #[test]
@@ -521,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn the_patch_keeps_the_template_shaped_libraries() {
+    fn the_patch_keeps_the_template_shaped_libraries_and_concrete_requirements() {
         let data = installer_data().unwrap();
         let target = Target {
             lwjgl: "2.9.1".to_string(),
@@ -529,10 +560,41 @@ mod tests {
             inputs: Vec::new(),
             outputs: data.targets["2.9.1"].outputs.clone(),
         };
-        let patch = patch_for(&target);
+        let base: VersionJson = serde_json::from_value(serde_json::json!({
+            "id": "1.7.10",
+            "libraries": [{"name": "org.lwjgl.lwjgl:lwjgl:2.9.1"}]
+        }))
+        .unwrap();
+        let requires = concrete_requirements(&base).unwrap();
+        let patch = patch_for(&target, &requires);
         assert_eq!(patch.id, "lwjgl2-ime-fix");
         assert_eq!(patch.name, "LWJGL2 IME Fix");
         assert_eq!(patch.version, PATCH_VERSION);
         assert_eq!(patch.libraries.len(), target.outputs.len());
+        assert_eq!(
+            patch.requires,
+            vec![
+                PatchRequirement::minecraft_equals("1.7.10"),
+                PatchRequirement::library(
+                    "org.lwjgl.lwjgl:lwjgl",
+                    Some(VersionConstraint::exact("2.9.1"))
+                ),
+            ]
+        );
+
+        let modern: VersionJson = serde_json::from_value(serde_json::json!({
+            "id": "1.8.9",
+            "libraries": [{"name": "org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209"}]
+        }))
+        .unwrap();
+        let modern_requires = concrete_requirements(&modern).unwrap();
+        assert_ne!(requires, modern_requires);
+        assert_eq!(
+            modern_requires.last(),
+            Some(&PatchRequirement::library(
+                "org.lwjgl.lwjgl:lwjgl",
+                Some(VersionConstraint::exact("2.9.4-nightly-20150209"))
+            ))
+        );
     }
 }

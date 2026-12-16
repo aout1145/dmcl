@@ -827,6 +827,7 @@ dependencies = [
  "dmcl-game",
  "dmcl-java",
  "dmcl-mcmeta",
+ "dmcl-mcpatch",
  "dmcl-task",
  "libc",
  "serde_json",
@@ -869,7 +870,9 @@ dependencies = [
  "dmcl-mcmeta",
  "serde",
  "serde_json",
+ "time",
  "tokio",
+ "version-compare",
 ]
 
 [[package]]

@@ -47,6 +47,7 @@ pub(crate) fn add_forge_install(
     client_jar: Handle<()>,
     previous: Handle<ResolvedVersion>,
     version_name: String,
+    mc_version: String,
     forge_version: String,
 ) -> Handle<VersionJsonPatch> {
     let installer = forge_installer(&forge_version);
@@ -78,7 +79,8 @@ pub(crate) fn add_forge_install(
             let forge_version = forge_version.clone();
             move |installer: Arc<Installer>, ctx: TaskContext| {
                 let forge_version = forge_version.clone();
-                async move { parse_installer(&installer, &forge_version, &ctx).await }
+                let mc_version = mc_version.clone();
+                async move { parse_installer(&installer, &mc_version, &forge_version, &ctx).await }
             }
         }),
     );
@@ -217,6 +219,7 @@ fn forge_installer(version: &str) -> Installer {
 /// 解析安装器里的档案与自带版本 JSON，产出后续阶段使用的自有数据。
 async fn parse_installer(
     installer: &Installer,
+    mc_version: &str,
     forge_version: &str,
     ctx: &TaskContext,
 ) -> Result<InstallerPlan> {
@@ -252,7 +255,12 @@ async fn parse_installer(
         (Vec::new(), BTreeMap::new(), Vec::new())
     };
     let installer_json = read_installer_version_json(&mut zip)?;
-    let patch = installer_patch(LoaderKind::Forge, forge_version, &installer_json);
+    let patch = installer_patch(
+        LoaderKind::Forge,
+        forge_version,
+        mc_version,
+        &installer_json,
+    );
     ctx.log(format!(
         "Forge {forge_version}：{} 个 processor",
         processors.len()

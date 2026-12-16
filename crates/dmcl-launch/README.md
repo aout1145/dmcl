@@ -2,10 +2,10 @@
 
 Java 选择、命令行生成、启动与状态监控。
 
-在 workspace 内依赖 `dmcl-account`、`dmcl-game`、`dmcl-java`、`dmcl-mcmeta` 和
-`dmcl-task`。它**不依赖 `dmcl-install`**，也**不读全局配置**：账户来源、版本引用、Java
-解析器、JVM 兼容性、文件完整性、内存偏好、窗口 / 快速游玩 / 附加参数、进程工作目录、
-优先级与显卡偏好全部由调用者传入。
+在 workspace 内依赖 `dmcl-account`、`dmcl-game`、`dmcl-java`、`dmcl-mcmeta`、
+`dmcl-mcpatch` 和 `dmcl-task`。它**不依赖 `dmcl-install`**，也**不读全局配置**：账户来源、
+版本引用、Java 解析器、JVM 兼容性、文件完整性、内存偏好、窗口 / 快速游玩 / 附加参数、
+进程工作目录、优先级与显卡偏好全部由调用者传入。
 
 ## 模块布局
 
@@ -85,7 +85,8 @@ nice 需要权限，没有权限时保持当前优先级启动。
 `dmcl_game::check_integrity` 负责，**是否修复交给调用者**。需要「缺了就补」的一站式流程时，
 用 `launch_chain`：它先取得实例锁，再按「检查游戏完整性 → 登录 → 启动」组织任务图，文件
 检查与 Java 选择可以并行，natives 同时依赖二者；登录等到文件与 natives 都完成后再进行，
-避免在线会话在长时间下载中过期。整张图共享一个 `DownloadContext`。
+避免在线会话在长时间下载中过期。整张图共享一个 `DownloadContext`。读取版本后还会校验
+`dmcl-patches` 的依赖声明，有问题时通过任务警告让用户确认是否继续启动。
 
 `LaunchChainOptions.game_integrity` 决定这条链对文件缺失的处理：忽略直接跳过检查；仅检查
 列出缺失项、等用户确认后继续，不补全；检查并补全在缺失时下载修复。只有检查并补全会下载

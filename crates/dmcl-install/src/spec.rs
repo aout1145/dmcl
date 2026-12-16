@@ -11,7 +11,9 @@ use dmcl_game::{
 };
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mcmeta::os::{Arch, Os};
-use dmcl_mcpatch::{VersionJson, VersionJsonPatch};
+use dmcl_mcpatch::{
+    check_and_order_patches, PatchDependencyView, PatchRequirement, VersionJson, VersionJsonPatch,
+};
 use dmcl_task::{task_fn, Task, TaskContext, TaskGraph, TaskGraphBuilder};
 use sanitize_filename::{is_sanitized_with_options, OptionsForCheck};
 
@@ -21,7 +23,10 @@ use crate::loader::forge::add_forge_install;
 use crate::loader::neoforge::add_neoforge_install;
 use crate::loader::optifine::add_optifine_install;
 use crate::options::InstallOptions;
-use crate::patch::{default_builtin_patches, BuiltinPatch, BuiltinPatchContext};
+use crate::patch::{
+    default_builtin_patches, issues_to_error, select_patches, validate_patch_metas, BuiltinPatch,
+    BuiltinPatchContext, InstallPatchScope,
+};
 use crate::vanilla::download_vanilla;
 
 /// 一种模组加载器，或叠加在原版 / Forge 上的 OptiFine。
@@ -54,23 +59,47 @@ impl LoaderKind {
         }
     }
 
-    /// 冲突组：共享任意一组的加载器不能同时安装。
-    ///
-    /// Forge / Fabric / NeoForge 同属 `"loader"`；Fabric / NeoForge 又与 OptiFine 同属
-    /// `"optifine"`。因此 Forge 可以和 OptiFine 叠加，而 Fabric / NeoForge 与其它加载器冲突。
-    pub fn conflict_groups(self) -> &'static [&'static str] {
-        match self {
-            LoaderKind::Forge => &["loader"],
-            LoaderKind::Fabric | LoaderKind::NeoForge => &["loader", "optifine"],
-            LoaderKind::OptiFine => &["optifine"],
+    /// 加载器对 Minecraft 版本的适用性要求：只要求不早于加载器支持的最早发布时间；
+    /// OptiFine 搭配 Forge 时还要求 Forge 补丁。
+    pub fn applicability_requirements(self, has_forge: bool) -> Vec<PatchRequirement> {
+        let mut requires = vec![PatchRequirement::minecraft_release(
+            Some(crate::support::format_date(self.supported_since())),
+            None::<&str>,
+        )];
+        if self == LoaderKind::OptiFine && has_forge {
+            requires.push(PatchRequirement::patch("forge", None));
         }
+        requires
+    }
+
+    /// 生成该加载器 patch 时写入的具体依赖：只针对这个 Minecraft 版本。
+    pub fn patch_requirements(self, mc_version: &str) -> Vec<PatchRequirement> {
+        vec![PatchRequirement::minecraft_equals(mc_version)]
+    }
+
+    /// 与其他加载器的冲突 id。
+    ///
+    /// Forge 可以和 OptiFine 叠加；Fabric / NeoForge 与其它加载器及 OptiFine 冲突。
+    fn conflict_ids(self) -> &'static [&'static str] {
+        match self {
+            LoaderKind::Forge => &["fabric", "neoforge"],
+            LoaderKind::Fabric => &["forge", "neoforge", "optifine"],
+            LoaderKind::NeoForge => &["forge", "fabric", "optifine"],
+            LoaderKind::OptiFine => &["fabric", "neoforge"],
+        }
+    }
+
+    /// 与其他加载器的冲突声明。
+    pub fn patch_conflicts(self) -> Vec<PatchRequirement> {
+        self.conflict_ids()
+            .iter()
+            .map(|id| PatchRequirement::patch(*id, None))
+            .collect()
     }
 
     /// 两个加载器是否不能同时安装。
     pub fn conflicts_with(self, other: Self) -> bool {
-        self.conflict_groups()
-            .iter()
-            .any(|group| other.conflict_groups().contains(group))
+        self.conflict_ids().contains(&other.as_str())
     }
 
     /// patch 的 `id` 字段 → 加载器；不是已知加载器时返回 `None`。
@@ -459,6 +488,14 @@ fn finish_step(version_name: String) -> impl Task<FinishInput, InstallOutcome> +
                         .iter()
                         .filter_map(|patch| patch.as_ref().clone()),
                 );
+                let views: Vec<PatchDependencyView<'_>> =
+                    patches.iter().map(PatchDependencyView::from).collect();
+                let order =
+                    check_and_order_patches(&version.json, &views).map_err(issues_to_error)?;
+                let patches: Vec<VersionJsonPatch> = order
+                    .into_iter()
+                    .map(|index| patches[index].clone())
+                    .collect();
                 let mut document = VersionJson {
                     version: version.json.clone(),
                     patches: Vec::new(),
@@ -483,6 +520,36 @@ pub(crate) fn finish_version_json(document: &mut VersionJson, version_name: &str
     document.version.jar = Some(version_name.to_string());
 }
 
+/// 安装请求里的加载器版本 → 写入版本 patch 的版本号。
+///
+/// OptiFine 需要补 Minecraft 前缀；其余加载器直接使用请求里的版本。
+pub(crate) fn loader_patch_version(kind: LoaderKind, mc_version: &str, version: &str) -> String {
+    match kind {
+        LoaderKind::OptiFine => format!("{mc_version}_{version}"),
+        _ => version.to_string(),
+    }
+}
+
+/// 安装图里统一检查加载器与内置补丁的依赖、冲突和顺序。
+type ValidateSpecInput = Arc<ResolvedVersion>;
+type ValidateSpecOutput = ResolvedVersion;
+
+fn validate_install_spec_step(
+    scope: InstallPatchScope,
+) -> impl Task<ValidateSpecInput, ValidateSpecOutput> + 'static {
+    task_fn(move |version: Arc<ResolvedVersion>, _ctx: TaskContext| {
+        let scope = scope.clone();
+        async move {
+            let entries = scope.entries(&version.json);
+            let (included, _) = select_patches(&version.json, &entries);
+            if let Err(issues) = validate_patch_metas(&version.json, &included) {
+                return Err(issues_to_error(issues));
+            }
+            Ok((*version).clone())
+        }
+    })
+}
+
 /// 完整的安装任务图：获取版本元数据 → 下载游戏文件 / 安装加载器 → 完成。
 ///
 /// 显示上分为 `获取版本元数据`、`下载游戏文件`、每个加载器一个 `安装 X`，最后是
@@ -497,7 +564,8 @@ pub(crate) fn finish_version_json(document: &mut VersionJson, version_name: &str
 /// 时直接报错（不会碰已有版本），只有占用成功后才会登记回滚动作，之后任何一步失败或被
 /// 取消，都会删掉本次新建的版本目录，不留下半装的版本。
 pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGraph<InstallOutcome> {
-    // 加载器的先后顺序由调用方决定；这里不额外调整顺序或检查组合兼容性。
+    // 加载器请求的先后顺序由调用方决定；取得原版版本 JSON 后统一校验依赖与冲突，
+    // 写盘前再按依赖顺序应用 patch。
     let mut builder = TaskGraphBuilder::new(format!("安装 {}", spec.version_name));
     let downloads = options.game.download_context(builder.progress());
 
@@ -525,28 +593,39 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
         created.clone(),
         vanilla_metadata_step(options.clone(), spec.version_id.clone()),
     );
+    let patch_scope = InstallPatchScope {
+        mc_version: spec.version_id.clone(),
+        loaders: spec.loaders.clone(),
+        builtins: spec.builtin_patches.clone(),
+    };
+    let validated = builder.add(
+        metadata_step,
+        "检查补丁依赖",
+        resolved,
+        validate_install_spec_step(patch_scope.clone()),
+    );
     let client_jar = builder.add(
         download_step,
         "下载版本 jar",
-        resolved.clone(),
+        validated.clone(),
         download_client_jar_step(options.clone(), downloads.clone()),
     );
     let assets = builder.add(
         download_step,
         "下载资源",
-        resolved.clone(),
+        validated.clone(),
         download_assets_step(options.clone(), downloads.clone()),
     );
     let libraries = builder.add(
         download_step,
         "下载原版依赖库",
-        resolved.clone(),
+        validated.clone(),
         download_libraries_step(options.clone(), downloads.clone()),
     );
     let natives = builder.add(
         download_step,
         "下载 natives",
-        resolved.clone(),
+        validated.clone(),
         download_natives_step(options.clone(), downloads.clone()),
     );
 
@@ -568,7 +647,7 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
                 step,
                 options.clone(),
                 downloads.clone(),
-                resolved.clone(),
+                validated.clone(),
                 mc_version,
                 loader_version,
             ),
@@ -577,7 +656,7 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
                 step,
                 options.clone(),
                 downloads.clone(),
-                resolved.clone(),
+                validated.clone(),
                 mc_version,
                 loader_version,
                 has_forge,
@@ -590,8 +669,9 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
                 created.clone(),
                 libraries.clone(),
                 client_jar.clone(),
-                resolved.clone(),
+                validated.clone(),
                 version_name,
+                mc_version,
                 loader_version,
             ),
             LoaderKind::NeoForge => add_neoforge_install(
@@ -602,8 +682,9 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
                 created.clone(),
                 libraries.clone(),
                 client_jar.clone(),
-                resolved.clone(),
+                validated.clone(),
                 version_name,
+                mc_version,
                 loader_version,
             ),
         };
@@ -621,11 +702,12 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
                 downloads: downloads.clone(),
             },
             request.optional,
+            patch_scope.clone(),
         );
         let patch = builder.add(
             step,
             format!("安装 {}", builtin.name),
-            resolved.clone(),
+            validated.clone(),
             task,
         );
         builtin_patches.push(patch);
@@ -636,7 +718,7 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
         finish,
         "写入版本 JSON",
         (
-            resolved,
+            validated,
             patches,
             builtin_patches,
             client_jar,

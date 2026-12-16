@@ -68,8 +68,18 @@ impl ReadVersionTask {
 
 #[async_trait::async_trait]
 impl Task<Arc<InstanceLock>, ResolvedVersion> for ReadVersionTask {
-    async fn run(&self, _lock: Arc<InstanceLock>, _ctx: TaskContext) -> Result<ResolvedVersion> {
-        resolve_version(&self.version).await
+    async fn run(&self, _lock: Arc<InstanceLock>, ctx: TaskContext) -> Result<ResolvedVersion> {
+        let resolved = resolve_version(&self.version).await?;
+        let document = dmcl_mcpatch::VersionJson {
+            version: resolved.json.clone(),
+            patches: resolved.patches.clone(),
+        };
+        let issues = dmcl_mcpatch::check_document_patches(&document);
+        if !issues.is_empty() {
+            ctx.confirm(format!("实例的补丁依赖存在问题：\n{}", issues.join("\n")))
+                .await?;
+        }
+        Ok(resolved)
     }
 }
 

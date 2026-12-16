@@ -12,6 +12,7 @@ dmcl-task.workspace = true
 dmcl-mcmeta.workspace = true
 dmcl-game.workspace = true
 dmcl-java.workspace = true
+dmcl-mcpatch.workspace = true
 dmcl-download.workspace = true
 dmcl-account.workspace = true
 

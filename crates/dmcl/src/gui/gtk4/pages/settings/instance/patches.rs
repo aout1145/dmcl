@@ -2,9 +2,10 @@
 //! 用户补丁，支持拖动排序、开关内置补丁、导入 / 移除 JSON 补丁，点「应用」统一重建版本
 //! JSON。
 //!
-//! 第一行 Minecraft 固定不可拖动；其余行通过 [`drag_list`] 调整顺序。列表内容来自版本
-//! JSON 的 `dmcl-patches`，开关与顺序的改动先在页面内累积，点「应用」时交给
-//! [`dmcl_install::update_patches_task`] 按顺序重放并写盘。
+//! 第一行 Minecraft 固定不可拖动；其余行通过 [`drag_list`] 调整顺序，补丁间依赖只约束
+//! 相对先后，违反依赖顺序的拖动会被忽略。列表内容来自版本 JSON 的 `dmcl-patches`，开关与
+//! 顺序的改动先在页面内累积，点「应用」时交给 [`dmcl_install::update_patches_task`] 按顺序
+//! 重放并写盘。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -135,6 +136,19 @@ impl PatchItem {
             Self::User { patch } => Some(PatchRequest::Patch(patch.clone())),
         }
     }
+
+    /// 这一项声明依赖的其他补丁 id；只关心补丁间依赖。
+    fn dependency_ids(&self, has_forge: bool) -> Vec<String> {
+        let requirements = match self {
+            Self::Loader { kind, .. } => kind.applicability_requirements(has_forge),
+            Self::Builtin { patch, .. } => patch.requirements(),
+            Self::User { patch } => patch.requires.clone(),
+        };
+        requirements
+            .into_iter()
+            .filter_map(|requirement| requirement.patch_id().map(str::to_string))
+            .collect()
+    }
 }
 
 /// 列表行尾的动作控件。
@@ -175,7 +189,7 @@ fn build_items(state: &PatchState) -> Vec<PatchItem> {
                 version,
             });
         } else if let Some(builtin) = builtin_patch(&patch.id) {
-            if !(builtin.applies)(&state.base) {
+            if !builtin.applies_to_base(&state.base) {
                 continue;
             }
             present_builtins.insert(builtin.id);
@@ -196,7 +210,9 @@ fn build_items(state: &PatchState) -> Vec<PatchItem> {
         .unwrap_or(items.len());
     let missing: Vec<PatchItem> = builtin_patches()
         .iter()
-        .filter(|builtin| (builtin.applies)(&state.base) && !present_builtins.contains(builtin.id))
+        .filter(|builtin| {
+            builtin.applies_to_base(&state.base) && !present_builtins.contains(builtin.id)
+        })
         .map(|builtin| PatchItem::Builtin {
             patch: builtin,
             enabled: false,
@@ -210,7 +226,7 @@ fn build_items(state: &PatchState) -> Vec<PatchItem> {
 
 /// 历史里不再适用的内置补丁：页面隐藏，应用时会从目标列表里移除。
 fn is_removed_builtin(patch: &VersionJsonPatch, state: &PatchState) -> bool {
-    builtin_patch(&patch.id).is_some_and(|builtin| !(builtin.applies)(&state.base))
+    builtin_patch(&patch.id).is_some_and(|builtin| !builtin.applies_to_base(&state.base))
 }
 
 /// 页面视角下的已保存补丁：隐藏不再适用的内置补丁，避免刚打开就显示为未应用。
@@ -255,6 +271,35 @@ fn is_dirty(items: &[PatchItem], saved_patches: &[VersionJsonPatch]) -> bool {
             .any(|(item, saved)| !matches_saved(item, saved))
 }
 
+/// 当前启用补丁的顺序是否满足补丁间依赖：被依赖项必须排在依赖者之前。
+fn dependency_order_valid(items: &[PatchItem]) -> bool {
+    let has_forge = items.iter().any(|item| {
+        item.enabled()
+            && matches!(
+                item,
+                PatchItem::Loader {
+                    kind: LoaderKind::Forge,
+                    ..
+                }
+            )
+    });
+    let enabled: Vec<&PatchItem> = items.iter().filter(|item| item.enabled()).collect();
+    for (position, item) in enabled.iter().enumerate() {
+        for dependency in item.dependency_ids(has_forge) {
+            let Some(target) = enabled
+                .iter()
+                .position(|other| other.key().eq_ignore_ascii_case(&dependency))
+            else {
+                continue;
+            };
+            if target >= position {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn move_item(items: &mut Vec<PatchItem>, mv: drag_list::DragMove) {
     let Some(from) = items.iter().position(|item| item.key() == mv.from) else {
         return;
@@ -268,6 +313,10 @@ fn move_item(items: &mut Vec<PatchItem>, mv: drag_list::DragMove) {
     }
     let item = items.remove(from);
     items.insert(to, item);
+    if !dependency_order_valid(items) {
+        let item = items.remove(to);
+        items.insert(from, item);
+    }
 }
 
 fn add_user_patch(items: &mut Vec<PatchItem>, patch: VersionJsonPatch) -> Result<(), String> {
@@ -277,6 +326,9 @@ fn add_user_patch(items: &mut Vec<PatchItem>, patch: VersionJsonPatch) -> Result
     if patch.name.trim().is_empty() {
         return Err("补丁缺少名称（name）。".to_string());
     }
+    patch
+        .validate_requirements()
+        .map_err(|err| format!("{err:#}"))?;
     if is_reserved_patch_id(&patch.id) {
         return Err(format!("补丁 id「{}」是保留标识。", patch.id));
     }
@@ -845,6 +897,7 @@ mod tests {
     fn supported_state(patches: Vec<VersionJsonPatch>) -> PatchState {
         let base: VanillaJson = serde_json::from_value(json!({
             "id": "1.8.9",
+            "releaseTime": "2015-12-09T10:00:00+00:00",
             "libraries": [{"name": "org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209"}]
         }))
         .unwrap();
@@ -1012,5 +1065,83 @@ mod tests {
             patch(json!({"id": "no-name", "name": " ", "version": "1"}))
         )
         .is_err());
+    }
+
+    #[test]
+    fn patch_dependencies_only_lock_relative_order() {
+        let mut items: Vec<PatchItem> = [
+            json!({"id": "base", "name": "Base", "version": "1"}),
+            json!({"id": "dependent", "name": "Dependent", "version": "1",
+                   "requires": [{"kind": "patch", "id": "base"}]}),
+            json!({"id": "other", "name": "Other", "version": "1"}),
+        ]
+        .into_iter()
+        .map(|value| PatchItem::User {
+            patch: Box::new(patch(value)),
+        })
+        .collect();
+        assert!(dependency_order_valid(&items));
+        let keys = |items: &[PatchItem]| -> Vec<String> {
+            items.iter().map(|item| item.key().to_string()).collect()
+        };
+
+        // 依赖者可以在保持被依赖项在前的范围内移动。
+        move_item(
+            &mut items,
+            drag_list::DragMove {
+                from: "dependent".to_string(),
+                target: "other".to_string(),
+                after: true,
+            },
+        );
+        assert_eq!(keys(&items), ["base", "other", "dependent"]);
+
+        // 把被依赖项拖到依赖者之后会破坏相对顺序，忽略这次移动。
+        move_item(
+            &mut items,
+            drag_list::DragMove {
+                from: "base".to_string(),
+                target: "dependent".to_string(),
+                after: true,
+            },
+        );
+        assert_eq!(keys(&items), ["base", "other", "dependent"]);
+
+        // 无关补丁可以自由移动。
+        move_item(
+            &mut items,
+            drag_list::DragMove {
+                from: "other".to_string(),
+                target: "base".to_string(),
+                after: false,
+            },
+        );
+        assert_eq!(keys(&items), ["other", "base", "dependent"]);
+    }
+
+    #[test]
+    fn optifine_must_stay_after_forge() {
+        let state = supported_state(vec![
+            patch(json!({"id": "forge", "name": "Forge", "version": "1.8.9-11.15.1.2318"})),
+            patch(json!({"id": "optifine", "name": "OptiFine", "version": "1.8.9_HD_U_H6"})),
+        ]);
+        let mut items = build_items(&state);
+        assert!(dependency_order_valid(&items));
+        let before: Vec<String> = items.iter().map(|item| item.key().to_string()).collect();
+        assert!(
+            before.iter().position(|id| id == "forge")
+                < before.iter().position(|id| id == "optifine")
+        );
+
+        move_item(
+            &mut items,
+            drag_list::DragMove {
+                from: "optifine".to_string(),
+                target: "forge".to_string(),
+                after: false,
+            },
+        );
+        let after: Vec<String> = items.iter().map(|item| item.key().to_string()).collect();
+        assert_eq!(before, after);
     }
 }

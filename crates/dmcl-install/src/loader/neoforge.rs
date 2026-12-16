@@ -44,6 +44,7 @@ pub(crate) fn add_neoforge_install(
     client_jar: Handle<()>,
     previous: Handle<ResolvedVersion>,
     version_name: String,
+    mc_version: String,
     neoforge_version: String,
 ) -> Handle<VersionJsonPatch> {
     let installer = neoforge_installer(&neoforge_version);
@@ -67,18 +68,22 @@ pub(crate) fn add_neoforge_install(
         }),
     );
 
-    let plan = builder.add(
-        step,
-        "解析安装器",
-        downloaded,
-        task_fn({
-            let neoforge_version = neoforge_version.clone();
-            move |installer: Arc<Installer>, ctx: TaskContext| {
+    let plan =
+        builder.add(
+            step,
+            "解析安装器",
+            downloaded,
+            task_fn({
                 let neoforge_version = neoforge_version.clone();
-                async move { parse_installer(&installer, &neoforge_version, &ctx).await }
-            }
-        }),
-    );
+                move |installer: Arc<Installer>, ctx: TaskContext| {
+                    let neoforge_version = neoforge_version.clone();
+                    let mc_version = mc_version.clone();
+                    async move {
+                        parse_installer(&installer, &mc_version, &neoforge_version, &ctx).await
+                    }
+                }
+            }),
+        );
 
     let extracted = builder.add(
         step,
@@ -212,6 +217,7 @@ fn neoforge_installer(version: &str) -> Installer {
 /// 解析安装器里的档案与自带版本 JSON，产出后续阶段使用的自有数据。
 async fn parse_installer(
     installer: &Installer,
+    mc_version: &str,
     neoforge_version: &str,
     ctx: &TaskContext,
 ) -> Result<InstallerPlan> {
@@ -240,7 +246,12 @@ async fn parse_installer(
         None
     };
     let installer_json = read_installer_version_json(&mut zip)?;
-    let patch = installer_patch(LoaderKind::NeoForge, neoforge_version, &installer_json);
+    let patch = installer_patch(
+        LoaderKind::NeoForge,
+        neoforge_version,
+        mc_version,
+        &installer_json,
+    );
     ctx.log(format!(
         "NeoForge {neoforge_version}：{} 个 processor",
         profile.processors.len()

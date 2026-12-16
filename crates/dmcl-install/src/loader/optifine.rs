@@ -11,7 +11,7 @@ use dmcl_mcmeta::layout::libraries_dir;
 use dmcl_mcmeta::maven::lib_name_to_path;
 use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mcmeta::vanilla::{maven_library_url, Library};
-use dmcl_mcpatch::VersionJsonPatch;
+use dmcl_mcpatch::{parse_release_date, PatchRequirement, VersionJsonPatch};
 use dmcl_task::{task_fn, Handle, StepId, TaskContext, TaskGraphBuilder};
 use time::macros::date;
 use time::Date;
@@ -20,7 +20,6 @@ use crate::archive::{has_entry, open_archive, read_entry};
 use crate::io::write_safe;
 use crate::options::InstallOptions;
 use crate::spec::LoaderKind;
-use crate::support::parse_release_date;
 
 /// OptiFine 的库坐标前缀。
 const OPTIFINE_LIBRARY: &str = "optifine:OptiFine";
@@ -62,6 +61,27 @@ pub struct OptifineFiles {
     pub forge: ForgeMode,
 }
 
+/// OptiFine 生成 patch 时写入的具体依赖：精确 Minecraft 版本；有 Forge 时还要求 Forge。
+pub(crate) fn optifine_patch_requirements(
+    mc_version: &str,
+    has_forge: bool,
+) -> Vec<PatchRequirement> {
+    let mut requires = LoaderKind::OptiFine.patch_requirements(mc_version);
+    if has_forge {
+        requires.push(PatchRequirement::patch("forge", None));
+    }
+    requires
+}
+
+/// OptiFine 的冲突声明：没有配套 Forge 的 OptiFine 补丁与 Forge 冲突。
+pub(crate) fn optifine_conflicts(has_forge: bool) -> Vec<PatchRequirement> {
+    let mut conflicts = LoaderKind::OptiFine.patch_conflicts();
+    if !has_forge {
+        conflicts.push(PatchRequirement::patch("forge", None));
+    }
+    conflicts
+}
+
 /// 往安装图里追加 OptiFine：先下载 jar，再生成 patch。
 ///
 /// 「下载 OptiFine」依赖版本列表、原版版本 JSON（判断 Forge 处于哪个时代）与共享的
@@ -82,6 +102,7 @@ pub(crate) fn add_optifine_install(
         "下载 OptiFine",
         version,
         task_fn({
+            let mc_version = mc_version.clone();
             move |version: Arc<ResolvedVersion>, ctx: TaskContext| {
                 let options = options.clone();
                 let downloads = downloads.clone();
@@ -107,13 +128,15 @@ pub(crate) fn add_optifine_install(
         step,
         "生成 patch",
         files,
-        task_fn(
-            move |files: Arc<OptifineFiles>, ctx: TaskContext| async move {
-                let patch = install_optifine(&files)?;
+        task_fn(move |files: Arc<OptifineFiles>, ctx: TaskContext| {
+            let requires = optifine_patch_requirements(&mc_version, has_forge);
+            let conflicts = optifine_conflicts(has_forge);
+            async move {
+                let patch = install_optifine(&files, &requires, &conflicts)?;
                 ctx.log(format!("已生成 OptiFine {} patch", patch.version));
                 Ok(patch)
-            },
-        ),
+            }
+        }),
     )
 }
 
@@ -302,7 +325,11 @@ fn ensure_transformation_service(
 /// * Forge 1.18+：不支持自动安装，直接报错。
 ///
 /// 真正的合并与写盘由安装图最后的「完成」步骤统一处理。
-pub fn install_optifine(files: &OptifineFiles) -> Result<VersionJsonPatch> {
+pub fn install_optifine(
+    files: &OptifineFiles,
+    requires: &[PatchRequirement],
+    conflicts: &[PatchRequirement],
+) -> Result<VersionJsonPatch> {
     let mut libraries = vec![Library {
         name: format!("{OPTIFINE_LIBRARY}:{}", files.library_version),
         ..Default::default()
@@ -347,6 +374,8 @@ pub fn install_optifine(files: &OptifineFiles) -> Result<VersionJsonPatch> {
         kind: None,
         release_time: None,
         arguments: None,
+        requires: requires.to_vec(),
+        conflicts: conflicts.to_vec(),
         extra: JsonMap::new(),
     })
 }
@@ -583,7 +612,17 @@ mod tests {
             forge: ForgeMode::None,
         };
 
-        let patch = install_optifine(&files).unwrap();
+        let patch = install_optifine(
+            &files,
+            &optifine_patch_requirements("1.19", files.forge != ForgeMode::None),
+            &optifine_conflicts(files.forge != ForgeMode::None),
+        )
+        .unwrap();
+        assert_eq!(
+            patch.requires,
+            vec![dmcl_mcpatch::PatchRequirement::minecraft_equals("1.19")]
+        );
+        assert!(dmcl_mcpatch::requires_patch(&patch.conflicts, "forge"));
         json.apply_patch(&patch).unwrap();
 
         assert_eq!(
@@ -629,7 +668,12 @@ mod tests {
             forge: ForgeMode::None,
         };
 
-        let patch = install_optifine(&files).unwrap();
+        let patch = install_optifine(
+            &files,
+            &optifine_patch_requirements("1.12.2", files.forge != ForgeMode::None),
+            &optifine_conflicts(files.forge != ForgeMode::None),
+        )
+        .unwrap();
         json.apply_patch(&patch).unwrap();
 
         assert_eq!(
@@ -664,7 +708,14 @@ mod tests {
             forge: ForgeMode::Launchwrapper,
         };
 
-        let patch = install_optifine(&files).unwrap();
+        let patch = install_optifine(
+            &files,
+            &optifine_patch_requirements("1.12.2", files.forge != ForgeMode::None),
+            &optifine_conflicts(files.forge != ForgeMode::None),
+        )
+        .unwrap();
+        assert!(dmcl_mcpatch::requires_patch(&patch.requires, "forge"));
+        assert!(!dmcl_mcpatch::requires_patch(&patch.conflicts, "forge"));
         json.apply_patch(&patch).unwrap();
 
         assert_eq!(
@@ -698,7 +749,12 @@ mod tests {
             forge: ForgeMode::ModlauncherClasspath,
         };
 
-        let patch = install_optifine(&files).unwrap();
+        let patch = install_optifine(
+            &files,
+            &optifine_patch_requirements("1.16.5", files.forge != ForgeMode::None),
+            &optifine_conflicts(files.forge != ForgeMode::None),
+        )
+        .unwrap();
         json.apply_patch(&patch).unwrap();
 
         assert_eq!(
@@ -736,6 +792,11 @@ mod tests {
             forge: ForgeMode::ModlauncherModuleLayer,
         };
 
-        assert!(install_optifine(&files).is_err());
+        assert!(install_optifine(
+            &files,
+            &optifine_patch_requirements("1.18.2", true),
+            &optifine_conflicts(true),
+        )
+        .is_err());
     }
 }

@@ -30,9 +30,9 @@ versions.rs   Minecraft 版本清单的取数器与 VersionItem 适配
 - **加载器显示范围**：没选 MC 版本时所有行隐藏；选中后按 `LoaderKind::availability`
   （只看版本发布时间）决定：不支持的隐藏，支持但不能自动安装的保留并置灰，只有能自动
   安装的行才去取版本列表。1.6 之前的 Forge / OptiFine 属于后一种。
-- **加载器互斥**：`LoaderKind::conflict_groups` 用互斥组描述组合关系，两行共享任意组就
-  冲突。Forge 可与 OptiFine 叠加，Fabric / NeoForge 与两者都冲突；调整组合只改
-  `dmcl-install` 里的表。冲突行由公共的 `LoaderSelector` 禁用并提示「与 xx 冲突」。
+- **加载器互斥**：互斥关系来自 `dmcl-install` 的补丁元数据（`LoaderKind::patch_conflicts` /
+  `conflicts_with`）。Forge 可与 OptiFine 叠加，Fabric / NeoForge 与两者都冲突；调整组合
+  只改 `dmcl-install` 里的表。冲突行由公共的 `LoaderSelector` 禁用并提示「与 xx 冲突」。
 - **版本适配**：`versions.rs` 与公共加载器选择器里的纯函数把各数据源转成统一的
   `VersionItem`，负责最新 / 推荐徽标、MC 类型合并、Forge 展示版本与安装 id 的区分等。
   空列表是常态，走「无可用版本」而不是错误。

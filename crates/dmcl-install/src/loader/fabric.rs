@@ -43,7 +43,11 @@ pub async fn download_fabric_libraries(
 }
 
 /// 把 Fabric loader profile 转成要应用的 patch。
-pub fn fabric_patch(loader_version: &str, metadata: &VersionJson) -> VersionJsonPatch {
+pub fn fabric_patch(
+    loader_version: &str,
+    mc_version: &str,
+    metadata: &VersionJson,
+) -> VersionJsonPatch {
     VersionJsonPatch {
         id: LoaderKind::Fabric.as_str().to_string(),
         name: LoaderKind::Fabric.display_name().to_string(),
@@ -54,6 +58,8 @@ pub fn fabric_patch(loader_version: &str, metadata: &VersionJson) -> VersionJson
         kind: metadata.kind.clone(),
         release_time: metadata.release_time.clone(),
         arguments: metadata.arguments.clone(),
+        requires: LoaderKind::Fabric.patch_requirements(mc_version),
+        conflicts: LoaderKind::Fabric.patch_conflicts(),
         extra: JsonMap::new(),
     }
 }
@@ -75,6 +81,7 @@ pub(crate) fn add_fabric_install(
         task_fn({
             let options = options.clone();
             let loader_version = loader_version.clone();
+            let mc_version = mc_version.clone();
             move |_base: Arc<ResolvedVersion>, _ctx: TaskContext| {
                 let options = options.clone();
                 let mc_version = mc_version.clone();
@@ -113,8 +120,9 @@ pub(crate) fn add_fabric_install(
         task_fn(
             move |(metadata, _downloaded): (Arc<VersionJson>, Arc<()>), ctx: TaskContext| {
                 let loader_version = loader_version.clone();
+                let mc_version = mc_version.clone();
                 async move {
-                    let patch = fabric_patch(&loader_version, &metadata);
+                    let patch = fabric_patch(&loader_version, &mc_version, &metadata);
                     ctx.log(format!("已生成 Fabric {} patch", patch.version));
                     Ok(patch)
                 }
