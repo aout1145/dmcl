@@ -124,6 +124,9 @@ impl CustomPage {
             // 安装用 id（Forge 是 full_name）；label 只用于展示和自动命名。
             spec = spec.with_loader(kind, item.id);
         }
+        if let Some(release_time) = mc.detail.as_deref() {
+            spec = spec.with_default_builtin_patches(release_time);
+        }
         let options = {
             let config = self.config.read();
             config.install_options(config.download_source(), &self.root_path)

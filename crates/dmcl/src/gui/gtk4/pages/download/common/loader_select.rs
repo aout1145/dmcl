@@ -1,15 +1,13 @@
 //! 加载器选择器：安装页与实例设置页共用的加载器行。
 //!
 //! 每个 [`LoaderKind`] 一行 [`VersionSelect`]，取数与 `VersionItem` 适配在这里完成；
-//! 页面只负责设置 MC 上下文与行可用性、收集选择，并通过回调接收选择变化。中文输入补丁
-//! 也只有内置的一个版本，与其它加载器一样用下拉行。互斥冲突在内部按
-//! [`LoaderKind::conflicts_with`] 计算：冲突行禁用并显示对方名字。
+//! 页面只负责设置 MC 上下文与行可用性、收集选择，并通过回调接收选择变化。互斥冲突在
+//! 内部按 [`LoaderKind::conflicts_with`] 计算：冲突行禁用并显示对方名字。
 
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use dmcl_install::lwjgl2_ime_fix::PATCH_VERSION;
 use dmcl_install::{LoaderAvailability, LoaderKind};
 use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mirror::Source;
@@ -25,7 +23,6 @@ pub(crate) const LOADER_KINDS: &[LoaderKind] = &[
     LoaderKind::Fabric,
     LoaderKind::NeoForge,
     LoaderKind::OptiFine,
-    LoaderKind::Lwjgl2ImeFix,
 ];
 
 /// 当前 Minecraft 版本：id 作为加载器取数上下文，发布时间用于判断加载器可用性。
@@ -204,17 +201,6 @@ impl LoaderSelector {
     }
 }
 
-/// 中文输入补丁内置的版本条目。
-fn inputfix_item() -> VersionItem {
-    VersionItem {
-        id: PATCH_VERSION.to_string(),
-        label: PATCH_VERSION.to_string(),
-        kind: String::new(),
-        badges: Vec::new(),
-        detail: None,
-    }
-}
-
 /// 加载器下拉的 Init（取数器捕获下载源，按上下文取列表；行初始隐藏，由 MC 上下文决定）。
 fn loader_init(kind: LoaderKind, source: Source) -> VersionSelectInit {
     match kind {
@@ -286,16 +272,6 @@ fn loader_init(kind: LoaderKind, source: Source) -> VersionSelectInit {
                 KindChip::new("preview", "预览版", true),
             ],
             show_search: true,
-            allow_none: true,
-            initially_expanded: false,
-            initially_visible: false,
-        },
-        // 中文输入补丁只有启动器内置的一个版本。
-        LoaderKind::Lwjgl2ImeFix => VersionSelectInit {
-            title: format!("{} 版本", kind.display_name()),
-            fetch: fetcher(|_| async { Ok(vec![inputfix_item()]) }),
-            chips: Vec::new(),
-            show_search: false,
             allow_none: true,
             initially_expanded: false,
             initially_visible: false,

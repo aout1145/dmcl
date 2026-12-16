@@ -15,7 +15,7 @@ versions.rs   Minecraft 版本清单的取数器与 VersionItem 适配
 ## 装配
 
 `CustomPage` 由 `InstanceSummary`、Minecraft 的 `VersionSelect` 与公共的 `LoaderSelector`
-（Forge / Fabric / NeoForge / OptiFine / 中文输入补丁）组成。打开页面时从主页传入 `Shell`、
+（Forge / Fabric / NeoForge / OptiFine）组成。打开页面时从主页传入 `Shell`、
 该主页的根目录和已有分类拷贝；安装目标、实例是否已存在都只用这个 root。下载源与安装参数
 从全局共享配置现读，页面不持有 `Config` 副本。
 
@@ -27,7 +27,7 @@ versions.rs   Minecraft 版本清单的取数器与 VersionItem 适配
   草方块。用户改过名称 / 图标后不再自动覆盖。
 - **名称校验**：格式校验、`versions/<名称>` 冲突检查与按钮可用性都在 `InstanceSummary`
   内完成；最终的同名 / 非法名称仍由 `install_task` 把关。
-- **加载器显示范围**：没选 MC 版本时五行全部隐藏；选中后按 `LoaderKind::availability`
+- **加载器显示范围**：没选 MC 版本时所有行隐藏；选中后按 `LoaderKind::availability`
   （只看版本发布时间）决定：不支持的隐藏，支持但不能自动安装的保留并置灰，只有能自动
   安装的行才去取版本列表。1.6 之前的 Forge / OptiFine 属于后一种。
 - **加载器互斥**：`LoaderKind::conflict_groups` 用互斥组描述组合关系，两行共享任意组就
@@ -36,7 +36,8 @@ versions.rs   Minecraft 版本清单的取数器与 VersionItem 适配
 - **版本适配**：`versions.rs` 与公共加载器选择器里的纯函数把各数据源转成统一的
   `VersionItem`，负责最新 / 推荐徽标、MC 类型合并、Forge 展示版本与安装 id 的区分等。
   空列表是常态，走「无可用版本」而不是错误。
-- **安装**：点击安装后按装配态组 `InstallSpec`，用 `Shell` 跑 `install_task` 并弹出任务
-  对话框，页面立即关闭；任务结果在任务对话框里看。安装成功后写分类与自定义图标：分类非空
+- **安装**：点击安装后按装配态组 `InstallSpec`，并按所选 Minecraft 版本的发布时间启用
+  默认内置补丁（不占加载器行，例如可用的 LWJGL2 IME Fix）；用 `Shell` 跑 `install_task`
+  并弹出任务对话框，页面立即关闭；任务结果在任务对话框里看。安装成功后写分类与自定义图标：分类非空
   时写进该实例的 `dmcl.json`，自定义图片转成 `versions/<名称>/logo.png`；自动图标不落盘。
   失败 / 取消时安装链已回滚，分类和图标都不写。

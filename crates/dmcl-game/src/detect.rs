@@ -185,10 +185,10 @@ fn detect_patches(patches: &[Value]) -> DetectedVersion {
 
     let mut loaders = LoaderSet::default();
     for patch in &patches[1..] {
-        let Some(name) = patch.get("name").and_then(|value| value.as_str()) else {
+        let Some(id) = patch.get("id").and_then(|value| value.as_str()) else {
             continue;
         };
-        let Some(kind) = loader_kind(name) else {
+        let Some(kind) = loader_kind(id) else {
             continue;
         };
         let version = patch
@@ -206,8 +206,8 @@ fn detect_patches(patches: &[Value]) -> DetectedVersion {
     }
 }
 
-fn loader_kind(name: &str) -> Option<DetectedLoaderKind> {
-    match name.to_ascii_lowercase().as_str() {
+fn loader_kind(id: &str) -> Option<DetectedLoaderKind> {
+    match id.to_ascii_lowercase().as_str() {
         "fabric" => Some(DetectedLoaderKind::Fabric),
         "forge" => Some(DetectedLoaderKind::Forge),
         "neoforge" => Some(DetectedLoaderKind::NeoForge),
@@ -624,8 +624,8 @@ mod tests {
         let json = serde_json::json!({
             "dmcl-patches": [
                 {"id": "1.20.1"},
-                {"name": "forge", "version": "1.20.1-47.2.0"},
-                {"name": "optifine", "version": "1.20.1_HD_U_I6"}
+                {"id": "forge", "name": "Forge", "version": "1.20.1-47.2.0"},
+                {"id": "optifine", "name": "OptiFine", "version": "1.20.1_HD_U_I6"}
             ],
             "libraries": [{"name": "net.fabricmc:fabric-loader:0.15.0"}]
         });
@@ -658,8 +658,8 @@ mod tests {
         let json = serde_json::json!({
             "dmcl-patches": [
                 {"id": "1.20.1"},
-                {"name": "forge", "version": "1.20.1-47.2.0"},
-                {"name": "Forge", "version": "1.20.1-47.3.0"}
+                {"id": "forge", "name": "Forge", "version": "1.20.1-47.2.0"},
+                {"id": "Forge", "name": "Forge", "version": "1.20.1-47.3.0"}
             ]
         });
 

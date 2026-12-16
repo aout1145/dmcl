@@ -6,8 +6,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use dmcl_download::DownloadContext;
 use dmcl_game::{
-    download_planned, ensure_assets, ensure_client_jar, ensure_libraries, plan_native_jars,
-    resolve_version, ResolvedVersion, VersionRef,
+    download_planned, ensure_assets, ensure_client_jar, ensure_libraries, lock_instance_task,
+    plan_native_jars, resolve_version, InstanceLock, ResolvedVersion, VersionRef,
 };
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mcmeta::os::{Arch, Os};
@@ -18,21 +18,19 @@ use sanitize_filename::{is_sanitized_with_options, OptionsForCheck};
 use crate::io::write_json_safe;
 use crate::loader::fabric::add_fabric_install;
 use crate::loader::forge::add_forge_install;
-use crate::loader::lwjgl2_ime_fix::{add_lwjgl2_ime_fix_install, PATCH_VERSION as IME_FIX_VERSION};
 use crate::loader::neoforge::add_neoforge_install;
 use crate::loader::optifine::add_optifine_install;
 use crate::options::InstallOptions;
+use crate::patch::{default_builtin_patches, BuiltinPatch, BuiltinPatchContext};
 use crate::vanilla::download_vanilla;
 
-/// 一种模组加载器、叠加在原版 / Forge 上的 OptiFine，或 LWJGL 输入法修复。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 一种模组加载器，或叠加在原版 / Forge 上的 OptiFine。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LoaderKind {
     Fabric,
     Forge,
     NeoForge,
     OptiFine,
-    /// LWJGL 2.9.x 的中文输入补丁（界面名）；不是加载器，也不参与互斥。
-    Lwjgl2ImeFix,
 }
 
 impl LoaderKind {
@@ -43,7 +41,6 @@ impl LoaderKind {
             LoaderKind::Forge => "forge",
             LoaderKind::NeoForge => "neoforge",
             LoaderKind::OptiFine => "optifine",
-            LoaderKind::Lwjgl2ImeFix => "lwjgl2-ime-fix",
         }
     }
 
@@ -54,7 +51,6 @@ impl LoaderKind {
             LoaderKind::Forge => "Forge",
             LoaderKind::NeoForge => "NeoForge",
             LoaderKind::OptiFine => "OptiFine",
-            LoaderKind::Lwjgl2ImeFix => "中文输入补丁",
         }
     }
 
@@ -62,13 +58,11 @@ impl LoaderKind {
     ///
     /// Forge / Fabric / NeoForge 同属 `"loader"`；Fabric / NeoForge 又与 OptiFine 同属
     /// `"optifine"`。因此 Forge 可以和 OptiFine 叠加，而 Fabric / NeoForge 与其它加载器冲突。
-    /// 中文输入补丁只换 LWJGL，不和任何加载器冲突。
     pub fn conflict_groups(self) -> &'static [&'static str] {
         match self {
             LoaderKind::Forge => &["loader"],
             LoaderKind::Fabric | LoaderKind::NeoForge => &["loader", "optifine"],
             LoaderKind::OptiFine => &["optifine"],
-            LoaderKind::Lwjgl2ImeFix => &[],
         }
     }
 
@@ -79,14 +73,13 @@ impl LoaderKind {
             .any(|group| other.conflict_groups().contains(group))
     }
 
-    /// patch 的 `name` 字段 → 加载器；不是已知加载器时返回 `None`。
-    pub fn from_patch_name(name: &str) -> Option<Self> {
-        Some(match name.to_ascii_lowercase().as_str() {
+    /// patch 的 `id` 字段 → 加载器；不是已知加载器时返回 `None`。
+    pub fn from_patch_id(id: &str) -> Option<Self> {
+        Some(match id.to_ascii_lowercase().as_str() {
             "fabric" => LoaderKind::Fabric,
             "forge" => LoaderKind::Forge,
             "neoforge" => LoaderKind::NeoForge,
             "optifine" => LoaderKind::OptiFine,
-            "lwjgl2-ime-fix" => LoaderKind::Lwjgl2ImeFix,
             _ => return None,
         })
     }
@@ -106,6 +99,14 @@ pub struct LoaderRequest {
     pub version: String,
 }
 
+/// 要启用的一个内置补丁。
+#[derive(Debug, Clone, Copy)]
+pub struct BuiltinPatchRequest {
+    pub patch: &'static BuiltinPatch,
+    /// 安装失败时是否跳过并继续安装；只用于按发布时间默认启用的内置补丁。
+    pub optional: bool,
+}
+
 /// 一次安装的完整计划。
 #[derive(Debug, Clone)]
 pub struct InstallSpec {
@@ -115,6 +116,8 @@ pub struct InstallSpec {
     pub version_name: String,
     /// 额外要装的加载器，按顺序执行。
     pub loaders: Vec<LoaderRequest>,
+    /// 启用的内置补丁，按顺序追加在加载器之后应用；`optional` 决定失败时是否跳过。
+    pub builtin_patches: Vec<BuiltinPatchRequest>,
 }
 
 impl InstallSpec {
@@ -123,6 +126,7 @@ impl InstallSpec {
             version_id: version_id.into(),
             version_name: version_name.into(),
             loaders: Vec::new(),
+            builtin_patches: Vec::new(),
         }
     }
 
@@ -151,22 +155,49 @@ impl InstallSpec {
         self.with_loader(LoaderKind::OptiFine, version)
     }
 
-    /// 加上中文输入补丁；版本由目标版本里的 LWJGL 决定，安装请求里只带补丁版本。
-    pub fn with_inputfix(self) -> Self {
-        self.with_loader(LoaderKind::Lwjgl2ImeFix, IME_FIX_VERSION)
+    /// 启用一个内置补丁；同一个补丁只加入一次，且作为必须成功的显式启用。
+    pub fn with_builtin_patch(mut self, patch: &'static BuiltinPatch) -> Self {
+        if let Some(existing) = self
+            .builtin_patches
+            .iter_mut()
+            .find(|existing| existing.patch.id == patch.id)
+        {
+            existing.patch = patch;
+            existing.optional = false;
+        } else {
+            self.builtin_patches.push(BuiltinPatchRequest {
+                patch,
+                optional: false,
+            });
+        }
+        self
+    }
+
+    /// 按版本发布时间启用默认开启的内置补丁；安装失败时跳过而不影响安装。
+    pub fn with_default_builtin_patches(mut self, release_time: &str) -> Self {
+        for patch in default_builtin_patches(release_time) {
+            if self
+                .builtin_patches
+                .iter()
+                .any(|existing| existing.patch.id == patch.id)
+            {
+                continue;
+            }
+            self.builtin_patches.push(BuiltinPatchRequest {
+                patch,
+                optional: true,
+            });
+        }
+        self
     }
 }
 
 /// 默认的本地版本目录名：`mcversion-[loadername[-loaderversion]]*n`。
 ///
 /// 加载器版本未知（`None`）时只写加载器名（`1.20.1-forge`），不硬凑版本号。
-/// 中文输入补丁不改变版本身份，不写进名字。
 pub fn default_version_name(mc_version: &str, loaders: &[(LoaderKind, Option<&str>)]) -> String {
     let mut name = mc_version.to_string();
     for (kind, version) in loaders {
-        if *kind == LoaderKind::Lwjgl2ImeFix {
-            continue;
-        }
         name.push('-');
         name.push_str(kind.as_str());
         if let Some(version) = version {
@@ -252,8 +283,8 @@ pub struct InstallOutcome {
 fn create_version_dir(
     root_path: PathBuf,
     version_name: String,
-) -> impl Task<(), VersionRef> + 'static {
-    task_fn(move |_: (), ctx| {
+) -> impl Task<Arc<InstanceLock>, VersionRef> + 'static {
+    task_fn(move |_lock: Arc<InstanceLock>, ctx| {
         let root_path = root_path.clone();
         let version_name = version_name.clone();
         async move {
@@ -390,10 +421,12 @@ fn download_natives_step(
     })
 }
 
-/// `完成` 节点的输入：原版版本、按安装顺序排列的 patch，以及四个文件下载屏障。
+/// `完成` 节点的输入：原版版本、加载器 patch、内置补丁产出的可选 patch，以及四个文件
+/// 下载屏障。
 type FinishInput = (
     Arc<ResolvedVersion>,
     Vec<Arc<VersionJsonPatch>>,
+    Vec<Arc<Option<VersionJsonPatch>>>,
     Arc<()>,
     Arc<()>,
     Arc<()>,
@@ -405,12 +438,27 @@ type FinishInput = (
 /// 这是安装流程里唯一修改版本 JSON 的步骤；加载器只负责下载自己的库并返回 patch。
 fn finish_step(version_name: String) -> impl Task<FinishInput, InstallOutcome> + 'static {
     task_fn(
-        move |(version, patches, _client_jar, _assets, _libraries, _natives): FinishInput,
+        move |(
+            version,
+            loader_patches,
+            builtin_patches,
+            _client_jar,
+            _assets,
+            _libraries,
+            _natives,
+        ): FinishInput,
               ctx: TaskContext| {
             let version_name = version_name.clone();
             async move {
-                let patches: Vec<VersionJsonPatch> =
-                    patches.iter().map(|patch| (**patch).clone()).collect();
+                let mut patches: Vec<VersionJsonPatch> = loader_patches
+                    .iter()
+                    .map(|patch| (**patch).clone())
+                    .collect();
+                patches.extend(
+                    builtin_patches
+                        .iter()
+                        .filter_map(|patch| patch.as_ref().clone()),
+                );
                 let mut document = VersionJson {
                     version: version.json.clone(),
                     patches: Vec::new(),
@@ -445,9 +493,9 @@ pub(crate) fn finish_version_json(document: &mut VersionJson, version_name: &str
 /// 客户端 jar 必须先于 Forge / NeoForge 的 processor 就位，因为 processor 要读它来
 /// 生成 patched client（`{MINECRAFT_JAR}`）。
 ///
-/// 安装是「版本级原子」的：先占用 `versions/<version_name>`，目录已存在时直接报错
-/// （不会碰已有版本）；只有占用成功后才会登记回滚动作，之后任何一步失败或被取消，都会
-/// 删掉本次新建的版本目录，不留下半装的版本。
+/// 安装是「版本级原子」的：先取得实例锁，再占用 `versions/<version_name>`；目录已存在
+/// 时直接报错（不会碰已有版本），只有占用成功后才会登记回滚动作，之后任何一步失败或被
+/// 取消，都会删掉本次新建的版本目录，不留下半装的版本。
 pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGraph<InstallOutcome> {
     // 加载器的先后顺序由调用方决定；这里不额外调整顺序或检查组合兼容性。
     let mut builder = TaskGraphBuilder::new(format!("安装 {}", spec.version_name));
@@ -456,10 +504,19 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
     let metadata_step = builder.step("获取版本元数据");
     let download_step = builder.step("下载游戏文件");
 
+    let locked = builder.add(
+        metadata_step,
+        "锁定实例",
+        (),
+        lock_instance_task(VersionRef::new(
+            options.root_path.clone(),
+            spec.version_name.clone(),
+        )),
+    );
     let created = builder.add(
         metadata_step,
         "创建版本目录",
-        (),
+        locked,
         create_version_dir(options.root_path.clone(), spec.version_name.clone()),
     );
     let resolved = builder.add(
@@ -549,22 +606,44 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
                 version_name,
                 loader_version,
             ),
-            LoaderKind::Lwjgl2ImeFix => add_lwjgl2_ime_fix_install(
-                &mut builder,
-                step,
-                options.clone(),
-                downloads.clone(),
-                resolved.clone(),
-            ),
         };
         patches.push(patch);
+    }
+
+    let mut builtin_patches = Vec::new();
+    for request in &spec.builtin_patches {
+        let builtin = request.patch;
+        let step = builder.step(format!("安装 {}", builtin.name));
+        let task = crate::patch::builtin_task(
+            builtin,
+            BuiltinPatchContext {
+                options: options.clone(),
+                downloads: downloads.clone(),
+            },
+            request.optional,
+        );
+        let patch = builder.add(
+            step,
+            format!("安装 {}", builtin.name),
+            resolved.clone(),
+            task,
+        );
+        builtin_patches.push(patch);
     }
 
     let finish = builder.step("完成");
     let sink = builder.add(
         finish,
         "写入版本 JSON",
-        (resolved, patches, client_jar, assets, libraries, natives),
+        (
+            resolved,
+            patches,
+            builtin_patches,
+            client_jar,
+            assets,
+            libraries,
+            natives,
+        ),
         finish_step(spec.version_name),
     );
     builder.build(sink).expect("安装图的最终节点由构造保证")
@@ -607,15 +686,6 @@ mod tests {
             assert!(b.conflicts_with(a), "{b} 与 {a} 应冲突");
         }
         assert!(!LoaderKind::Forge.conflicts_with(LoaderKind::OptiFine));
-        for kind in [
-            LoaderKind::Forge,
-            LoaderKind::Fabric,
-            LoaderKind::NeoForge,
-            LoaderKind::OptiFine,
-        ] {
-            assert!(!kind.conflicts_with(LoaderKind::Lwjgl2ImeFix));
-            assert!(!LoaderKind::Lwjgl2ImeFix.conflicts_with(kind));
-        }
     }
 
     #[test]
@@ -673,10 +743,16 @@ mod tests {
 
         let mut builder = TaskGraphBuilder::new("安装 ../逃逸");
         let step = builder.step("准备");
+        let locked = builder.add(
+            step,
+            "锁定实例",
+            (),
+            lock_instance_task(VersionRef::new(root.clone(), "../逃逸")),
+        );
         let created = builder.add(
             step,
             "创建版本目录",
-            (),
+            locked,
             create_version_dir(root.clone(), "../逃逸".into()),
         );
         let err = builder
@@ -712,10 +788,16 @@ mod tests {
 
         let mut builder = TaskGraphBuilder::new("安装 1.0");
         let step = builder.step("准备");
+        let locked = builder.add(
+            step,
+            "锁定实例",
+            (),
+            lock_instance_task(VersionRef::new(root.clone(), "1.0")),
+        );
         let created = builder.add(
             step,
             "创建版本目录",
-            (),
+            locked,
             create_version_dir(root.clone(), "1.0".into()),
         );
         let sink = builder.add(
@@ -740,10 +822,16 @@ mod tests {
 
         let mut builder = TaskGraphBuilder::new("安装 1.0");
         let step = builder.step("准备");
+        let locked = builder.add(
+            step,
+            "锁定实例",
+            (),
+            lock_instance_task(VersionRef::new(root.clone(), "1.0")),
+        );
         let created = builder.add(
             step,
             "创建版本目录",
-            (),
+            locked,
             create_version_dir(root.clone(), "1.0".into()),
         );
         let sink = builder.add(
@@ -803,33 +891,53 @@ mod tests {
             default_version_name("1.19", &[(LoaderKind::OptiFine, Some("HD_U_H8"))]),
             "1.19-optifine-HD_U_H8"
         );
-        // 中文输入补丁不写进名字。
+    }
+
+    #[test]
+    fn default_builtin_patches_add_their_install_steps_only_when_available() {
+        let graph = install_task(
+            options("/tmp/.minecraft"),
+            InstallSpec::new("1.8.9", "1.8.9").with_default_builtin_patches("2015-07-29"),
+        );
+        let names: Vec<_> = graph.steps().iter().map(|step| step.name.clone()).collect();
         assert_eq!(
-            default_version_name(
-                "1.8.9",
-                &[
-                    (LoaderKind::Forge, Some("1.8.9-11.15.1.2318")),
-                    (LoaderKind::Lwjgl2ImeFix, Some(IME_FIX_VERSION)),
-                ],
-            ),
-            "1.8.9-forge-1.8.9-11.15.1.2318"
+            names.iter().position(|name| name == "安装 LWJGL2 IME Fix"),
+            names.len().checked_sub(2),
+            "{names:?}"
+        );
+
+        let graph = install_task(
+            options("/tmp/.minecraft"),
+            InstallSpec::new("1.20.1", "1.20.1").with_default_builtin_patches("2023-06-12"),
+        );
+        let names: Vec<_> = graph.steps().iter().map(|step| step.name.clone()).collect();
+        assert!(
+            !names.iter().any(|name| name.contains("LWJGL2 IME Fix")),
+            "{names:?}"
         );
     }
 
     #[test]
-    fn inputfix_adds_its_generation_step() {
-        let graph = install_task(
-            options("/tmp/.minecraft"),
-            InstallSpec::new("1.8.9", "1.8.9").with_inputfix(),
-        );
-        let names: Vec<_> = graph.steps().iter().map(|step| step.name.clone()).collect();
-        assert_eq!(
-            names.iter().position(
-                |name| name == &format!("安装 {}", LoaderKind::Lwjgl2ImeFix.display_name())
-            ),
-            names.len().checked_sub(2),
-            "{names:?}"
-        );
+    fn builtin_patches_are_not_added_twice_and_explicit_wins() {
+        let builtin = crate::builtin_patch("lwjgl2-ime-fix").unwrap();
+        let spec = InstallSpec::new("1.8.9", "1.8.9")
+            .with_builtin_patch(builtin)
+            .with_builtin_patch(builtin)
+            .with_default_builtin_patches("2015-07-29");
+        assert_eq!(spec.builtin_patches.len(), 1);
+        assert!(!spec.builtin_patches[0].optional);
+
+        let spec = InstallSpec::new("1.8.9", "1.8.9")
+            .with_default_builtin_patches("2015-07-29")
+            .with_default_builtin_patches("2015-07-29");
+        assert_eq!(spec.builtin_patches.len(), 1);
+        assert!(spec.builtin_patches[0].optional);
+
+        let spec = InstallSpec::new("1.8.9", "1.8.9")
+            .with_default_builtin_patches("2015-07-29")
+            .with_builtin_patch(builtin);
+        assert_eq!(spec.builtin_patches.len(), 1);
+        assert!(!spec.builtin_patches[0].optional);
     }
 
     #[test]

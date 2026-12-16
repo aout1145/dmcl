@@ -20,6 +20,7 @@ use crate::loader::xforge::{
     Installer, InstallerDeps, InstallerPlan, ProcessorPlan,
 };
 use crate::options::InstallOptions;
+use crate::spec::LoaderKind;
 
 type ProcessorInput = (
     Arc<InstallerPlan>,
@@ -239,7 +240,7 @@ async fn parse_installer(
         None
     };
     let installer_json = read_installer_version_json(&mut zip)?;
-    let patch = installer_patch("neoforge", neoforge_version, &installer_json);
+    let patch = installer_patch(LoaderKind::NeoForge, neoforge_version, &installer_json);
     ctx.log(format!(
         "NeoForge {neoforge_version}：{} 个 processor",
         profile.processors.len()

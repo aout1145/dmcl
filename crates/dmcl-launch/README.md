@@ -83,9 +83,9 @@ nice 需要权限，没有权限时保持当前优先级启动。
 
 `generate_arguments` 只负责拼命令行，起进程由 `LaunchTask` 完成；文件完整性由
 `dmcl_game::check_integrity` 负责，**是否修复交给调用者**。需要「缺了就补」的一站式流程时，
-用 `launch_chain`：它按「检查游戏完整性 → 登录 → 启动」组织任务图，文件检查与 Java 选择
-可以并行，natives 同时依赖二者；登录等到文件与 natives 都完成后再进行，避免在线会话在
-长时间下载中过期。整张图共享一个 `DownloadContext`。
+用 `launch_chain`：它先取得实例锁，再按「检查游戏完整性 → 登录 → 启动」组织任务图，文件
+检查与 Java 选择可以并行，natives 同时依赖二者；登录等到文件与 natives 都完成后再进行，
+避免在线会话在长时间下载中过期。整张图共享一个 `DownloadContext`。
 
 `LaunchChainOptions.game_integrity` 决定这条链对文件缺失的处理：忽略直接跳过检查；仅检查
 列出缺失项、等用户确认后继续，不补全；检查并补全在缺失时下载修复。只有检查并补全会下载

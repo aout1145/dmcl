@@ -18,6 +18,7 @@ mod class_parse;
 mod detect;
 pub mod ensure;
 mod extract;
+pub mod instance_lock;
 pub mod integrity;
 pub mod natives;
 pub mod options;
@@ -30,6 +31,7 @@ pub use detect::{
 pub use ensure::{
     ensure_asset_index, ensure_assets, ensure_client_jar, ensure_files, ensure_libraries,
 };
+pub use instance_lock::{hold_instance_lock_task, lock_instance_task, InstanceLock};
 pub use integrity::{check_integrity, IntegrityStatus, MissingFile, MissingReason};
 pub use natives::{ensure_natives, extract_natives};
 pub use options::{download_planned, GameFilesOptions};

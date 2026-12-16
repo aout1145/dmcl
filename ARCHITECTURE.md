@@ -22,10 +22,10 @@ dmcl-rs/
     ├── dmcl-mcmeta/           # MC 元数据文档、下载根 / 镜像覆盖、本地目录布局
     ├── dmcl-mcpatch/          # Dacite 的版本 patch 与 patch 历史
     ├── dmcl-download/         # 并发 / 分块下载（实现 dmcl-task 的 Task）
-    ├── dmcl-game/             # 版本引用、文件规划 / 完整性 / 补全、natives
+    ├── dmcl-game/             # 版本引用、实例锁、文件规划 / 完整性 / 补全、natives
     ├── dmcl-java/             # Java 探测 / 扫描 / 选择、Mojang JRE 安装
-    ├── dmcl-install/          # 原版 + Fabric/Forge/NeoForge/OptiFine 安装、中文输入补丁
-    ├── dmcl-lwjgl2-ime-fix/   # 中文输入补丁的统一 installer jar（构建时从 release 取回并整体嵌入）
+    ├── dmcl-install/          # 原版 + Fabric/Forge/NeoForge/OptiFine 安装、内置补丁
+    ├── dmcl-lwjgl2-ime-fix/   # 中文输入补丁的统一 installer jar 资源（构建时嵌入）
     ├── dmcl-account/          # 账户快照、离线账户、微软登录
     ├── dmcl-launch/           # Java 选择、命令行生成、启动
     ├── dmcl-crash-analysis/   # 从游戏日志分析异常退出的可能原因

@@ -34,8 +34,8 @@
 
 ### 一键安装
 
-原版与 Forge / Fabric / NeoForge / OptiFine 一键安装，装好即可启动；老版本可一并应用
-「中文输入补丁」，修复 LWJGL 2.9.x 的输入法输入。
+原版与 Forge / Fabric / NeoForge / OptiFine 一键安装，装好即可启动；老版本自动应用
+「中文输入补丁」。
 
 <!-- ![一键安装](assets/screenshots/install.png) -->
 

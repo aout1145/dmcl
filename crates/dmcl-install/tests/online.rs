@@ -455,7 +455,8 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
     );
     let patch = builder.build(sink).unwrap().run(|_| {}).await.unwrap();
 
-    assert_eq!(patch.name, "lwjgl2-ime-fix");
+    assert_eq!(patch.id, "lwjgl2-ime-fix");
+    assert_eq!(patch.name, "LWJGL2 IME Fix");
     assert_eq!(patch.version, dmcl_install::lwjgl2_ime_fix::PATCH_VERSION);
 
     // 产物都没有下载地址，校验值必须与安装器生成的落盘字节一致。

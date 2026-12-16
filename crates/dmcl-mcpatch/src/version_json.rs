@@ -390,7 +390,7 @@ mod tests {
             serde_json::json!({
                 "id": "child",
                 "inheritsFrom": "parent",
-                "dmcl-patches": [{"id": "child"}, {"name": "forge", "version": "47.2.0"}]
+                "dmcl-patches": [{"id": "child"}, {"id": "forge", "name": "Forge", "version": "47.2.0"}]
             }),
         )
         .await;
@@ -400,7 +400,8 @@ mod tests {
         assert_eq!(resolved.patches.len(), 2);
         assert_eq!(resolved.patches[0]["id"], "child");
         let applied = resolved.applied_patches().unwrap();
-        assert_eq!(applied[0].name, "forge");
+        assert_eq!(applied[0].id, "forge");
+        assert_eq!(applied[0].name, "Forge");
 
         tokio::fs::remove_dir_all(&root).await.unwrap();
     }

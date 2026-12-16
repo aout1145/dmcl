@@ -19,6 +19,7 @@ integrity.rs  完整性检查：完整吗？缺什么？
 ensure.rs     ensure_files / ensure_client_jar / ensure_libraries / ensure_assets / ensure_asset_index
 natives.rs    按 os / arch 下载并解压 natives；extract_natives 只解压本地已有的 jar
 extract.rs    薄 extract_zip（zip 9 的安全解压）
+instance_lock.rs 进程内实例级互斥锁与对应的任务图入口
 ```
 
 ## 设计意图
@@ -54,6 +55,13 @@ extract.rs    薄 extract_zip（zip 9 的安全解压）
 跳过下载，只解压本地已有的 jar，缺失的 jar 跳过并记日志，由调用方决定是否当成失败。
 同键的 classpath 库与当前平台 natives 版本不一致时记一条警告，只提示、不改选择。
 解压使用安全实现，不创建符号链接。
+
+### 实例级锁
+
+`InstanceLock` 按 `(root, 版本名)` 在进程内串行化同一实例上的安装、更新与启动。任务图把
+获取 / 持有锁作为第一个节点，后续任务依赖它，锁的克隆随任务图结束全部释放。这样后台补丁
+任务、实例设置页的加载器 / 补丁更新与启动链不会同时读写同一实例；启动链也会在锁上等待
+后台或手动更新完成。
 
 ### 版本与加载器识别
 

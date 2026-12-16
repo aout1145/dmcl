@@ -1,6 +1,6 @@
 [package]
 name = "dmcl-install"
-description = "Install Minecraft versions, loaders (Fabric, Forge, NeoForge, OptiFine) and the LWJGL2 input fix."
+description = "Install Minecraft versions, loaders (Fabric, Forge, NeoForge, OptiFine) and built-in patches."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

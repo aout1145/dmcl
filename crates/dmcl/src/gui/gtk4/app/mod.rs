@@ -9,6 +9,7 @@
 //! 在 [`Shell`] 里；共享配置是 [`config_store`] 里的全局单例，根组件负责初始化和订阅。
 //! 这里没有实例业务逻辑。
 
+mod background_tasks;
 pub(crate) mod config_store;
 pub(crate) mod config_warning;
 mod header;
@@ -23,7 +24,7 @@ pub(crate) use config_store::ConfigRef;
 pub(crate) use shell::Shell;
 pub(crate) use toast::{PageToast, ToastService};
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -82,6 +83,12 @@ struct HomeSlot {
     page: PageSlot<HomePage>,
 }
 
+/// 一个已打开的实例设置标签；`dirty` 由实例页维护，关闭标签前用来判断是否需要确认。
+struct InstanceTab {
+    tab: adw::TabPage,
+    dirty: Rc<Cell<bool>>,
+}
+
 struct AppModel {
     // 子组件靠持有 Controller 存活。
     _tasks: Controller<TaskCenter>,
@@ -91,7 +98,7 @@ struct AppModel {
     // 一次性页面的宿主：打开的 CustomPage 由它保活。
     page_host: Rc<PageHost>,
     /// 已打开的实例设置页，键是 `(root 名字, 实例名)`，用来聚焦同一个实例而不是重复开标签。
-    instance_tabs: RefCell<HashMap<(String, String), adw::TabPage>>,
+    instance_tabs: Rc<RefCell<HashMap<(String, String), InstanceTab>>>,
     /// 所有 root 的主页；关闭标签只清空槽位的标签句柄，组件继续存活。
     homes: Vec<HomeSlot>,
     /// 首选项：常驻页面，最多一个标签。
@@ -251,6 +258,9 @@ impl SimpleComponent for AppModel {
             });
         }
 
+        // 启动后在后台检查并静默升级已安装实例的内置补丁。
+        background_tasks::spawn(config.clone());
+
         // 设置页同样是常驻页面；启动时创建，之后重复触发只聚焦已有标签。
         let preferences = PageSlot {
             controller: PreferencesPage::builder().launch(shell.clone()).detach(),
@@ -277,13 +287,48 @@ impl SimpleComponent for AppModel {
                 let _ = input.send(AppMsg::TabClosed(page.clone()));
             });
         }
+        let instance_tabs = Rc::new(RefCell::new(HashMap::<(String, String), InstanceTab>::new()));
+        {
+            let tabs = Rc::clone(&instance_tabs);
+            let window = root.clone();
+            tab_view.connect_close_page(move |view, page| {
+                let dirty = tabs
+                    .borrow()
+                    .values()
+                    .find(|entry| &entry.tab == page)
+                    .map(|entry| Rc::clone(&entry.dirty));
+                let Some(dirty) = dirty else {
+                    return gtk::glib::Propagation::Proceed;
+                };
+                if !dirty.get() {
+                    return gtk::glib::Propagation::Proceed;
+                }
+                let dialog = adw::AlertDialog::new(
+                    Some("放弃未应用的更改？"),
+                    Some("补丁或加载器更改尚未应用，关闭标签后会丢失。"),
+                );
+                dialog.add_response("cancel", "取消");
+                dialog.add_response("discard", "放弃更改");
+                dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+                dialog.set_default_response(Some("cancel"));
+                dialog.set_close_response("cancel");
+                let view = view.clone();
+                let page = page.clone();
+                dialog.connect_response(None, move |dialog, response| {
+                    view.close_page_finish(&page, response == "discard");
+                    dialog.close();
+                });
+                dialog.present(Some(&window));
+                gtk::glib::Propagation::Stop
+            });
+        }
 
         let mut model = AppModel {
             _tasks: tasks,
             header,
             tasks: tasks_sender,
             page_host,
-            instance_tabs: RefCell::new(HashMap::new()),
+            instance_tabs,
             homes,
             preferences,
             setup,
@@ -315,9 +360,9 @@ impl SimpleComponent for AppModel {
                     .controller
                     .sender()
                     .send(PreferencesMsg::ConfigChanged);
-                for tab in self.instance_tabs.borrow().values() {
+                for entry in self.instance_tabs.borrow().values() {
                     self.page_host
-                        .send::<InstancePage>(tab, InstanceMsg::ConfigChanged);
+                        .send::<InstancePage>(&entry.tab, InstanceMsg::ConfigChanged);
                 }
                 if let Some(setup) = &self.setup {
                     let _ = setup.sender().send(SetupMsg::ConfigChanged);
@@ -352,7 +397,7 @@ impl SimpleComponent for AppModel {
                 // 实例设置页同样关闭即销毁。
                 self.instance_tabs
                     .borrow_mut()
-                    .retain(|_, tab| tab != &page);
+                    .retain(|_, entry| entry.tab != page);
                 // 常驻页面：只清空标签句柄，组件继续存活。
                 for home in &mut self.homes {
                     home.page.close(&page);
@@ -456,8 +501,8 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         let key = (root_name.to_string(), name.clone());
-        if let Some(tab) = self.instance_tabs.borrow().get(&key) {
-            self.tab_view.set_selected_page(tab);
+        if let Some(entry) = self.instance_tabs.borrow().get(&key) {
+            self.tab_view.set_selected_page(&entry.tab);
             return;
         }
         let root_path = match self.config.read().root_path(root_name) {
@@ -469,15 +514,24 @@ impl AppModel {
             }
         };
         let root = root_name.to_string();
+        let dirty = Rc::new(Cell::new(false));
         let tab = self.page_host.open_page_with_output::<InstancePage, _>(
-            (self.shell.clone(), root_path, name, categories),
+            (
+                self.shell.clone(),
+                root_path,
+                name,
+                categories,
+                Rc::clone(&dirty),
+            ),
             sender.input_sender(),
             move |out| AppMsg::Instance {
                 root: root.clone(),
                 out,
             },
         );
-        self.instance_tabs.borrow_mut().insert(key, tab);
+        self.instance_tabs
+            .borrow_mut()
+            .insert(key, InstanceTab { tab, dirty });
     }
 
     /// 处理实例设置页的改名 / 删除，同步标签索引。
@@ -487,21 +541,24 @@ impl AppModel {
                 let old_key = (root.to_string(), old);
                 let new_key = (root.to_string(), new);
                 let mut tabs = self.instance_tabs.borrow_mut();
-                let Some(tab) = tabs.remove(&old_key) else {
+                let Some(entry) = tabs.remove(&old_key) else {
                     return;
                 };
-                if let Some(previous) = tabs.insert(new_key, tab.clone()) {
+                let tab = entry.tab.clone();
+                if let Some(previous) = tabs.insert(new_key, entry) {
                     drop(tabs);
-                    if previous != tab {
-                        self.tab_view.close_page(&previous);
+                    if previous.tab != tab {
+                        previous.dirty.set(false);
+                        self.tab_view.close_page(&previous.tab);
                     }
                 }
             }
             InstanceOut::Deleted { name } => {
                 let key = (root.to_string(), name);
-                let tab = self.instance_tabs.borrow_mut().remove(&key);
-                if let Some(tab) = tab {
-                    self.tab_view.close_page(&tab);
+                let entry = self.instance_tabs.borrow_mut().remove(&key);
+                if let Some(entry) = entry {
+                    entry.dirty.set(false);
+                    self.tab_view.close_page(&entry.tab);
                 }
             }
         }

@@ -3,7 +3,8 @@
 //! Mojang 的版本 JSON 只描述游戏本身（[`dmcl_mcmeta::vanilla::VersionJson`]）。Dacite
 //! 不改写这份文档来安装加载器，而是在上面叠一层：
 //!
-//! * 加载器安装产出一份 [`VersionJsonPatch`]，只描述要改的库、主类、启动参数与 tweaker；
+//! * 每次安装产出一份 [`VersionJsonPatch`]（`id` 是稳定标识，`name` 是展示名称），
+//!   只描述要改的库、主类、启动参数与 tweaker；
 //! * 应用过的 patch 连同应用前的原版快照写进 [`VersionJson::patches`]（JSON 键
 //!   `dmcl-patches`），`[0]` 永远是原版快照；
 //! * 这些约定随 `versions/<name>/<name>.json` 落盘，由 [`VersionJson`] 承载。

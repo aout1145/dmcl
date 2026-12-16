@@ -19,6 +19,7 @@ use time::Date;
 use crate::archive::{has_entry, open_archive, read_entry};
 use crate::io::write_safe;
 use crate::options::InstallOptions;
+use crate::spec::LoaderKind;
 use crate::support::parse_release_date;
 
 /// OptiFine 的库坐标前缀。
@@ -337,7 +338,8 @@ pub fn install_optifine(files: &OptifineFiles) -> Result<VersionJsonPatch> {
     };
 
     Ok(VersionJsonPatch {
-        name: "optifine".to_string(),
+        id: LoaderKind::OptiFine.as_str().to_string(),
+        name: LoaderKind::OptiFine.display_name().to_string(),
         version: files.library_version.clone(),
         libraries,
         tweakers,

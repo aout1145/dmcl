@@ -1,15 +1,15 @@
-//! 调整已安装实例的加载器。
+//! 调整已安装实例的补丁。
 //!
 //! 只处理由 Dacite 安装的实例：版本 JSON 的 `dmcl-patches[0]` 是未修改的原版快照，
-//! 其后的 patch 描述加载器。更新时以该快照为基底重新应用一组加载器 patch，未变化的
-//! 加载器直接复用已存 patch，新增或换版本的加载器重新安装；自定义（非加载器）patch 原样
-//! 保留并先于加载器应用。
+//! 其后的 patch 按应用顺序排列。更新时以该快照为基底按目标列表重放：加载器与内置
+//! 补丁按需复用或重新安装，原始 patch 原样应用；更新图先取得实例锁再读取与写盘。
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
-use dmcl_game::{ResolvedVersion, VersionRef};
+use dmcl_game::{hold_instance_lock_task, InstanceLock, ResolvedVersion, VersionRef};
 use dmcl_mcmeta::layout::version_json_path;
 use dmcl_mcpatch::{VersionJson, VersionJsonPatch};
 use dmcl_task::{task_fn, TaskGraph, TaskGraphBuilder};
@@ -17,23 +17,34 @@ use dmcl_task::{task_fn, TaskGraph, TaskGraphBuilder};
 use crate::io::write_json_safe;
 use crate::loader::fabric::add_fabric_install;
 use crate::loader::forge::add_forge_install;
-use crate::loader::lwjgl2_ime_fix::add_lwjgl2_ime_fix_install;
 use crate::loader::neoforge::add_neoforge_install;
 use crate::loader::optifine::add_optifine_install;
 use crate::options::InstallOptions;
+use crate::patch::{BuiltinPatch, BuiltinPatchContext};
 use crate::spec::{
     download_client_jar_step, download_libraries_step, finish_version_json, InstallOutcome,
     LoaderKind, LoaderRequest,
 };
 
-/// 加载器的规范应用顺序：Forge 必须在 OptiFine 之前；中文输入补丁只换 LWJGL，放最后。
-const LOADER_ORDER: [LoaderKind; 5] = [
-    LoaderKind::Forge,
-    LoaderKind::Fabric,
-    LoaderKind::NeoForge,
-    LoaderKind::OptiFine,
-    LoaderKind::Lwjgl2ImeFix,
-];
+/// 一次补丁调整。
+#[derive(Debug, Clone)]
+pub struct PatchUpdate {
+    /// 已安装实例的版本名（`versions/<名称>`）。
+    pub version_name: String,
+    /// 目标补丁列表，按应用顺序排列。
+    pub patches: Vec<PatchRequest>,
+}
+
+/// 目标列表里的一项。
+#[derive(Debug, Clone)]
+pub enum PatchRequest {
+    /// 安装或复用加载器 patch。
+    Loader(LoaderRequest),
+    /// 安装或复用内置补丁。
+    Builtin(&'static BuiltinPatch),
+    /// 原样应用的已有 patch，不重新生成。
+    Patch(Box<VersionJsonPatch>),
+}
 
 /// 一次加载器调整。
 #[derive(Debug, Clone)]
@@ -45,13 +56,14 @@ pub struct LoaderUpdate {
     pub loaders: Vec<LoaderRequest>,
 }
 
-/// 更新任务里复用的已存 patch。
-#[derive(Clone)]
-struct ReusedPatches {
-    /// 非加载器 patch，按原文件顺序保留。
-    unknown: Vec<VersionJsonPatch>,
-    /// 与目标一致、不需要重新安装的加载器 patch。
-    loaders: Vec<(LoaderKind, VersionJsonPatch)>,
+/// 构图前已经确定好来源的一项。
+enum PlannedPatch {
+    /// 直接使用已存的 patch。
+    Reuse(Box<VersionJsonPatch>),
+    /// 需要重新安装的加载器。
+    Loader(LoaderRequest),
+    /// 需要重新安装的内置补丁。
+    Builtin(&'static BuiltinPatch),
 }
 
 /// 构图前从版本 JSON 读出的更新计划。
@@ -59,50 +71,223 @@ struct UpdatePlan {
     base: ResolvedVersion,
     mc_version: String,
     has_forge: bool,
-    reused: ReusedPatches,
-    regenerate: Vec<LoaderRequest>,
+    patches: Vec<PlannedPatch>,
 }
 
-/// 调整某个已安装实例的加载器，返回可直接运行的任务图。
+/// 调整某个已安装实例的补丁列表，返回可直接运行的任务图。
 ///
-/// 实例必须带 `dmcl-patches`，否则报错。版本 JSON 在构图时同步读取；运行期间只写
-/// `versions/<名称>/<名称>.json`，下载的库作为共享缓存保留。
-pub fn update_loaders_task(
+/// 实例必须带 `dmcl-patches`，否则报错。先取得实例锁再读取版本 JSON、构图；运行期间
+/// 只写 `versions/<名称>/<名称>.json`，下载的库作为共享缓存保留。
+pub async fn update_patches_task(
+    options: Arc<InstallOptions>,
+    update: PatchUpdate,
+) -> Result<TaskGraph<InstallOutcome>> {
+    let reference = VersionRef::new(options.root_path.clone(), update.version_name.clone());
+    let lock = InstanceLock::acquire(&reference).await;
+    let document = read_version_json(&options.root_path, &update.version_name)?;
+    let name = format!("调整 {} 的补丁", update.version_name);
+    update_task(
+        options,
+        update.version_name,
+        &update.patches,
+        &document,
+        lock,
+        name,
+    )
+}
+
+/// 调整某个已安装实例的加载器，保留其余 patch 的原有顺序。
+pub async fn update_loaders_task(
     options: Arc<InstallOptions>,
     update: LoaderUpdate,
 ) -> Result<TaskGraph<InstallOutcome>> {
-    let plan = plan_update(&options.root_path, &update)?;
-    let mut builder = TaskGraphBuilder::new(format!("调整 {} 的加载器", update.version_name));
-    let downloads =
-        (!plan.regenerate.is_empty()).then(|| options.game.download_context(builder.progress()));
+    let reference = VersionRef::new(options.root_path.clone(), update.version_name.clone());
+    let lock = InstanceLock::acquire(&reference).await;
+    let name = format!("调整 {} 的加载器", update.version_name);
+    let document = read_version_json(&options.root_path, &update.version_name)?;
+    let requests = loader_patch_requests(&document, &update.version_name, &update.loaders)?;
+    update_task(
+        options,
+        update.version_name,
+        &requests,
+        &document,
+        lock,
+        name,
+    )
+}
+
+/// 检查实例的内置补丁；有落后或不再适用的项时返回静默处理用的任务图，否则返回 `None`。
+///
+/// 只处理历史里已经启用的内置补丁：版本落后时重新安装，不再适用于当前版本时移除；
+/// 不新增未启用的内置补丁，其余 patch 保持原顺序与原样。实例不是 Dacite 创建的或版本
+/// JSON 读不出来时返回错误，由调用方决定是否忽略。
+pub async fn upgrade_builtin_patches_task(
+    options: Arc<InstallOptions>,
+    version_name: impl Into<String>,
+) -> Result<Option<TaskGraph<InstallOutcome>>> {
+    let version_name = version_name.into();
+    let reference = VersionRef::new(options.root_path.clone(), version_name.clone());
+    let lock = InstanceLock::acquire(&reference).await;
+    let document = read_version_json(&options.root_path, &version_name)?;
+    if document.patches.is_empty() {
+        return Ok(None);
+    }
+    let base = document.base()?;
+    let mc_version = base
+        .id
+        .clone()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("无法从 dmcl-patches[0] 判断 Minecraft 版本"))?;
+    let existing = document.applied_patches()?;
+
+    let mut requests = Vec::with_capacity(existing.len());
+    let mut changed = false;
+    for patch in existing {
+        if let Some(request) = loader_request_for_patch(&mc_version, &patch) {
+            requests.push(PatchRequest::Loader(request));
+        } else if let Some(builtin) = crate::patch::builtin_patch(&patch.id) {
+            if !(builtin.applies)(&base) {
+                changed = true;
+                continue;
+            }
+            if patch.version != builtin.version {
+                changed = true;
+            }
+            requests.push(PatchRequest::Builtin(builtin));
+        } else {
+            requests.push(PatchRequest::Patch(Box::new(patch)));
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let name = format!("调整 {version_name} 的补丁");
+    update_task(options, version_name, &requests, &document, lock, name).map(Some)
+}
+
+/// 读取实例的版本 JSON；所有更新流程都以同一份文档作为计划依据。
+fn read_version_json(root: &Path, version_name: &str) -> Result<VersionJson> {
+    let path = version_json_path(root, version_name);
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("无法读取版本 JSON {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("无法解析版本 JSON {}", path.display()))
+}
+
+/// 已有的加载器 patch → 加载器安装请求；版本按 patch 里保存的值反推。
+fn loader_request_for_patch(mc_version: &str, patch: &VersionJsonPatch) -> Option<LoaderRequest> {
+    let kind = LoaderKind::from_patch_id(&patch.id)?;
+    let version = match kind {
+        LoaderKind::OptiFine => patch
+            .version
+            .strip_prefix(&format!("{mc_version}_"))
+            .unwrap_or(&patch.version)
+            .to_string(),
+        _ => patch.version.clone(),
+    };
+    Some(LoaderRequest { kind, version })
+}
+
+/// 把「实例当前 patch 顺序 + 新加载器选择」翻译成完整的目标补丁列表。
+fn loader_patch_requests(
+    document: &VersionJson,
+    version_name: &str,
+    loaders: &[LoaderRequest],
+) -> Result<Vec<PatchRequest>> {
+    let mut requested = HashSet::new();
+    for request in loaders {
+        if !requested.insert(request.kind) {
+            bail!("加载器 {} 被重复指定", request.kind.display_name());
+        }
+    }
+
+    if document.patches.is_empty() {
+        bail!("实例「{version_name}」不是由 Dacite 创建的，无法调整加载器");
+    }
+
+    let base = document
+        .base()
+        .with_context(|| format!("无法解析实例「{version_name}」的 dmcl-patches[0]"))?;
+    let existing = document.applied_patches()?;
+
+    let mut requests = Vec::new();
+    let mut included = HashSet::new();
+    for patch in existing {
+        if let Some(kind) = LoaderKind::from_patch_id(&patch.id) {
+            if let Some(request) = loaders.iter().find(|request| request.kind == kind) {
+                if included.insert(kind) {
+                    requests.push(PatchRequest::Loader(request.clone()));
+                }
+            }
+        } else if let Some(builtin) = crate::patch::builtin_patch(&patch.id) {
+            if (builtin.applies)(&base) {
+                requests.push(PatchRequest::Builtin(builtin));
+            }
+        } else {
+            requests.push(PatchRequest::Patch(Box::new(patch)));
+        }
+    }
+    let insert_at = requests
+        .iter()
+        .rposition(|request| matches!(request, PatchRequest::Loader(_)))
+        .map_or(0, |index| index + 1);
+    let mut offset = 0;
+    for request in loaders {
+        if included.insert(request.kind) {
+            requests.insert(insert_at + offset, PatchRequest::Loader(request.clone()));
+            offset += 1;
+        }
+    }
+    Ok(requests)
+}
+
+/// 更新任务「写入版本 JSON」节点的输入。
+type UpdateFinishInput = (Arc<ResolvedVersion>, Vec<Arc<VersionJsonPatch>>);
+
+/// 构图：读取原版快照、整理复用项并为需要安装的补丁创建任务。
+fn update_task(
+    options: Arc<InstallOptions>,
+    version_name: String,
+    requests: &[PatchRequest],
+    document: &VersionJson,
+    lock: InstanceLock,
+    task_name: String,
+) -> Result<TaskGraph<InstallOutcome>> {
+    let plan = plan_update(&options.root_path, &version_name, document, requests)?;
+    let mut builder = TaskGraphBuilder::new(task_name);
+    let mc_version = plan.mc_version.clone();
+    let has_forge = plan.has_forge;
+
+    let downloads = options.game.download_context(builder.progress());
 
     let prepare = builder.step("准备");
-    let base = builder.add(prepare, "读取原版快照", (), {
+    let locked = builder.add(prepare, "锁定实例", (), hold_instance_lock_task(lock));
+    let base = builder.add(prepare, "读取原版快照", locked, {
         let base = plan.base;
-        task_fn(move |_: (), _ctx| {
+        task_fn(move |_lock: Arc<InstanceLock>, _ctx| {
             let base = base.clone();
             async move { Ok(base) }
         })
     });
-    let reused = builder.add(prepare, "整理已有 patch", (), {
-        let reused = plan.reused;
-        task_fn(move |_: (), _ctx| {
-            let reused = reused.clone();
-            async move { Ok(reused) }
-        })
-    });
+    let prepared_patches: Arc<Vec<Option<VersionJsonPatch>>> = Arc::new(
+        plan.patches
+            .iter()
+            .map(|patch| match patch {
+                PlannedPatch::Reuse(patch) => Some(patch.as_ref().clone()),
+                PlannedPatch::Loader(_) | PlannedPatch::Builtin(_) => None,
+            })
+            .collect(),
+    );
 
     // Forge / NeoForge 的 processor 需要原版库和客户端 jar。
-    let needs_installer_files = plan
-        .regenerate
-        .iter()
-        .any(|request| matches!(request.kind, LoaderKind::Forge | LoaderKind::NeoForge));
+    let needs_installer_files = plan.patches.iter().any(|patch| {
+        matches!(
+            patch,
+            PlannedPatch::Loader(request)
+                if matches!(request.kind, LoaderKind::Forge | LoaderKind::NeoForge)
+        )
+    });
     let (client_jar, libraries, created) = if needs_installer_files {
         let step = builder.step("检查游戏文件");
-        let downloads = downloads
-            .as_ref()
-            .expect("有加载器要安装时一定创建了下载上下文")
-            .clone();
         let libraries = builder.add(
             step,
             "检查原版依赖库",
@@ -113,7 +298,7 @@ pub fn update_loaders_task(
             step,
             "检查版本 jar",
             base.clone(),
-            download_client_jar_step(options.clone(), downloads),
+            download_client_jar_step(options.clone(), downloads.clone()),
         );
         let created = builder.add(
             prepare,
@@ -129,230 +314,219 @@ pub fn update_loaders_task(
     };
 
     let mut generated = Vec::new();
-    for request in plan.regenerate {
-        let step = builder.step(format!("安装 {}", request.kind.display_name()));
-        let downloads = downloads
-            .as_ref()
-            .expect("有加载器要安装时一定创建了下载上下文")
-            .clone();
-        let mc_version = plan.mc_version.clone();
-        let version_name = update.version_name.clone();
-        let patch = match request.kind {
-            LoaderKind::Fabric => add_fabric_install(
-                &mut builder,
-                step,
-                options.clone(),
-                downloads,
-                base.clone(),
-                mc_version,
-                request.version,
-            ),
-            LoaderKind::Forge => add_forge_install(
-                &mut builder,
-                step,
-                options.clone(),
-                downloads,
-                created.clone().expect("Forge 安装前已准备版本目录"),
-                libraries.clone().expect("Forge 安装前已检查原版依赖库"),
-                client_jar.clone().expect("Forge 安装前已检查版本 jar"),
-                base.clone(),
-                version_name,
-                request.version,
-            ),
-            LoaderKind::NeoForge => add_neoforge_install(
-                &mut builder,
-                step,
-                options.clone(),
-                downloads,
-                created.clone().expect("NeoForge 安装前已准备版本目录"),
-                libraries.clone().expect("NeoForge 安装前已检查原版依赖库"),
-                client_jar.clone().expect("NeoForge 安装前已检查版本 jar"),
-                base.clone(),
-                version_name,
-                request.version,
-            ),
-            LoaderKind::OptiFine => add_optifine_install(
-                &mut builder,
-                step,
-                options.clone(),
-                downloads,
-                base.clone(),
-                mc_version,
-                request.version,
-                plan.has_forge,
-            ),
-            LoaderKind::Lwjgl2ImeFix => add_lwjgl2_ime_fix_install(
-                &mut builder,
-                step,
-                options.clone(),
-                downloads,
-                base.clone(),
-            ),
-        };
-        generated.push(patch);
+    for patch in plan.patches {
+        match patch {
+            PlannedPatch::Reuse(_) => {}
+            PlannedPatch::Loader(request) => {
+                let step = builder.step(format!("安装 {}", request.kind.display_name()));
+                let downloads = downloads.clone();
+                let mc_version = mc_version.clone();
+                let patch = match request.kind {
+                    LoaderKind::Fabric => add_fabric_install(
+                        &mut builder,
+                        step,
+                        options.clone(),
+                        downloads,
+                        base.clone(),
+                        mc_version,
+                        request.version,
+                    ),
+                    LoaderKind::Forge => add_forge_install(
+                        &mut builder,
+                        step,
+                        options.clone(),
+                        downloads,
+                        created.clone().expect("Forge 安装前已准备版本目录"),
+                        libraries.clone().expect("Forge 安装前已检查原版依赖库"),
+                        client_jar.clone().expect("Forge 安装前已检查版本 jar"),
+                        base.clone(),
+                        version_name.clone(),
+                        request.version,
+                    ),
+                    LoaderKind::NeoForge => add_neoforge_install(
+                        &mut builder,
+                        step,
+                        options.clone(),
+                        downloads,
+                        created.clone().expect("NeoForge 安装前已准备版本目录"),
+                        libraries.clone().expect("NeoForge 安装前已检查原版依赖库"),
+                        client_jar.clone().expect("NeoForge 安装前已检查版本 jar"),
+                        base.clone(),
+                        version_name.clone(),
+                        request.version,
+                    ),
+                    LoaderKind::OptiFine => add_optifine_install(
+                        &mut builder,
+                        step,
+                        options.clone(),
+                        downloads,
+                        base.clone(),
+                        mc_version,
+                        request.version,
+                        has_forge,
+                    ),
+                };
+                generated.push(patch);
+            }
+            PlannedPatch::Builtin(builtin) => {
+                let step = builder.step(format!("安装 {}", builtin.name));
+                let task = (builtin.task)(BuiltinPatchContext {
+                    options: options.clone(),
+                    downloads: downloads.clone(),
+                });
+                let patch = builder.add(step, format!("安装 {}", builtin.name), base.clone(), task);
+                generated.push(patch);
+            }
+        }
     }
 
     let finish = builder.step("完成");
-    let version_name = update.version_name;
     let sink = builder.add(
         finish,
         "写入版本 JSON",
-        (base, reused, generated),
-        task_fn(
-            move |(base, reused, generated): (
-                Arc<ResolvedVersion>,
-                Arc<ReusedPatches>,
-                Vec<Arc<VersionJsonPatch>>,
-            ),
-                  ctx| {
-                let version_name = version_name.clone();
-                async move {
-                    let patches = collect_patches(&reused, &generated)?;
-                    let mut document = VersionJson {
-                        version: base.json.clone(),
-                        patches: Vec::new(),
+        (base, generated),
+        task_fn(move |(base, generated): UpdateFinishInput, ctx| {
+            let prepared_patches = Arc::clone(&prepared_patches);
+            let version_name = version_name.clone();
+            async move {
+                let mut generated = generated.into_iter();
+                let mut patches = Vec::with_capacity(prepared_patches.len());
+                for slot in prepared_patches.iter() {
+                    let patch = match slot {
+                        Some(patch) => patch.clone(),
+                        None => {
+                            let patch = generated
+                                .next()
+                                .ok_or_else(|| anyhow::anyhow!("补丁任务数量与计划不一致"))?;
+                            (*patch).clone()
+                        }
                     };
-                    document.apply_patches(&patches)?;
-                    finish_version_json(&mut document, &version_name);
-                    write_json_safe(&base.reference.json_path(), &document).await?;
-                    ctx.log(format!("加载器已更新（{} 个 patch）", patches.len()));
-                    Ok(InstallOutcome {
-                        version: base.reference.clone(),
-                    })
+                    patches.push(patch);
                 }
-            },
-        ),
+                let mut document = VersionJson {
+                    version: base.json.clone(),
+                    patches: Vec::new(),
+                };
+                document.apply_patches(&patches)?;
+                finish_version_json(&mut document, &version_name);
+                write_json_safe(&base.reference.json_path(), &document).await?;
+                ctx.log(format!("补丁已更新（{} 个 patch）", patches.len()));
+                Ok(InstallOutcome {
+                    version: base.reference.clone(),
+                })
+            }
+        }),
     );
     builder.build(sink).map_err(Into::into)
 }
 
-/// 把复用与重新生成的 patch 合成最终应用序列：非加载器 patch 在前，加载器按固定顺序。
-fn collect_patches(
-    reused: &ReusedPatches,
-    generated: &[Arc<VersionJsonPatch>],
-) -> Result<Vec<VersionJsonPatch>> {
-    let mut generated_kinds = Vec::new();
-    for patch in generated {
-        let kind = LoaderKind::from_patch_name(&patch.name)
-            .ok_or_else(|| anyhow::anyhow!("加载器安装返回了无法识别的 patch：{}", patch.name))?;
-        if generated_kinds.contains(&kind) {
-            bail!("加载器安装返回了重复的 {} patch", kind.display_name());
-        }
-        generated_kinds.push(kind);
-    }
-
-    let mut patches = reused.unknown.clone();
-    for kind in LOADER_ORDER {
-        let patch = generated
-            .iter()
-            .find(|patch| LoaderKind::from_patch_name(&patch.name) == Some(kind))
-            .map(|patch| (**patch).clone())
-            .or_else(|| {
-                reused
-                    .loaders
-                    .iter()
-                    .find(|(reused_kind, _)| *reused_kind == kind)
-                    .map(|(_, patch)| patch.clone())
-            });
-        if let Some(patch) = patch {
-            patches.push(patch);
-        }
-    }
-    Ok(patches)
-}
-
-/// 读取实例版本 JSON，决定复用哪些 patch、重新安装哪些加载器。
-fn plan_update(root: &Path, update: &LoaderUpdate) -> Result<UpdatePlan> {
-    let path = version_json_path(root, &update.version_name);
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("无法读取版本 JSON {}", path.display()))?;
-    let document: VersionJson = serde_json::from_str(&text)
-        .with_context(|| format!("无法解析版本 JSON {}", path.display()))?;
-
+/// 读取实例版本 JSON，算出按目标顺序排列的复用 / 重新安装计划。
+fn plan_update(
+    root: &Path,
+    version_name: &str,
+    document: &VersionJson,
+    requests: &[PatchRequest],
+) -> Result<UpdatePlan> {
     if document.patches.is_empty() {
-        bail!(
-            "实例「{}」不是由 Dacite 创建的，无法调整加载器",
-            update.version_name
-        );
+        bail!("实例「{}」不是由 Dacite 创建的，无法调整补丁", version_name);
     }
 
     let base = document
         .base()
-        .with_context(|| format!("无法解析 {} 的 dmcl-patches[0]", path.display()))?;
+        .with_context(|| format!("无法解析实例「{version_name}」的 dmcl-patches[0]"))?;
     let mc_version = base
         .id
         .clone()
         .filter(|id| !id.is_empty())
         .ok_or_else(|| anyhow::anyhow!("无法从 dmcl-patches[0] 判断 Minecraft 版本"))?;
+    let existing = document.applied_patches()?;
 
-    let mut desired_kinds = Vec::new();
-    for request in &update.loaders {
-        if desired_kinds.contains(&request.kind) {
-            bail!("加载器 {} 被重复指定", request.kind.display_name());
+    let mut existing_ids = HashSet::new();
+    let mut existing_loader_kinds = HashSet::new();
+    for patch in &existing {
+        if patch.id.trim().is_empty() {
+            bail!("实例的 patch 历史里有缺少 id 的 patch");
         }
-        desired_kinds.push(request.kind);
-    }
-
-    let mut unknown = Vec::new();
-    let mut existing = Vec::new();
-    for patch in document.applied_patches()? {
-        match LoaderKind::from_patch_name(&patch.name) {
-            Some(kind) => {
-                if existing
-                    .iter()
-                    .any(|(existing_kind, _): &(LoaderKind, VersionJsonPatch)| {
-                        *existing_kind == kind
-                    })
-                {
-                    bail!(
-                        "实例的 patch 历史里有多个 {} patch，无法判断当前加载器",
-                        kind.display_name()
-                    );
-                }
-                existing.push((kind, patch));
+        if !existing_ids.insert(patch.id.clone()) {
+            bail!("实例的 patch 历史里有重复的 id：{}", patch.id);
+        }
+        if let Some(kind) = LoaderKind::from_patch_id(&patch.id) {
+            if !existing_loader_kinds.insert(kind) {
+                bail!(
+                    "实例的 patch 历史里有多个 {} patch，无法判断当前加载器",
+                    kind.display_name()
+                );
             }
-            None => unknown.push(patch),
         }
     }
-
-    let existing_has_forge = existing.iter().any(|(kind, _)| *kind == LoaderKind::Forge);
-    let has_forge = update
-        .loaders
+    let existing_has_forge = existing_loader_kinds.contains(&LoaderKind::Forge);
+    let has_forge = requests
         .iter()
-        .any(|request| request.kind == LoaderKind::Forge);
+        .any(|request| matches!(request, PatchRequest::Loader(loader) if loader.kind == LoaderKind::Forge));
 
-    let mut reused_loaders = Vec::new();
-    for (kind, patch) in existing {
-        let Some(request) = update.loaders.iter().find(|request| request.kind == kind) else {
-            continue;
-        };
-        let expected = expected_patch_version(kind, &mc_version, &request.version);
-        let same_forge_context = kind != LoaderKind::OptiFine || existing_has_forge == has_forge;
-        if patch.version == expected && same_forge_context {
-            reused_loaders.push((kind, patch));
+    let mut planned = Vec::with_capacity(requests.len());
+    let mut requested_ids = HashSet::new();
+    for request in requests {
+        match request {
+            PatchRequest::Loader(request) => {
+                let id = request.kind.as_str().to_string();
+                if !requested_ids.insert(id) {
+                    bail!("patch id「{}」被重复指定", request.kind.as_str());
+                }
+                let expected = expected_patch_version(request.kind, &mc_version, &request.version);
+                let same_forge_context =
+                    request.kind != LoaderKind::OptiFine || existing_has_forge == has_forge;
+                let existing_patch = existing
+                    .iter()
+                    .find(|patch| LoaderKind::from_patch_id(&patch.id) == Some(request.kind));
+                match existing_patch {
+                    Some(patch) if patch.version == expected && same_forge_context => {
+                        planned.push(PlannedPatch::Reuse(Box::new(patch.clone())));
+                    }
+                    _ => planned.push(PlannedPatch::Loader(request.clone())),
+                }
+            }
+            PatchRequest::Builtin(builtin) => {
+                if !requested_ids.insert(builtin.id.to_string()) {
+                    bail!("patch id「{}」被重复指定", builtin.id);
+                }
+                if !(builtin.applies)(&base) {
+                    bail!("内置补丁「{}」不适用于该版本", builtin.name);
+                }
+                let existing_patch = existing
+                    .iter()
+                    .find(|patch| patch.id.eq_ignore_ascii_case(builtin.id));
+                match existing_patch {
+                    Some(patch) if patch.version == builtin.version => {
+                        planned.push(PlannedPatch::Reuse(Box::new(patch.clone())));
+                    }
+                    _ => planned.push(PlannedPatch::Builtin(builtin)),
+                }
+            }
+            PatchRequest::Patch(patch) => {
+                if patch.id.trim().is_empty() {
+                    bail!("补丁缺少 id");
+                }
+                if crate::patch::is_reserved_patch_id(&patch.id) {
+                    bail!("补丁 id「{}」是保留标识", patch.id);
+                }
+                if !requested_ids.insert(patch.id.clone()) {
+                    bail!("patch id「{}」被重复指定", patch.id);
+                }
+                planned.push(PlannedPatch::Reuse(patch.clone()));
+            }
         }
     }
-
-    let regenerate = update
-        .loaders
-        .iter()
-        .filter(|request| !reused_loaders.iter().any(|(kind, _)| *kind == request.kind))
-        .cloned()
-        .collect();
 
     Ok(UpdatePlan {
         base: ResolvedVersion {
-            reference: VersionRef::new(root, &update.version_name),
+            reference: VersionRef::new(root, version_name),
             json: base,
             patches: Vec::new(),
         },
         mc_version,
         has_forge,
-        reused: ReusedPatches {
-            unknown,
-            loaders: reused_loaders,
-        },
-        regenerate,
+        patches: planned,
     })
 }
 
@@ -378,7 +552,7 @@ mod tests {
 
     fn root(tag: &str) -> std::path::PathBuf {
         let root =
-            std::env::temp_dir().join(format!("dmcl-install-loaders-{tag}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("dmcl-install-patches-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(version_dir(&root, "inst")).unwrap();
         root
@@ -396,6 +570,10 @@ mod tests {
             java,
             JreAutoInstall::new(root.join("runtime")),
         ))
+    }
+
+    fn document(root: &Path) -> VersionJson {
+        read_version_json(root, "inst").unwrap()
     }
 
     fn write_instance(root: &Path, patches: serde_json::Value) {
@@ -418,10 +596,19 @@ mod tests {
         }
     }
 
-    fn kinds(plan: &UpdatePlan) -> (Vec<LoaderKind>, Vec<LoaderKind>) {
-        let reused = plan.reused.loaders.iter().map(|(kind, _)| *kind).collect();
-        let regenerate = plan.regenerate.iter().map(|request| request.kind).collect();
-        (reused, regenerate)
+    fn planned(plan: &UpdatePlan) -> Vec<String> {
+        plan.patches
+            .iter()
+            .map(|patch| match patch {
+                PlannedPatch::Reuse(patch) => format!("reuse:{}", patch.id),
+                PlannedPatch::Loader(request) => format!("loader:{}", request.kind),
+                PlannedPatch::Builtin(builtin) => format!("builtin:{}", builtin.id),
+            })
+            .collect()
+    }
+
+    fn patch(id: &str, name: &str, version: &str) -> serde_json::Value {
+        json!({"id": id, "name": name, "version": version})
     }
 
     #[test]
@@ -443,23 +630,17 @@ mod tests {
             &root,
             json!([
                 {"id": "1.20.1"},
-                {"name": "forge", "version": "1.20.1-47.2.0"},
-                {"name": "optifine", "version": "1.20.1_HD_U_I6"}
+                patch("forge", "Forge", "1.20.1-47.2.0"),
+                patch("optifine", "OptiFine", "1.20.1_HD_U_I6")
             ]),
         );
-        let update = LoaderUpdate {
-            version_name: "inst".to_string(),
-            loaders: vec![
-                request(LoaderKind::Forge, "1.20.1-47.2.0"),
-                request(LoaderKind::OptiFine, "HD_U_I6"),
-            ],
-        };
-
-        let plan = plan_update(&root, &update).unwrap();
-        assert_eq!(
-            kinds(&plan),
-            (vec![LoaderKind::Forge, LoaderKind::OptiFine], Vec::new())
-        );
+        let loaders = vec![
+            request(LoaderKind::Forge, "1.20.1-47.2.0"),
+            request(LoaderKind::OptiFine, "HD_U_I6"),
+        ];
+        let requests = loader_patch_requests(&document(&root), "inst", &loaders).unwrap();
+        let plan = plan_update(&root, "inst", &document(&root), &requests).unwrap();
+        assert_eq!(planned(&plan), ["reuse:forge", "reuse:optifine"]);
         assert!(plan.has_forge);
 
         std::fs::remove_dir_all(&root).unwrap();
@@ -472,23 +653,17 @@ mod tests {
             &root,
             json!([
                 {"id": "1.20.1"},
-                {"name": "forge", "version": "1.20.1-47.2.0"},
-                {"name": "optifine", "version": "1.20.1_HD_U_I6"}
+                patch("forge", "Forge", "1.20.1-47.2.0"),
+                patch("optifine", "OptiFine", "1.20.1_HD_U_I6")
             ]),
         );
-        let update = LoaderUpdate {
-            version_name: "inst".to_string(),
-            loaders: vec![
-                request(LoaderKind::Forge, "1.20.1-47.3.0"),
-                request(LoaderKind::OptiFine, "HD_U_I6"),
-            ],
-        };
-
-        let plan = plan_update(&root, &update).unwrap();
-        assert_eq!(
-            kinds(&plan),
-            (vec![LoaderKind::OptiFine], vec![LoaderKind::Forge])
-        );
+        let loaders = vec![
+            request(LoaderKind::Forge, "1.20.1-47.3.0"),
+            request(LoaderKind::OptiFine, "HD_U_I6"),
+        ];
+        let requests = loader_patch_requests(&document(&root), "inst", &loaders).unwrap();
+        let plan = plan_update(&root, "inst", &document(&root), &requests).unwrap();
+        assert_eq!(planned(&plan), ["loader:forge", "reuse:optifine"]);
 
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -500,74 +675,120 @@ mod tests {
             &root,
             json!([
                 {"id": "1.20.1"},
-                {"name": "forge", "version": "1.20.1-47.2.0"},
-                {"name": "optifine", "version": "1.20.1_HD_U_I6"}
+                patch("forge", "Forge", "1.20.1-47.2.0"),
+                patch("optifine", "OptiFine", "1.20.1_HD_U_I6")
             ]),
         );
-        let update = LoaderUpdate {
-            version_name: "inst".to_string(),
-            loaders: vec![request(LoaderKind::OptiFine, "HD_U_I6")],
-        };
-
-        let plan = plan_update(&root, &update).unwrap();
-        assert_eq!(kinds(&plan), (Vec::new(), vec![LoaderKind::OptiFine]));
+        let loaders = vec![request(LoaderKind::OptiFine, "HD_U_I6")];
+        let requests = loader_patch_requests(&document(&root), "inst", &loaders).unwrap();
+        let plan = plan_update(&root, "inst", &document(&root), &requests).unwrap();
+        assert_eq!(planned(&plan), ["loader:optifine"]);
         assert!(!plan.has_forge);
 
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    #[test]
-    fn custom_patches_are_kept_and_instances_without_patches_are_rejected() {
+    #[tokio::test]
+    async fn custom_patches_are_kept_in_place_and_patchless_instances_are_rejected() {
         let root = root("unknown");
         write_instance(
             &root,
             json!([
                 {"id": "1.20.1"},
-                {"name": "custom", "version": "1"}
+                patch("custom", "Custom Patch", "1")
             ]),
         );
-        let update = LoaderUpdate {
-            version_name: "inst".to_string(),
-            loaders: vec![request(LoaderKind::Fabric, "0.15.0")],
-        };
-        let plan = plan_update(&root, &update).unwrap();
-        assert_eq!(plan.reused.unknown.len(), 1);
-        assert_eq!(plan.regenerate[0].kind, LoaderKind::Fabric);
+        let loaders = vec![request(LoaderKind::Fabric, "0.15.0")];
+        let requests = loader_patch_requests(&document(&root), "inst", &loaders).unwrap();
+        let plan = plan_update(&root, "inst", &document(&root), &requests).unwrap();
+        assert_eq!(planned(&plan), ["loader:fabric", "reuse:custom"]);
 
         write_instance(&root, json!([]));
-        assert!(plan_update(&root, &update).is_err());
+        let update = LoaderUpdate {
+            version_name: "inst".to_string(),
+            loaders,
+        };
+        assert!(update_loaders_task(options(&root), update).await.is_err());
 
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
-    fn duplicate_loader_patches_are_rejected() {
+    fn new_loaders_are_inserted_after_the_last_loader() {
+        let root = root("insert-new-loader");
+        write_instance(
+            &root,
+            json!([
+                {"id": "1.20.1"},
+                patch("forge", "Forge", "1.20.1-47.2.0"),
+                patch("optifine", "OptiFine", "1.20.1_HD_U_I6"),
+                patch("custom", "Custom", "1")
+            ]),
+        );
+        let loaders = vec![
+            request(LoaderKind::Forge, "1.20.1-47.2.0"),
+            request(LoaderKind::OptiFine, "HD_U_I6"),
+            request(LoaderKind::Fabric, "0.15.0"),
+        ];
+        let requests = loader_patch_requests(&document(&root), "inst", &loaders).unwrap();
+        let keys: Vec<&str> = requests
+            .iter()
+            .map(|request| match request {
+                PatchRequest::Loader(loader) => loader.kind.as_str(),
+                PatchRequest::Builtin(patch) => patch.id,
+                PatchRequest::Patch(patch) => patch.id.as_str(),
+            })
+            .collect();
+        assert_eq!(keys, ["forge", "optifine", "fabric", "custom"]);
+
+        // 没有保留的加载器时，新增加载器落在原列表最前面。
+        write_instance(
+            &root,
+            json!([{"id": "1.20.1"}, patch("custom", "Custom", "1")]),
+        );
+        let loaders = vec![request(LoaderKind::Fabric, "0.15.0")];
+        let requests = loader_patch_requests(&document(&root), "inst", &loaders).unwrap();
+        let keys: Vec<&str> = requests
+            .iter()
+            .map(|request| match request {
+                PatchRequest::Loader(loader) => loader.kind.as_str(),
+                PatchRequest::Builtin(patch) => patch.id,
+                PatchRequest::Patch(patch) => patch.id.as_str(),
+            })
+            .collect();
+        assert_eq!(keys, ["fabric", "custom"]);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn duplicate_loader_patches_are_rejected() {
         let root = root("duplicate");
         write_instance(
             &root,
             json!([
                 {"id": "1.20.1"},
-                {"name": "forge", "version": "1.20.1-47.2.0"},
-                {"name": "forge", "version": "1.20.1-47.3.0"}
+                patch("forge", "Forge", "1.20.1-47.2.0"),
+                patch("forge", "Forge", "1.20.1-47.3.0")
             ]),
         );
         let update = LoaderUpdate {
             version_name: "inst".to_string(),
             loaders: vec![request(LoaderKind::Forge, "1.20.1-47.2.0")],
         };
-        assert!(plan_update(&root, &update).is_err());
+        assert!(update_loaders_task(options(&root), update).await.is_err());
 
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    #[test]
-    fn reusing_everything_builds_a_graph_without_installer_steps() {
+    #[tokio::test]
+    async fn reusing_everything_builds_a_graph_without_installer_steps() {
         let root = root("graph-reuse");
         write_instance(
             &root,
             json!([
                 {"id": "1.20.1"},
-                {"name": "fabric", "version": "0.15.0"}
+                patch("fabric", "Fabric", "0.15.0")
             ]),
         );
         let update = LoaderUpdate {
@@ -575,7 +796,7 @@ mod tests {
             loaders: vec![request(LoaderKind::Fabric, "0.15.0")],
         };
 
-        let graph = update_loaders_task(options(&root), update).unwrap();
+        let graph = update_loaders_task(options(&root), update).await.unwrap();
         let names: Vec<&str> = graph
             .steps()
             .iter()
@@ -586,8 +807,8 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    #[test]
-    fn adding_a_loader_builds_its_install_step() {
+    #[tokio::test]
+    async fn adding_a_loader_builds_its_install_step() {
         let root = root("graph-add");
         write_instance(&root, json!([{"id": "1.20.1"}]));
         let update = LoaderUpdate {
@@ -595,7 +816,7 @@ mod tests {
             loaders: vec![request(LoaderKind::Fabric, "0.15.0")],
         };
 
-        let graph = update_loaders_task(options(&root), update).unwrap();
+        let graph = update_loaders_task(options(&root), update).await.unwrap();
         let names: Vec<&str> = graph
             .steps()
             .iter()
@@ -608,6 +829,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn builtins_reuse_matching_patches_and_reinstall_outdated_ones() {
+        let root = root("builtin");
+        let base = json!({
+            "id": "1.8.9",
+            "libraries": [{"name": "org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209"}]
+        });
+        let builtin = crate::builtin_patch("lwjgl2-ime-fix").unwrap();
+        write_instance(
+            &root,
+            json!([
+                base,
+                patch("lwjgl2-ime-fix", "LWJGL2 IME Fix", builtin.version)
+            ]),
+        );
+        let update = PatchUpdate {
+            version_name: "inst".to_string(),
+            patches: vec![PatchRequest::Builtin(builtin)],
+        };
+        let graph = update_patches_task(options(&root), update).await.unwrap();
+        let names: Vec<&str> = graph
+            .steps()
+            .iter()
+            .map(|step| step.name.as_str())
+            .collect();
+        assert_eq!(names, ["准备", "完成"]);
+        drop(graph);
+
+        write_instance(
+            &root,
+            json!([base, patch("lwjgl2-ime-fix", "LWJGL2 IME Fix", "0.0.1")]),
+        );
+        let update = PatchUpdate {
+            version_name: "inst".to_string(),
+            patches: vec![PatchRequest::Builtin(builtin)],
+        };
+        let graph = update_patches_task(options(&root), update).await.unwrap();
+        let names: Vec<&str> = graph
+            .steps()
+            .iter()
+            .map(|step| step.name.as_str())
+            .collect();
+        assert!(names.contains(&"安装 LWJGL2 IME Fix"), "{names:?}");
+        assert_eq!(names.last().copied(), Some("完成"));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_builtin_rejects_versions_it_does_not_apply_to() {
+        let root = root("builtin-unsupported");
+        write_instance(&root, json!([{"id": "1.20.1", "libraries": []}]));
+        let builtin = crate::builtin_patch("lwjgl2-ime-fix").unwrap();
+        let update = PatchUpdate {
+            version_name: "inst".to_string(),
+            patches: vec![PatchRequest::Builtin(builtin)],
+        };
+        assert!(update_patches_task(options(&root), update).await.is_err());
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn loader_update_removes_inapplicable_builtins() {
+        let root = root("loader-drop-builtin");
+        write_instance(
+            &root,
+            json!([
+                {"id": "1.20.1", "libraries": []},
+                patch("lwjgl2-ime-fix", "LWJGL2 IME Fix", "0.0.1"),
+                patch("custom", "Custom", "1")
+            ]),
+        );
+        let requests = loader_patch_requests(&document(&root), "inst", &[]).unwrap();
+        let keys: Vec<&str> = requests
+            .iter()
+            .map(|request| match request {
+                PatchRequest::Loader(loader) => loader.kind.as_str(),
+                PatchRequest::Builtin(patch) => patch.id,
+                PatchRequest::Patch(patch) => patch.id.as_str(),
+            })
+            .collect();
+        assert_eq!(keys, ["custom"]);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
     async fn reusing_patches_rewrites_the_version_json() {
         let root = root("run-reuse");
         write_instance(
@@ -615,7 +923,8 @@ mod tests {
             json!([
                 {"id": "1.20.1", "type": "release", "libraries": []},
                 {
-                    "name": "fabric",
+                    "id": "fabric",
+                    "name": "Fabric",
                     "version": "0.15.0",
                     "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
                     "libraries": [{"name": "net.fabricmc:fabric-loader:0.15.0"}]
@@ -628,6 +937,7 @@ mod tests {
         };
 
         update_loaders_task(options(&root), update)
+            .await
             .unwrap()
             .run(|_| {})
             .await
@@ -646,7 +956,149 @@ mod tests {
         let patches = document["dmcl-patches"].as_array().unwrap();
         assert_eq!(patches.len(), 2);
         assert_eq!(patches[0]["id"], "1.20.1");
-        assert_eq!(patches[1]["name"], "fabric");
+        assert_eq!(patches[1]["id"], "fabric");
+        assert_eq!(patches[1]["name"], "Fabric");
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn user_patches_cannot_use_reserved_ids() {
+        let root = root("reserved");
+        write_instance(&root, json!([{"id": "1.20.1", "libraries": []}]));
+        for id in ["forge", "Forge", "lwjgl2-ime-fix", "LWJGL2-IME-FIX"] {
+            let patch: VersionJsonPatch = serde_json::from_value(patch(id, "Patch", "1")).unwrap();
+            let update = PatchUpdate {
+                version_name: "inst".to_string(),
+                patches: vec![PatchRequest::Patch(Box::new(patch))],
+            };
+            assert!(
+                update_patches_task(options(&root), update).await.is_err(),
+                "{id} 应被拒绝"
+            );
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn builtin_upgrade_only_runs_for_outdated_builtins() {
+        let root = root("upgrade-builtin");
+        let base = json!({
+            "id": "1.8.9",
+            "libraries": [{"name": "org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209"}]
+        });
+        let builtin = crate::builtin_patch("lwjgl2-ime-fix").unwrap();
+        write_instance(
+            &root,
+            json!([
+                base,
+                patch("forge", "Forge", "1.8.9-11.15.1.2318"),
+                patch("lwjgl2-ime-fix", "LWJGL2 IME Fix", builtin.version),
+                patch("custom", "Custom", "1")
+            ]),
+        );
+        let result = upgrade_builtin_patches_task(options(&root), "inst")
+            .await
+            .unwrap();
+        assert!(result.is_none());
+
+        write_instance(
+            &root,
+            json!([
+                base,
+                patch("forge", "Forge", "1.8.9-11.15.1.2318"),
+                patch("lwjgl2-ime-fix", "LWJGL2 IME Fix", "0.0.1"),
+                patch("custom", "Custom", "1")
+            ]),
+        );
+        let graph = upgrade_builtin_patches_task(options(&root), "inst")
+            .await
+            .unwrap()
+            .expect("旧版本应生成升级任务");
+        let names: Vec<&str> = graph
+            .steps()
+            .iter()
+            .map(|step| step.name.as_str())
+            .collect();
+        assert!(names.contains(&"安装 LWJGL2 IME Fix"), "{names:?}");
+        assert!(
+            names
+                .iter()
+                .all(|name| !name.contains("Forge") && !name.contains("OptiFine")),
+            "加载器补丁应复用：{names:?}"
+        );
+        drop(graph);
+
+        // 不是 Dacite 创建的实例不生成任务。
+        write_instance(&root, json!([]));
+        assert!(upgrade_builtin_patches_task(options(&root), "inst")
+            .await
+            .unwrap()
+            .is_none());
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn builtin_upgrade_removes_patches_that_no_longer_apply() {
+        let root = root("upgrade-unsupported");
+        let base = json!({"id": "1.20.1", "libraries": []});
+        write_instance(
+            &root,
+            json!([
+                base,
+                patch("lwjgl2-ime-fix", "LWJGL2 IME Fix", "0.0.1"),
+                patch("custom", "Custom", "1")
+            ]),
+        );
+        let graph = upgrade_builtin_patches_task(options(&root), "inst")
+            .await
+            .unwrap()
+            .expect("不适用时应生成清理任务");
+        graph.run(|_| {}).await.unwrap();
+
+        let document: VersionJson = read_version_json(&root, "inst").unwrap();
+        let patches = document.applied_patches().unwrap();
+        let ids: Vec<&str> = patches.iter().map(|patch| patch.id.as_str()).collect();
+        assert_eq!(ids, ["custom"]);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn patch_updates_apply_patches_in_the_requested_order() {
+        let root = root("run-order");
+        write_instance(
+            &root,
+            json!([
+                {"id": "1.20.1", "libraries": []},
+                patch("one", "Patch One", "1"),
+                patch("two", "Patch Two", "1")
+            ]),
+        );
+        let one: VersionJsonPatch = serde_json::from_value(patch("one", "Patch One", "1")).unwrap();
+        let two: VersionJsonPatch = serde_json::from_value(patch("two", "Patch Two", "1")).unwrap();
+        let update = PatchUpdate {
+            version_name: "inst".to_string(),
+            patches: vec![
+                PatchRequest::Patch(Box::new(two)),
+                PatchRequest::Patch(Box::new(one)),
+            ],
+        };
+        update_patches_task(options(&root), update)
+            .await
+            .unwrap()
+            .run(|_| {})
+            .await
+            .unwrap();
+
+        let document: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(version_json_path(&root, "inst")).unwrap(),
+        )
+        .unwrap();
+        let patches = document["dmcl-patches"].as_array().unwrap();
+        assert_eq!(patches[1]["id"], "two");
+        assert_eq!(patches[2]["id"], "one");
 
         std::fs::remove_dir_all(&root).unwrap();
     }

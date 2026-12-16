@@ -1,7 +1,7 @@
 # dmcl-install
 
 在磁盘上装出一个可玩的 Minecraft 版本：原版、Fabric、Forge、NeoForge、OptiFine，
-以及 LWJGL 2.9.x 的中文输入补丁。
+以及内置补丁（目前是 LWJGL 2.9.x 的中文输入补丁）。
 它只负责「创建版本目录、写元数据、安装加载器」这些安装器才负责的事；版本文件规划、
 完整性检查、补全与 natives 在 `dmcl-game`，Java 解析与 JRE 安装在 `dmcl-java`。
 
@@ -14,22 +14,23 @@
 ```text
 vanilla.rs    原版元数据落盘、launcher_profiles.json
 loader/       fabric / forge / neoforge / optifine / xforge（Forge 与 NeoForge 共用工具）
-              lwjgl2-ime-fix（中文输入补丁：替换 LWJGL，不是加载器）
+patch/        内置补丁表 BuiltinPatch 与 lwjgl2-ime-fix（中文输入补丁：替换 LWJGL）
 spec.rs       顶层任务图 install_task、InstallSpec / InstallOutcome / LoaderKind
 support.rs    加载器对 MC 版本的支持范围与能否自动安装
-update.rs     调整已安装实例的加载器：update_loaders_task / LoaderUpdate
+update.rs     调整已安装实例的补丁：update_patches_task / update_loaders_task /
+              upgrade_builtin_patches_task
 options.rs    InstallOptions
 archive.rs    读安装器 jar / zip 内的条目
-io.rs         安全写盘（先建父目录）
+io.rs         原子写盘（同目录临时文件 + rename）
 ```
 
 ## 设计意图
 
 ### 版本级原子安装
 
-`install_task` 先校验并占用 `versions/<version_name>`，目录已存在就直接报错，不碰已有版本。
-占用成功后才登记回滚，之后任何一步失败或被取消都会删掉本次新建的版本目录，不让半装版本
-出现在版本列表里。共享的 `libraries/` / `assets/` 是内容校验过的缓存，不跟着回滚。
+`install_task` 先取得实例锁，再校验并占用 `versions/<version_name>`，目录已存在就直接报错，
+不碰已有版本。占用成功后才登记回滚，之后任何一步失败或被取消都会删掉本次新建的版本目录，
+不让半装版本出现在版本列表里。共享的 `libraries/` / `assets/` 是内容校验过的缓存，不跟着回滚。
 
 ### 任务图按阶段组织
 
@@ -65,12 +66,27 @@ Dacite 暂不支持自动安装这个组合，安装时直接报错。1.13.x、1
 `META-INF/services/cpw.mods.modlauncher.api.ITransformationService` 的 OptiFine
 同样会在安装时报错。
 
+### 内置补丁
+
+内置补丁不是加载器：它们不改加载器选择，也不参与加载器互斥。`BuiltinPatch` 是通用描述：
+稳定的 `id`、展示名称与说明、产物版本 `version`、是否默认启用、按发布时间粗判可用的
+`available_on`、按原版版本 JSON 精确判断适用的 `applies`，以及一个返回安装 `Task` 的
+`task` 函数。安装与更新流程在启用内置补丁时调用该函数，把返回的任务按列表顺序放进任务图；
+任务接收原版版本，自行完成下载库、运行安装器等副作用，并产出 `VersionJsonPatch`。
+
+`InstallSpec::with_default_builtin_patches` 按版本发布时间把默认开启且可用的内置补丁加入
+安装图；这类默认补丁的任务包了一层降级：失败且不是用户取消时记录日志并跳过该补丁，安装
+继续。`with_builtin_patch` 显式启用的补丁和更新流程里用户手动启用的补丁不降级，失败即报错。
+更新补丁时，已存 patch 的版本与内置补丁当前 `version` 相同就复用，否则重新执行任务；
+`upgrade_builtin_patches_task` 检查实例里已启用的内置补丁：版本落后时按原顺序重装，不再
+适用于当前版本时移除，供调用方按需静默处理。加载器与内置补丁的 id 是保留标识，用户补丁不能占用（匹配不区分大小写）。
+
 ### 中文输入补丁
 
-中文输入补丁（lwjgl2-ime-fix）不是加载器：它不改主类、不改启动参数，只把目标版本里的 LWJGL 2.9.x 换成改写
-过的副本，让 Windows / Linux 上输入法提交的字符能进游戏。可用性以 `dmcl-patches[0]`
-里的 `org.lwjgl.lwjgl:lwjgl` 版本为准，只接受 `2.9.1` 与 `2.9.4-nightly-20150209`；
-界面上的粗筛另外按发布时间把范围圈在 1.7.5–1.12.2。
+中文输入补丁（lwjgl2-ime-fix）是内置补丁之一：它不改主类、不改启动参数，只把目标版本里的
+LWJGL 2.9.x 换成改写过的副本，让 Windows / Linux 上输入法提交的字符能进游戏。可用性以
+`dmcl-patches[0]` 里的 `org.lwjgl.lwjgl:lwjgl` 版本为准，只接受 `2.9.1` 与
+`2.9.4-nightly-20150209`；按发布时间可把默认启用的范围粗筛到 1.7.5–1.12.2。
 
 生成逻辑在上游统一的 installer jar 里，`dmcl-lwjgl2-ime-fix` 在构建时取回并整体嵌入。安装时：
 
@@ -86,7 +102,7 @@ Dacite 暂不支持自动安装这个组合，安装时直接报错。1.13.x、1
 模板条目没有下载地址，启动时只做本地校验；`-ime-fix` 放在版本串最末，合并时按版本取高者才会
 选中补丁条目。macOS 的 LWJGL 走另一条输入路径，模板里的 `rules` 会把条目挡在 macOS 外。
 
-安装图里拆成「解析安装器 → 下载所需库 → 运行安装器」，最后由安装器输出决定 patch。
+内置补丁任务依次解析安装器清单、下载所需库并运行安装器，最后由安装器输出决定 patch。
 
 ### 加载器支持范围
 
@@ -95,13 +111,17 @@ Dacite 暂不支持自动安装这个组合，安装时直接报错。1.13.x、1
 和正式版落在同一条时间轴上，不需要解析版本号。1.6 之前的 Forge / OptiFine 是旧式文件
 覆盖安装，没有可自动执行的安装器，因此即使加载器自身支持也只会返回「不能自动安装」。
 
-### 调整已安装实例的加载器
+### 调整已安装实例的补丁
 
-`update_loaders_task` 只支持由 Dacite 安装的实例：版本 JSON 的 `dmcl-patches[0]` 是原版快照，
-其后是加载器 patch。任务以该快照为基底重建整组加载器：未变化的加载器复用已存 patch，
-新增或换版本的重新安装；自定义（非加载器）patch 原样保留，先于加载器应用。加载器统一按
-Forge、Fabric、NeoForge、OptiFine、中文输入补丁的顺序重排，OptiFine 在 Forge 是否存在变化时也会重新生成。
-只写版本 JSON，库文件继续作为共享缓存保留。
+`update_patches_task` 只支持由 Dacite 安装的实例：版本 JSON 的 `dmcl-patches[0]` 是原版快照，
+其后是按顺序排列的 patch。任务以该快照为基底，按目标列表顺序重建：加载器与内置补丁复用
+版本一致的已存 patch，新增或版本变化时重新安装；其余 patch 原样应用，不再适用于当前版本的
+内置补丁直接移除。OptiFine 在 Forge 是否存在变化时也会重新生成。`update_loaders_task` 是
+只调整加载器的变体：保留现有 patch 的顺序，只增删 / 更新加载器项，新加载器插入到最后一个
+加载器之后（没有加载器时放在最前）。更新任务先取得实例锁再读取版本 JSON 并构图，保证与后台
+静默任务和启动链串行。
+任务只写版本 JSON，库文件继续作为共享缓存保留；版本 JSON 通过临时文件加 `rename` 原子写入，
+失败时不会留下半截文件。
 
 ### 安装参数
 

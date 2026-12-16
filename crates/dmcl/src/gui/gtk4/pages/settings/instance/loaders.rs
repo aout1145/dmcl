@@ -1,13 +1,15 @@
-//! 读取实例的加载器 patch，供实例设置页展示与修改。
+//! 读取实例的 patch 历史：供加载器页与补丁页展示和修改。
 //!
-//! 只认 Dacite 写入的 `dmcl-patches`：`[0]` 是原版快照，其后每条带 `name` / `version` 的
-//! patch 对应一个加载器。没有 patch 历史的实例（其它启动器安装的）不支持调整加载器。
+//! 只认 Dacite 写入的 `dmcl-patches`：`[0]` 是原版快照，其后每条带 `id` / `name` /
+//! `version` 的 patch。没有 patch 历史的实例（其它启动器安装的）不支持调整。
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use dmcl_install::LoaderKind;
 use dmcl_mcmeta::layout::version_json_path;
-use dmcl_mcpatch::VersionJson;
+use dmcl_mcmeta::vanilla::VersionJson as VanillaJson;
+use dmcl_mcpatch::{VersionJson, VersionJsonPatch};
 
 /// 当前已安装的一个加载器。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,67 +34,101 @@ pub(crate) enum LoaderSupport {
     Unsupported(String),
 }
 
-/// 读取实例的加载器信息；读不到或不是 Dacite 安装的实例时返回原因。
-pub(crate) fn read_loader_support(root: &Path, name: &str) -> LoaderSupport {
-    match read_support(root, name) {
-        Ok(support) => support,
-        Err(err) => LoaderSupport::Unsupported(format!("{err:#}")),
+/// 实例当前的 patch 状态。
+#[derive(Debug, Clone)]
+pub(crate) struct PatchState {
+    pub mc_version: String,
+    /// 原版快照。
+    pub base: VanillaJson,
+    /// 已应用的 patch，按应用顺序排列。
+    pub patches: Vec<VersionJsonPatch>,
+}
+
+/// 实例能否调整补丁。
+#[derive(Debug, Clone)]
+pub(crate) enum PatchSupport {
+    Supported(Box<PatchState>),
+    /// 不能调整的原因。
+    Unsupported(String),
+}
+
+/// 读取实例的 patch 历史；读不到或不是 Dacite 安装的实例时返回原因。
+pub(crate) fn read_patch_support(root: &Path, name: &str) -> PatchSupport {
+    match read_patch_state(root, name) {
+        Ok(state) => PatchSupport::Supported(Box::new(state)),
+        Err(err) => PatchSupport::Unsupported(format!("{err:#}")),
     }
 }
 
-fn read_support(root: &Path, name: &str) -> anyhow::Result<LoaderSupport> {
+fn read_patch_state(root: &Path, name: &str) -> anyhow::Result<PatchState> {
     let path = version_json_path(root, name);
     let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok(LoaderSupport::Unsupported("无法读取版本 JSON".to_string()));
+        anyhow::bail!("无法读取版本 JSON");
     };
     let Ok(document) = serde_json::from_str::<VersionJson>(&text) else {
-        return Ok(LoaderSupport::Unsupported("无法解析版本 JSON".to_string()));
+        anyhow::bail!("无法解析版本 JSON");
     };
     if document.patches.is_empty() {
-        return Ok(LoaderSupport::Unsupported(
-            "此实例不是由 Dacite 创建的，无法调整加载器".to_string(),
-        ));
+        anyhow::bail!("此实例不是由 Dacite 创建的，无法调整补丁");
     }
     let Ok(base) = document.base() else {
-        return Ok(LoaderSupport::Unsupported(
-            "无法解析 dmcl-patches[0]".to_string(),
-        ));
+        anyhow::bail!("实例的 Minecraft 版本信息不完整");
     };
-    let Some(mc_version) = base.id.as_deref().filter(|id| !id.is_empty()) else {
-        return Ok(LoaderSupport::Unsupported(
-            "无法从 dmcl-patches 判断 Minecraft 版本".to_string(),
-        ));
+    let Some(mc_version) = base.id.clone().filter(|id| !id.is_empty()) else {
+        anyhow::bail!("无法确定实例的 Minecraft 版本");
     };
     let Ok(patches) = document.applied_patches() else {
-        return Ok(LoaderSupport::Unsupported(
-            "无法解析已应用的加载器 patch".to_string(),
-        ));
+        anyhow::bail!("无法解析已应用的补丁");
     };
 
-    let mut loaders: Vec<CurrentLoader> = Vec::new();
-    for patch in patches {
-        let Some(kind) = LoaderKind::from_patch_name(&patch.name) else {
-            continue;
-        };
-        if loaders.iter().any(|loader| loader.kind == kind) {
-            return Ok(LoaderSupport::Unsupported(format!(
-                "实例里有多个 {} patch，无法判断当前版本",
-                kind.display_name()
-            )));
+    let mut ids = HashSet::new();
+    for patch in &patches {
+        if patch.id.trim().is_empty() {
+            anyhow::bail!("实例的补丁缺少 id");
         }
-        let (id, label) = ui_version(kind, mc_version, &patch.version);
-        loaders.push(CurrentLoader { kind, id, label });
+        if !ids.insert(patch.id.clone()) {
+            anyhow::bail!("实例里有重复的补丁 id：{}", patch.id);
+        }
     }
 
-    Ok(LoaderSupport::Supported {
-        mc_version: mc_version.to_string(),
-        release_time: base.release_time.clone(),
-        loaders,
+    Ok(PatchState {
+        mc_version,
+        base,
+        patches,
     })
 }
 
+/// 读取实例的加载器信息；读不到或不是 Dacite 安装的实例时返回原因。
+pub(crate) fn read_loader_support(root: &Path, name: &str) -> LoaderSupport {
+    let state = match read_patch_state(root, name) {
+        Ok(state) => state,
+        Err(err) => return LoaderSupport::Unsupported(format!("{err:#}")),
+    };
+
+    let mut loaders: Vec<CurrentLoader> = Vec::new();
+    for patch in &state.patches {
+        let Some(kind) = LoaderKind::from_patch_id(&patch.id) else {
+            continue;
+        };
+        if loaders.iter().any(|loader| loader.kind == kind) {
+            return LoaderSupport::Unsupported(format!(
+                "实例里有多个 {} patch，无法判断当前版本",
+                kind.display_name()
+            ));
+        }
+        let (id, label) = ui_version(kind, &state.mc_version, &patch.version);
+        loaders.push(CurrentLoader { kind, id, label });
+    }
+
+    LoaderSupport::Supported {
+        mc_version: state.mc_version,
+        release_time: state.base.release_time,
+        loaders,
+    }
+}
+
 /// patch 里的版本 → 版本选择器用的 id / 文案。
-fn ui_version(kind: LoaderKind, mc_version: &str, version: &str) -> (String, String) {
+pub(crate) fn ui_version(kind: LoaderKind, mc_version: &str, version: &str) -> (String, String) {
     match kind {
         // OptiFine 的 patch 版本是 `<mc>_<loader>`；安装请求只带 `<loader>`。
         LoaderKind::OptiFine => {
@@ -111,7 +147,7 @@ fn ui_version(kind: LoaderKind, mc_version: &str, version: &str) -> (String, Str
                 .to_string();
             (id, label)
         }
-        LoaderKind::Fabric | LoaderKind::Lwjgl2ImeFix => (version.to_string(), version.to_string()),
+        LoaderKind::Fabric => (version.to_string(), version.to_string()),
     }
 }
 
@@ -159,24 +195,32 @@ mod tests {
                 "id": "inst",
                 "dmcl-patches": [
                     {"id": "1.20.1"},
-                    {"name": "forge", "version": "1.20.1-47.2.0"},
-                    {"name": "optifine", "version": "1.20.1_HD_U_I6"},
-                    {"name": "lwjgl2-ime-fix", "version": dmcl_install::lwjgl2_ime_fix::PATCH_VERSION},
-                    {"name": "custom", "version": "1"}
+                    {"id": "forge", "name": "Forge", "version": "1.20.1-47.2.0"},
+                    {"id": "optifine", "name": "OptiFine", "version": "1.20.1_HD_U_I6"},
+                    {"id": "lwjgl2-ime-fix", "name": "LWJGL2 IME Fix", "version": dmcl_install::lwjgl2_ime_fix::PATCH_VERSION},
+                    {"id": "custom", "name": "Custom", "version": "1"}
                 ]
             }),
         );
 
         let (mc_version, loaders) = loaders(read_loader_support(&root, "inst"));
         assert_eq!(mc_version, "1.20.1");
-        assert_eq!(loaders.len(), 3);
+        assert_eq!(loaders.len(), 2);
         assert_eq!(loaders[0].kind, LoaderKind::Forge);
         assert_eq!(loaders[0].id, "1.20.1-47.2.0");
         assert_eq!(loaders[0].label, "47.2.0");
         assert_eq!(loaders[1].kind, LoaderKind::OptiFine);
         assert_eq!(loaders[1].id, "HD_U_I6");
-        assert_eq!(loaders[2].kind, LoaderKind::Lwjgl2ImeFix);
-        assert_eq!(loaders[2].id, dmcl_install::lwjgl2_ime_fix::PATCH_VERSION);
+
+        match read_patch_support(&root, "inst") {
+            PatchSupport::Supported(state) => {
+                assert_eq!(state.mc_version, "1.20.1");
+                assert_eq!(state.patches.len(), 4);
+                assert_eq!(state.patches[2].id, "lwjgl2-ime-fix");
+                assert_eq!(state.patches[2].name, "LWJGL2 IME Fix");
+            }
+            PatchSupport::Unsupported(reason) => panic!("{reason}"),
+        }
 
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -235,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_loader_patches_are_unsupported() {
+    fn duplicate_patch_ids_are_unsupported() {
         let root = root("duplicate");
         write(
             &root,
@@ -243,14 +287,18 @@ mod tests {
                 "id": "inst",
                 "dmcl-patches": [
                     {"id": "1.20.1"},
-                    {"name": "fabric", "version": "0.15.0"},
-                    {"name": "fabric", "version": "0.16.0"}
+                    {"id": "fabric", "name": "Fabric", "version": "0.15.0"},
+                    {"id": "fabric", "name": "Fabric", "version": "0.16.0"}
                 ]
             }),
         );
         assert!(matches!(
             read_loader_support(&root, "inst"),
             LoaderSupport::Unsupported(_)
+        ));
+        assert!(matches!(
+            read_patch_support(&root, "inst"),
+            PatchSupport::Unsupported(_)
         ));
 
         std::fs::remove_dir_all(&root).unwrap();

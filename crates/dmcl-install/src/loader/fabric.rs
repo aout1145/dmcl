@@ -12,6 +12,7 @@ use dmcl_mcpatch::VersionJsonPatch;
 use dmcl_task::{task_fn, Handle, StepId, TaskContext, TaskGraphBuilder};
 
 use crate::options::InstallOptions;
+use crate::spec::LoaderKind;
 
 /// 取 Fabric 的 loader profile。
 pub async fn fetch_fabric_metadata(
@@ -44,7 +45,8 @@ pub async fn download_fabric_libraries(
 /// 把 Fabric loader profile 转成要应用的 patch。
 pub fn fabric_patch(loader_version: &str, metadata: &VersionJson) -> VersionJsonPatch {
     VersionJsonPatch {
-        name: "fabric".to_string(),
+        id: LoaderKind::Fabric.as_str().to_string(),
+        name: LoaderKind::Fabric.display_name().to_string(),
         version: loader_version.to_string(),
         libraries: metadata.libraries.clone(),
         tweakers: Vec::new(),

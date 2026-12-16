@@ -6,8 +6,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 
 use dmcl_install::{
-    default_version_name, install_task, validate_version_name, InstallSpec, LoaderAvailability,
-    LoaderKind,
+    default_builtin_patches, default_version_name, install_task, validate_version_name,
+    InstallSpec, LoaderAvailability, LoaderKind,
 };
 use dmcl_mcmeta::fabric::FabricLoaderEntry;
 use dmcl_mcmeta::forge::ForgeVersionEntry;
@@ -36,12 +36,10 @@ pub(crate) struct InstallArgs {
     pub neoforge: Option<Option<String>>,
     pub fabric: Option<Option<String>>,
     pub optifine: Option<Option<String>>,
-    /// 应用中文输入补丁（LWJGL 2.9.x 的输入法修复）。
-    pub inputfix: bool,
 }
 
 impl InstallArgs {
-    /// 请求了哪些加载器（固定顺序：forge → neoforge → fabric → optifine → 中文输入补丁）。
+    /// 请求了哪些加载器（固定顺序：forge → neoforge → fabric → optifine）。
     fn requested_loaders(&self) -> Vec<(LoaderKind, Option<&str>)> {
         let mut loaders = Vec::new();
         for (kind, requested) in [
@@ -53,9 +51,6 @@ impl InstallArgs {
             if let Some(version) = requested {
                 loaders.push((kind, version.as_deref()));
             }
-        }
-        if self.inputfix {
-            loaders.push((LoaderKind::Lwjgl2ImeFix, None));
         }
         loaders
     }
@@ -125,8 +120,8 @@ pub(crate) async fn run(args: InstallArgs, config: &Config, root_path: &Path) ->
         };
         loaders.push((kind, version));
     }
+    let date = release_date(&source, &args.version_id).await?;
     if !loaders.is_empty() {
-        let date = release_date(&source, &args.version_id).await?;
         check_availability(&loaders, &args.version_id, &date)?;
     }
 
@@ -144,6 +139,9 @@ pub(crate) async fn run(args: InstallArgs, config: &Config, root_path: &Path) ->
     for (kind, version) in &loaders {
         println!("使用 {} {version}", kind.display_name());
     }
+    for patch in default_builtin_patches(&date) {
+        println!("应用内置补丁 {} {}", patch.name, patch.version);
+    }
     println!("安装为 {version_name}");
 
     // 先把选项准备好，配置有问题时不要提前删掉已有版本。
@@ -152,7 +150,8 @@ pub(crate) async fn run(args: InstallArgs, config: &Config, root_path: &Path) ->
         remove_existing_version(root_path, &version_name).await?;
     }
 
-    let mut spec = InstallSpec::new(args.version_id.clone(), version_name);
+    let mut spec =
+        InstallSpec::new(args.version_id.clone(), version_name).with_default_builtin_patches(&date);
     for (kind, version) in &loaders {
         spec = spec.with_loader(*kind, version.clone());
     }
@@ -191,8 +190,6 @@ async fn latest_loader(source: &Source, kind: LoaderKind, mc_version: &str) -> R
         LoaderKind::Forge => latest_forge(&source.fetch_forge_versions(mc_version).await?),
         LoaderKind::NeoForge => latest_neoforge(&source.fetch_neoforge_versions(mc_version).await?),
         LoaderKind::OptiFine => latest_optifine(&source.fetch_optifine_versions(mc_version).await?),
-        // 中文输入补丁的版本由目标版本里的 LWJGL 唯一决定，安装请求里只带补丁版本。
-        LoaderKind::Lwjgl2ImeFix => Some(dmcl_install::lwjgl2_ime_fix::PATCH_VERSION.to_string()),
     };
     version.with_context(|| {
         format!(
@@ -279,13 +276,12 @@ mod tests {
             neoforge: None,
             fabric: Some(None),
             optifine: Some(Some("HD_U_H8".into())),
-            inputfix: true,
         };
         let loaders = args.requested_loaders();
+        assert_eq!(loaders.len(), 3);
         assert_eq!(loaders[0].0, LoaderKind::Forge);
         assert_eq!(loaders[1].0, LoaderKind::Fabric);
         assert_eq!(loaders[2].0, LoaderKind::OptiFine);
-        assert_eq!(loaders[3].0, LoaderKind::Lwjgl2ImeFix);
     }
 
     #[tokio::test]

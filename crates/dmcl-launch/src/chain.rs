@@ -11,7 +11,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
-use dmcl_game::{resolve_version, GameFilesOptions, ResolvedVersion, VersionRef};
+use dmcl_game::{
+    lock_instance_task, resolve_version, GameFilesOptions, InstanceLock, ResolvedVersion,
+    VersionRef,
+};
 use dmcl_java::{JavaOption, JavaResolver, JreAutoInstall};
 use dmcl_task::{Task, TaskContext, TaskGraph, TaskGraphBuilder};
 
@@ -64,8 +67,8 @@ impl ReadVersionTask {
 }
 
 #[async_trait::async_trait]
-impl Task<(), ResolvedVersion> for ReadVersionTask {
-    async fn run(&self, _input: (), _ctx: TaskContext) -> Result<ResolvedVersion> {
+impl Task<Arc<InstanceLock>, ResolvedVersion> for ReadVersionTask {
+    async fn run(&self, _lock: Arc<InstanceLock>, _ctx: TaskContext) -> Result<ResolvedVersion> {
         resolve_version(&self.version).await
     }
 }
@@ -129,10 +132,16 @@ pub fn launch_chain(
     let downloads = files.download_context(builder.progress());
     let integrity_step = builder.step("检查游戏完整性");
 
+    let locked = builder.add(
+        integrity_step,
+        "锁定实例",
+        (),
+        lock_instance_task(version.clone()),
+    );
     let read = builder.add(
         integrity_step,
         "读取版本",
-        (),
+        locked,
         ReadVersionTask::new(version),
     );
     let files_name = match integrity {
@@ -265,7 +274,11 @@ mod tests {
         let version = chain.version.clone();
         let resolved = run_node(move |ctx| {
             let task = ReadVersionTask::new(version.clone());
-            async move { task.run((), ctx).await }
+            let version = version.clone();
+            async move {
+                let lock = Arc::new(InstanceLock::acquire(&version).await);
+                task.run(lock, ctx).await
+            }
         })
         .await
         .unwrap();

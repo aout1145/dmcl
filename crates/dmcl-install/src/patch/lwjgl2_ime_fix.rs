@@ -1,4 +1,4 @@
-//! LWJGL 2.9.x 的中文输入补丁（界面名）。
+//! LWJGL 2.9.x 的中文输入补丁（LWJGL2 IME Fix），内置补丁之一。
 //!
 //! 它不是加载器：不改主类、不改启动参数，只把版本里的 LWJGL 换成改写过的副本。
 //! 补丁由上游统一的 installer jar 生成，启动器不重写里面的逻辑：
@@ -27,18 +27,41 @@ use dmcl_game::{base_name, download_planned, PlannedFile, ResolvedVersion};
 use dmcl_mcmeta::layout::libraries_dir;
 use dmcl_mcmeta::maven::{lib_name_get_version, lib_name_to_path};
 use dmcl_mcmeta::os::Os;
-use dmcl_mcmeta::vanilla::{rules_allow, Artifact, Library, RuleContext};
+use dmcl_mcmeta::vanilla::{rules_allow, Artifact, Library, RuleContext, VersionJson};
 use dmcl_mcpatch::VersionJsonPatch;
-use dmcl_task::{task_fn, CommandTask, Handle, StepId, Task, TaskContext, TaskGraphBuilder};
+use dmcl_task::{task_fn, CommandTask, Task, TaskContext};
 use serde::Deserialize;
+use time::macros::date;
+use time::Date;
 
 use crate::archive::read_entry;
 use crate::options::InstallOptions;
+use crate::patch::{BuiltinPatch, BuiltinPatchContext, BuiltinPatchTask};
+use crate::support::parse_release_date;
 
 /// patch 条目的版本，与补丁 release 的 tag 对齐。
 ///
-/// 补丁内容变化时递增：`update_loaders_task` 据此判断要不要重新生成产物。
+/// 补丁内容变化时递增：内置补丁据此判断要不要重新生成产物。
 pub use dmcl_lwjgl2_ime_fix::VERSION as PATCH_VERSION;
+
+/// 补丁覆盖的 LWJGL 2.9.x 只在 1.7.5 到 1.12.2 之间使用。
+///
+/// 边界是两端正式版的发布时间；具体版本线仍以版本 JSON 里的 LWJGL 为准（见
+/// [`is_supported`]），这里只管粗筛。
+const AVAILABLE_SINCE: Date = date!(2014 - 02 - 26);
+const AVAILABLE_UNTIL: Date = date!(2017 - 09 - 18);
+
+/// 内置补丁定义（内置补丁表与安装 / 更新流程共用）。
+pub(crate) const BUILTIN_PATCH: BuiltinPatch = BuiltinPatch {
+    id: "lwjgl2-ime-fix",
+    name: "LWJGL2 IME Fix",
+    description: "修复 LWJGL 2.9.x 的输入法输入。",
+    version: PATCH_VERSION,
+    default_enabled: true,
+    available_on,
+    applies,
+    task: lwjgl2_ime_fix_task,
+};
 
 /// 类 jar 的坐标前缀。
 const CLASS_LIBRARY: &str = "org.lwjgl.lwjgl:lwjgl";
@@ -301,7 +324,8 @@ async fn run_installer(
 /// 模板里的库列表就是需要应用的 patch。
 fn patch_for(target: &Target) -> VersionJsonPatch {
     VersionJsonPatch {
-        name: "lwjgl2-ime-fix".to_string(),
+        id: BUILTIN_PATCH.id.to_string(),
+        name: BUILTIN_PATCH.name.to_string(),
         version: PATCH_VERSION.to_string(),
         libraries: target.outputs.clone(),
         tweakers: Vec::new(),
@@ -313,46 +337,28 @@ fn patch_for(target: &Target) -> VersionJsonPatch {
     }
 }
 
-/// 往安装图里追加补丁：解析安装器清单 → 下载所需库 → 运行安装器。
-pub(crate) fn add_lwjgl2_ime_fix_install(
-    builder: &mut TaskGraphBuilder,
-    step: StepId,
-    options: Arc<InstallOptions>,
-    downloads: Arc<DownloadContext>,
-    version: Handle<ResolvedVersion>,
-) -> Handle<VersionJsonPatch> {
-    let target = builder.add(
-        step,
-        "解析安装器",
-        version,
-        task_fn(|version: Arc<ResolvedVersion>, _ctx| async move { resolve_target(&version) }),
-    );
-    let downloaded = builder.add(
-        step,
-        "下载所需库",
-        target.clone(),
-        task_fn({
+/// 按发布时间粗略判断补丁是否覆盖这个 Minecraft 版本。
+pub fn available_on(release_time: &str) -> bool {
+    parse_release_date(release_time)
+        .is_some_and(|date| date >= AVAILABLE_SINCE && date <= AVAILABLE_UNTIL)
+}
+
+/// 按原版版本 JSON 判断目标版本的 LWJGL 是否受支持。
+fn applies(version: &VersionJson) -> bool {
+    is_supported(&version.libraries)
+}
+
+/// 创建内置补丁任务：依次解析安装器清单、下载所需库并运行安装器。
+fn lwjgl2_ime_fix_task(context: BuiltinPatchContext) -> BuiltinPatchTask {
+    let options = context.options;
+    let downloads = context.downloads;
+    Box::new(task_fn(
+        move |version: Arc<ResolvedVersion>, ctx: TaskContext| {
             let options = options.clone();
             let downloads = downloads.clone();
-            move |target: Arc<Target>, ctx: TaskContext| {
-                let options = options.clone();
-                let downloads = downloads.clone();
-                async move { download_inputs(&options, &downloads, &target, &ctx).await }
-            }
-        }),
-    );
-    builder.add(
-        step,
-        "运行安装器",
-        (target, downloaded),
-        task_fn(
-            move |(target, _downloaded): (Arc<Target>, Arc<()>), ctx: TaskContext| {
-                let options = options.clone();
-                let downloads = downloads.clone();
-                async move { run_installer(&options, &downloads, &target, &ctx).await }
-            },
-        ),
-    )
+            async move { install_lwjgl2_ime_fix(&options, &downloads, &version, &ctx).await }
+        },
+    ))
 }
 
 /// 顺序执行各步骤并返回要应用的 patch；任务图会把步骤拆成并行任务。
@@ -390,6 +396,17 @@ mod tests {
             {"action": "disallow", "os": {"name": "osx"}}
         ]))
         .unwrap()
+    }
+
+    #[test]
+    fn availability_covers_the_lwjgl2_era_only() {
+        assert!(!available_on("2014-02-25"));
+        // 1.7.5 / 1.12.2 是两端正式版。
+        assert!(available_on("2014-02-26"));
+        assert!(available_on("2017-09-18"));
+        assert!(!available_on("2017-09-19"));
+        // 版本清单给的是完整时间戳。
+        assert!(available_on("2014-02-26T09:00:00+00:00"));
     }
 
     #[test]
@@ -513,7 +530,8 @@ mod tests {
             outputs: data.targets["2.9.1"].outputs.clone(),
         };
         let patch = patch_for(&target);
-        assert_eq!(patch.name, "lwjgl2-ime-fix");
+        assert_eq!(patch.id, "lwjgl2-ime-fix");
+        assert_eq!(patch.name, "LWJGL2 IME Fix");
         assert_eq!(patch.version, PATCH_VERSION);
         assert_eq!(patch.libraries.len(), target.outputs.len());
     }

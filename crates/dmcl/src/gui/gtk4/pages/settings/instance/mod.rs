@@ -1,15 +1,18 @@
 //! 单个实例的设置页：左侧分两组分类，右侧按分类显示实例信息或游戏设置。
 //!
 //! 「实例」分类编辑图标、名称、分类、加载器并删除实例；「启动」复用全局游戏设置
-//! 表单；「模组」「资源包」「光影包」用通用内容页列出游戏目录里的对应内容。页面是关闭即销毁的一次性标签页；实例文件
-//! 的变化不走全局配置仓库，各子页面自己写盘。同一实例由根组件按 `(root, 实例名)` 去重，
-//! 这个模块只负责页面本身。
+//! 表单；「补丁」管理补丁的启用与顺序；「模组」「资源包」「光影包」用通用内容页列出
+//! 游戏目录里的对应内容。页面是关闭即销毁的一次性标签页；实例文件的变化不走全局配置
+//! 仓库，各子页面自己写盘。同一实例由根组件按 `(root, 实例名)` 去重，这个模块只负责
+//! 页面本身。
 
 mod content;
 mod files;
 mod general;
 mod loaders;
+mod patches;
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -27,7 +30,8 @@ use crate::gui::gtk4::pages::settings::JavaProbeCache;
 
 use super::game::{GameOptionsInit, GameOptionsMsg, GameOptionsPage, InstanceGameOptionsTarget};
 use content::{ContentInit, ContentMsg, ContentPage, ContentSpec};
-use general::{GeneralInit, GeneralOut, GeneralPage};
+use general::{GeneralInit, GeneralMsg, GeneralOut, GeneralPage};
+use patches::{PatchesInit, PatchesMsg, PatchesOut, PatchesPage};
 
 pub(crate) use content::CSS as CONTENT_CSS;
 
@@ -45,8 +49,38 @@ pub(crate) enum InstanceOut {
 pub(crate) enum InstanceMsg {
     /// 全局配置改过了：让表单重新读取实例覆盖。
     ConfigChanged,
+    /// 左侧分类被点击。
+    SelectCategory(Category),
+    /// 用户确认放弃未应用改动后切换分类。
+    DiscardAndNavigate(Category),
     /// 「实例」分类的动作。
     General(GeneralOut),
+    /// 「补丁」分类的动作。
+    Patches(PatchesOut),
+}
+
+/// 实例设置页左侧的分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Category {
+    General,
+    Game,
+    Patches,
+    Mods,
+    ResourcePacks,
+    ShaderPacks,
+}
+
+impl Category {
+    fn stack_name(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Game => "game",
+            Self::Patches => "patches",
+            Self::Mods => "mods",
+            Self::ResourcePacks => "resource-packs",
+            Self::ShaderPacks => "shader-packs",
+        }
+    }
 }
 
 pub(crate) struct InstancePage {
@@ -54,14 +88,23 @@ pub(crate) struct InstancePage {
     target: Rc<InstanceGameOptionsTarget>,
     general: Controller<GeneralPage>,
     game: Controller<GameOptionsPage>,
+    patches: Controller<PatchesPage>,
     mods: Controller<ContentPage>,
     resource_packs: Controller<ContentPage>,
     shader_packs: Controller<ContentPage>,
+    instance_list: gtk::ListBox,
+    tools_list: gtk::ListBox,
+    content_stack: gtk::Stack,
+    current_page: Category,
+    general_dirty: bool,
+    patches_dirty: bool,
+    /// 共享给根组件：关闭标签时用来判断是否需要确认。
+    dirty_flag: Rc<Cell<bool>>,
 }
 
 #[relm4::component(pub(crate))]
 impl SimpleComponent for InstancePage {
-    type Init = PageInit<(Rc<Shell>, PathBuf, String, Vec<String>)>;
+    type Init = PageInit<(Rc<Shell>, PathBuf, String, Vec<String>, Rc<Cell<bool>>)>;
     type Input = InstanceMsg;
     type Output = InstanceOut;
 
@@ -102,6 +145,14 @@ impl SimpleComponent for InstancePage {
                                 set_activatable: true,
                                 add_prefix = &gtk::Image {
                                     set_icon_name: Some("media-playback-start-symbolic"),
+                                },
+                            },
+
+                            append = &adw::ActionRow {
+                                set_title: "补丁",
+                                set_activatable: true,
+                                add_prefix = &gtk::Image {
+                                    set_icon_name: Some("emblem-system-symbolic"),
                                 },
                             },
                         },
@@ -179,7 +230,7 @@ impl SimpleComponent for InstancePage {
     ) -> ComponentParts<Self> {
         let PageInit {
             tab,
-            args: (shell, root_path, name, categories),
+            args: (shell, root_path, name, categories, dirty_flag),
         } = init;
         let config = config_store::store().config();
         let cache = Rc::new(JavaProbeCache::new());
@@ -206,7 +257,7 @@ impl SimpleComponent for InstancePage {
         let general = GeneralPage::builder()
             .launch(GeneralInit {
                 shell: Rc::clone(&shell),
-                page_toast,
+                page_toast: page_toast.clone(),
                 root_path: root_path.clone(),
                 name: name.clone(),
                 categories,
@@ -214,6 +265,17 @@ impl SimpleComponent for InstancePage {
             .forward(sender.input_sender(), InstanceMsg::General);
         let general_widget = general.widget().clone();
         general_widget.set_vexpand(true);
+
+        let patches = PatchesPage::builder()
+            .launch(PatchesInit {
+                shell: Rc::clone(&shell),
+                page_toast,
+                root_path: root_path.clone(),
+                name: name.clone(),
+            })
+            .forward(sender.input_sender(), InstanceMsg::Patches);
+        let patches_widget = patches.widget().clone();
+        patches_widget.set_vexpand(true);
 
         let content_page = |spec: ContentSpec| {
             let page = ContentPage::builder()
@@ -273,71 +335,63 @@ impl SimpleComponent for InstancePage {
             }
         });
 
-        let model = Self {
+        let widgets = view_output!();
+        widgets
+            .content_stack
+            .add_named(general.widget(), Some("general"));
+        widgets.content_stack.add_named(game.widget(), Some("game"));
+        widgets
+            .content_stack
+            .add_named(patches.widget(), Some("patches"));
+        widgets.content_stack.add_named(mods.widget(), Some("mods"));
+        widgets
+            .content_stack
+            .add_named(resource_packs.widget(), Some("resource-packs"));
+        widgets
+            .content_stack
+            .add_named(shader_packs.widget(), Some("shader-packs"));
+        {
+            let sender = sender.clone();
+            widgets.instance_list.connect_row_activated(move |_, row| {
+                let category = match row.index() {
+                    0 => Category::General,
+                    1 => Category::Game,
+                    2 => Category::Patches,
+                    _ => return,
+                };
+                sender.input(InstanceMsg::SelectCategory(category));
+            });
+        }
+        {
+            widgets.tools_list.connect_row_activated(move |_, row| {
+                let category = match row.index() {
+                    0 => Category::Mods,
+                    1 => Category::ResourcePacks,
+                    2 => Category::ShaderPacks,
+                    _ => return,
+                };
+                sender.input(InstanceMsg::SelectCategory(category));
+            });
+        }
+        let mut model = Self {
             tab,
             target,
             general,
             game,
+            patches,
             mods,
             resource_packs,
             shader_packs,
+            instance_list: widgets.instance_list.clone(),
+            tools_list: widgets.tools_list.clone(),
+            content_stack: widgets.content_stack.clone(),
+            current_page: Category::General,
+            general_dirty: false,
+            patches_dirty: false,
+            dirty_flag,
         };
-
-        let widgets = view_output!();
-        widgets
-            .content_stack
-            .add_named(model.general.widget(), Some("general"));
-        widgets
-            .content_stack
-            .add_named(model.game.widget(), Some("game"));
-        widgets
-            .content_stack
-            .add_named(model.mods.widget(), Some("mods"));
-        widgets
-            .content_stack
-            .add_named(model.resource_packs.widget(), Some("resource-packs"));
-        widgets
-            .content_stack
-            .add_named(model.shader_packs.widget(), Some("shader-packs"));
-        {
-            let stack = widgets.content_stack.clone();
-            let tools = widgets.tools_list.clone();
-            widgets.instance_list.connect_row_selected(move |_, row| {
-                let Some(row) = row else {
-                    return;
-                };
-                let page = match row.index() {
-                    0 => "general",
-                    1 => "game",
-                    _ => return,
-                };
-                tools.unselect_all();
-                stack.set_visible_child_name(page);
-            });
-        }
-        {
-            let stack = widgets.content_stack.clone();
-            let main = widgets.instance_list.clone();
-            widgets.tools_list.connect_row_selected(move |_, row| {
-                let Some(row) = row else {
-                    return;
-                };
-                let page = match row.index() {
-                    0 => "mods",
-                    1 => "resource-packs",
-                    2 => "shader-packs",
-                    _ => return,
-                };
-                main.unselect_all();
-                // 页面显示时自己重算游戏目录并扫描，版本隔离的变化也会被带上。
-                stack.set_visible_child_name(page);
-            });
-        }
-        // 默认停在「实例」。
-        if let Some(row) = widgets.instance_list.row_at_index(0) {
-            widgets.instance_list.select_row(Some(&row));
-        }
-        widgets.content_stack.set_visible_child_name("general");
+        model.show_category(Category::General);
+        model.sync_dirty();
 
         ComponentParts { model, widgets }
     }
@@ -350,23 +404,160 @@ impl SimpleComponent for InstancePage {
                     let _ = page.sender().send(ContentMsg::Reload);
                 }
             }
-            InstanceMsg::General(GeneralOut::Renamed { old, new }) => {
-                self.target.rename(&new);
-                self.tab.set_title(&instance_tab_title(&new));
-                for page in [&self.mods, &self.resource_packs, &self.shader_packs] {
-                    let _ = page.sender().send(ContentMsg::Renamed(new.clone()));
+            InstanceMsg::SelectCategory(target) => self.request_category(target, &sender),
+            InstanceMsg::DiscardAndNavigate(target) => self.discard_and_navigate(target),
+            InstanceMsg::General(out) => match out {
+                GeneralOut::Dirty(dirty) => {
+                    self.general_dirty = dirty;
+                    self.sync_dirty();
                 }
-                let _ = sender.output(InstanceOut::Renamed { old, new });
-            }
-            InstanceMsg::General(GeneralOut::Deleted { name }) => {
-                let _ = sender.output(InstanceOut::Deleted { name });
-            }
+                GeneralOut::Busy(busy) => {
+                    let _ = self.patches.sender().send(PatchesMsg::SetLocked(busy));
+                    if !busy && self.current_page == Category::Patches {
+                        let _ = self.patches.sender().send(PatchesMsg::Reload);
+                    }
+                }
+                GeneralOut::Renamed { old, new } => {
+                    self.target.rename(&new);
+                    self.tab.set_title(&instance_tab_title(&new));
+                    for page in [&self.mods, &self.resource_packs, &self.shader_packs] {
+                        let _ = page.sender().send(ContentMsg::Renamed(new.clone()));
+                    }
+                    let _ = self.patches.sender().send(PatchesMsg::Renamed(new.clone()));
+                    let _ = sender.output(InstanceOut::Renamed { old, new });
+                }
+                GeneralOut::Deleted { name } => {
+                    let _ = sender.output(InstanceOut::Deleted { name });
+                }
+            },
+            InstanceMsg::Patches(out) => match out {
+                PatchesOut::Dirty(dirty) => {
+                    self.patches_dirty = dirty;
+                    self.sync_dirty();
+                }
+                PatchesOut::Busy(busy) => {
+                    let _ = self.general.sender().send(GeneralMsg::SetLocked(busy));
+                }
+            },
         }
     }
 }
 
+impl InstancePage {
+    fn sync_dirty(&self) {
+        self.dirty_flag
+            .set(self.general_dirty || self.patches_dirty);
+    }
+
+    fn dirty_source(&self) -> Option<Category> {
+        match self.current_page {
+            Category::General if self.general_dirty => Some(Category::General),
+            Category::Patches if self.patches_dirty => Some(Category::Patches),
+            _ => None,
+        }
+    }
+
+    fn show_category(&mut self, category: Category) {
+        self.content_stack
+            .set_visible_child_name(category.stack_name());
+        let select = |list: &gtk::ListBox, index: i32| {
+            if let Some(row) = list.row_at_index(index) {
+                list.select_row(Some(&row));
+            }
+        };
+        match category {
+            Category::General => {
+                self.tools_list.unselect_all();
+                select(&self.instance_list, 0);
+            }
+            Category::Game => {
+                self.tools_list.unselect_all();
+                select(&self.instance_list, 1);
+            }
+            Category::Patches => {
+                self.tools_list.unselect_all();
+                select(&self.instance_list, 2);
+            }
+            Category::Mods => {
+                self.instance_list.unselect_all();
+                select(&self.tools_list, 0);
+            }
+            Category::ResourcePacks => {
+                self.instance_list.unselect_all();
+                select(&self.tools_list, 1);
+            }
+            Category::ShaderPacks => {
+                self.instance_list.unselect_all();
+                select(&self.tools_list, 2);
+            }
+        }
+    }
+
+    fn request_category(&mut self, target: Category, sender: &ComponentSender<Self>) {
+        if target == self.current_page {
+            self.show_category(target);
+            return;
+        }
+        // 弹确认框期间先恢复原来的选中项，确认放弃后再切。
+        let source = self.current_page;
+        self.show_category(source);
+        let Some(dirty) = self.dirty_source() else {
+            self.navigate(target);
+            return;
+        };
+        let Some(window) = relm4::main_adw_application().active_window() else {
+            return;
+        };
+        let body = match dirty {
+            Category::General => "加载器更改尚未应用，切换分类后会丢失。",
+            Category::Patches => "补丁更改尚未应用，切换分类后会丢失。",
+            _ => "未应用的更改会丢失。",
+        };
+        let dialog = adw::AlertDialog::new(Some("放弃未应用的更改？"), Some(body));
+        dialog.add_response("cancel", "取消");
+        dialog.add_response("discard", "放弃更改");
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let sender = sender.clone();
+        dialog.connect_response(None, move |dialog, response| {
+            if response == "discard" {
+                let _ = sender
+                    .input_sender()
+                    .send(InstanceMsg::DiscardAndNavigate(target));
+            }
+            dialog.close();
+        });
+        dialog.present(Some(&window));
+    }
+
+    fn discard_and_navigate(&mut self, target: Category) {
+        match self.current_page {
+            Category::General => {
+                let _ = self.general.sender().send(GeneralMsg::DiscardChanges);
+                self.general_dirty = false;
+            }
+            Category::Patches => {
+                let _ = self.patches.sender().send(PatchesMsg::DiscardChanges);
+                self.patches_dirty = false;
+            }
+            _ => {}
+        }
+        self.sync_dirty();
+        self.navigate(target);
+    }
+
+    fn navigate(&mut self, target: Category) {
+        self.current_page = target;
+        if target == Category::Patches {
+            let _ = self.patches.sender().send(PatchesMsg::Reload);
+        }
+        self.show_category(target);
+    }
+}
+
 impl Page for InstancePage {
-    type Args = (Rc<Shell>, PathBuf, String, Vec<String>);
+    type Args = (Rc<Shell>, PathBuf, String, Vec<String>, Rc<Cell<bool>>);
 }
 
 fn instance_tab_title(name: &str) -> String {

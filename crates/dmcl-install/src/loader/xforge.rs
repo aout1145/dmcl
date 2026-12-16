@@ -25,6 +25,7 @@ use dmcl_task::{task_fn, CommandTask, StepId, Task, TaskContext};
 use crate::archive::{main_class_of, open_archive};
 use crate::io::write_safe;
 use crate::options::InstallOptions;
+use crate::spec::LoaderKind;
 
 /// 安装 Forge / NeoForge 时在步骤之间传递的中间值。
 #[derive(Clone)]
@@ -411,7 +412,7 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 /// 1.12.2 及更早的 Forge 用 `minecraftArguments` 表达启动方式，这里不直接沿用整串
 /// 参数，而是把其中的 `--tweakClass` 解析到 [`VersionJsonPatch::tweakers`]。
 pub(crate) fn installer_patch(
-    name: impl Into<String>,
+    kind: LoaderKind,
     version: impl Into<String>,
     json: &VersionJson,
 ) -> VersionJsonPatch {
@@ -425,7 +426,8 @@ pub(crate) fn installer_patch(
     };
 
     VersionJsonPatch {
-        name: name.into(),
+        id: kind.as_str().to_string(),
+        name: kind.display_name().to_string(),
         version: version.into(),
         libraries: json.libraries.clone(),
         tweakers,
@@ -474,9 +476,10 @@ mod tests {
         )
         .unwrap();
 
-        let patch = installer_patch("forge", "1.20.1-47.2.0", &json);
+        let patch = installer_patch(LoaderKind::Forge, "1.20.1-47.2.0", &json);
 
-        assert_eq!(patch.name, "forge");
+        assert_eq!(patch.id, "forge");
+        assert_eq!(patch.name, "Forge");
         assert_eq!(patch.version, "1.20.1-47.2.0");
         assert_eq!(patch.kind.as_deref(), Some("release"));
         assert_eq!(
@@ -514,7 +517,7 @@ mod tests {
         )
         .unwrap();
 
-        let patch = installer_patch("forge", "1.11.2-13.20.1.2429", &json);
+        let patch = installer_patch(LoaderKind::Forge, "1.11.2-13.20.1.2429", &json);
 
         assert_eq!(
             patch.tweakers,

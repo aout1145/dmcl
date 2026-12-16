@@ -5,8 +5,9 @@ Dacite 对版本 JSON 的扩展：加载器 patch、patch 历史与 `versions/<n
 
 ## 职责
 
-- **patch 文档**（`VersionJsonPatch`）：加载器安装产出的「要改什么」，包含库、主类、
-  启动参数、tweaker，以及只用于显示的 `type` / `releaseTime`。
+- **patch 文档**（`VersionJsonPatch`）：一次要做的版本改动，包含稳定的 `id`、展示用的
+  `name`、库、主类、启动参数、tweaker，以及只用于显示的 `type` / `releaseTime`。
+  `id` 用来区分与匹配 patch，`name` 不参与匹配。
 - **应用规则**：把 patch 按顺序叠加到原版版本 JSON；同键 + 同 rules 的库按 maven
   版本号高者胜出，版本相同或无法比较时以**后应用的 patch** 为准，不同 rules 的变体共存。
 - **patch 历史**：应用过的 patch 写进 `dmcl-patches`，`[0]` 永远是应用前的原版快照。

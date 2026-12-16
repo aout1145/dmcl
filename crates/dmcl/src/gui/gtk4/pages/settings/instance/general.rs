@@ -15,7 +15,7 @@ use relm4::gtk::gdk;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
-use dmcl_game::{detect_version, VersionRef};
+use dmcl_game::{detect_version, InstanceLock, VersionRef};
 use dmcl_install::{
     update_loaders_task, validate_version_name, LoaderKind, LoaderRequest, LoaderUpdate,
 };
@@ -51,6 +51,10 @@ pub(crate) struct GeneralInit {
 /// 「实例」分类发给设置页的输出。
 #[derive(Debug)]
 pub(crate) enum GeneralOut {
+    /// 加载器选择有未应用的更改。
+    Dirty(bool),
+    /// 本页正在执行实例文件操作。
+    Busy(bool),
     /// 实例目录已经改名。
     Renamed { old: String, new: String },
     /// 实例目录已经删除。
@@ -92,6 +96,8 @@ pub(crate) enum GeneralMsg {
     DeleteConfirmed,
     Deleted,
     DeleteFailed(String),
+    SetLocked(bool),
+    DiscardChanges,
     LoaderChanged {
         kind: LoaderKind,
         item: Option<VersionItem>,
@@ -123,18 +129,40 @@ pub(crate) struct GeneralPage {
     mc_version: Option<String>,
     current_loaders: Vec<CurrentLoader>,
     busy: Option<Busy>,
+    /// 另一页正在执行写实例的操作，本页控件与动作都要禁用。
+    locked: bool,
+    reported_busy: bool,
+    reported_dirty: bool,
 }
 
 impl GeneralPage {
     fn is_busy(&self) -> bool {
-        self.busy.is_some()
+        self.busy.is_some() || self.locked
     }
 
-    /// 设置当前操作，并禁用会写文件或起任务的控件。
-    fn set_busy(&mut self, busy: Option<Busy>) {
-        self.busy = busy;
-        let enabled = busy.is_none();
-        self.category_picker.widget().set_sensitive(enabled);
+    fn sync_outputs(&mut self, sender: &ComponentSender<Self>) {
+        let busy = self.busy.is_some();
+        if busy != self.reported_busy {
+            self.reported_busy = busy;
+            let _ = sender.output(GeneralOut::Busy(busy));
+        }
+        let dirty = self.loader_dirty();
+        if dirty != self.reported_dirty {
+            self.reported_dirty = dirty;
+            let _ = sender.output(GeneralOut::Dirty(dirty));
+        }
+        self.category_picker.widget().set_sensitive(!self.is_busy());
+    }
+
+    fn reset_loader_selection(&mut self) {
+        let current = self.current_loaders.clone();
+        for &kind in LOADER_KINDS {
+            let item = current
+                .iter()
+                .find(|loader| loader.kind == kind)
+                .map(current_item);
+            self.loaders.set_selection(kind, item);
+        }
     }
 
     fn loader_dirty(&self) -> bool {
@@ -162,8 +190,10 @@ impl GeneralPage {
     fn loader_hint(&self) -> String {
         if self.busy == Some(Busy::Loaders) {
             "正在应用加载器…".to_string()
+        } else if self.locked {
+            "正在处理其它实例操作…".to_string()
         } else if self.loader_dirty() {
-            "应用后会重写版本 JSON；未变化的加载器复用已有文件。".to_string()
+            "有尚未应用的加载器更改。".to_string()
         } else {
             "加载器与当前实例一致。".to_string()
         }
@@ -280,25 +310,31 @@ impl GeneralPage {
             version_name: self.name.clone(),
             loaders,
         };
-        let graph = match update_loaders_task(options, update) {
-            Ok(graph) => graph,
-            Err(err) => {
-                self.shell
-                    .page_toast(&self.page_toast, &format!("无法调整加载器：{err:#}"));
-                return;
-            }
-        };
-        self.set_busy(Some(Busy::Loaders));
-        let handle = self
-            .shell
-            .run(format!("调整 {} 的加载器", self.name), graph);
-        self.shell.open_tasks();
+        self.busy = Some(Busy::Loaders);
+        let shell = Rc::clone(&self.shell);
+        let name = self.name.clone();
         let sender = sender.clone();
-        relm4::spawn(async move {
-            let result = handle.finished().await.map(|_| ());
-            let _ = sender
-                .input_sender()
-                .send(GeneralMsg::LoadersFinished(result));
+        relm4::spawn_local(async move {
+            match update_loaders_task(options, update).await {
+                Ok(graph) => {
+                    let handle = shell.run(format!("调整 {name} 的加载器"), graph);
+                    shell.open_tasks();
+                    let result = match handle.finished().await {
+                        Ok(_) => Ok(()),
+                        Err(err) => Err(format!("调整加载器失败：{err}")),
+                    };
+                    let _ = sender
+                        .input_sender()
+                        .send(GeneralMsg::LoadersFinished(result));
+                }
+                Err(err) => {
+                    let _ = sender
+                        .input_sender()
+                        .send(GeneralMsg::LoadersFinished(Err(format!(
+                            "无法调整加载器：{err:#}"
+                        ))));
+                }
+            }
         });
     }
 
@@ -622,6 +658,9 @@ impl SimpleComponent for GeneralPage {
             mc_version: None,
             current_loaders: Vec::new(),
             busy: None,
+            locked: false,
+            reported_busy: false,
+            reported_dirty: false,
         };
 
         let category_widget = model.category_picker.widget().clone();
@@ -642,6 +681,14 @@ impl SimpleComponent for GeneralPage {
     }
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+        let report = sender.clone();
+        self.handle(message, sender);
+        self.sync_outputs(&report);
+    }
+}
+
+impl GeneralPage {
+    fn handle(&mut self, message: GeneralMsg, sender: ComponentSender<Self>) {
         match message {
             GeneralMsg::RenameRequested => self.show_rename_dialog(&sender),
             GeneralMsg::Rename(new_name) => {
@@ -662,10 +709,12 @@ impl SimpleComponent for GeneralPage {
                 let root = self.root_path.clone();
                 let category = self.category.clone();
                 let lock = Arc::clone(&self.category_write_lock);
-                self.set_busy(Some(Busy::Rename));
+                self.busy = Some(Busy::Rename);
                 let sender = sender.clone();
+                let reference = VersionRef::new(root.clone(), old.clone());
                 relm4::spawn(async move {
                     let _writing = lock.lock().await;
+                    let _instance = InstanceLock::acquire(&reference).await;
                     if let Err(err) = write_category(&root, &old, &category).await {
                         let _ = sender.input_sender().send(GeneralMsg::CategoryWriteFailed {
                             attempted: category,
@@ -681,14 +730,14 @@ impl SimpleComponent for GeneralPage {
                 });
             }
             GeneralMsg::RenameDone { old, new } => {
-                self.set_busy(None);
+                self.busy = None;
                 self.name = new.clone();
                 self.refresh_auto_icon(&sender);
                 self.shell.page_toast(&self.page_toast, "已重命名实例");
                 let _ = sender.output(GeneralOut::Renamed { old, new });
             }
             GeneralMsg::RenameFailed(err) => {
-                self.set_busy(None);
+                self.busy = None;
                 self.shell
                     .page_toast(&self.page_toast, &format!("重命名实例失败：{err}"));
             }
@@ -699,7 +748,7 @@ impl SimpleComponent for GeneralPage {
                 self.custom_logo = false;
                 self.texture = self.auto_icon.texture();
                 let logo = version_dir(&self.root_path, &self.name).join("logo.png");
-                self.set_busy(Some(Busy::Icon));
+                self.busy = Some(Busy::Icon);
                 let sender = sender.clone();
                 relm4::spawn(async move {
                     let result = match tokio::fs::remove_file(&logo).await {
@@ -722,7 +771,7 @@ impl SimpleComponent for GeneralPage {
                 };
                 self.texture = Some(texture);
                 let destination = version_dir(&self.root_path, &self.name).join("logo.png");
-                self.set_busy(Some(Busy::Icon));
+                self.busy = Some(Busy::Icon);
                 let sender = sender.clone();
                 relm4::spawn_local(async move {
                     let result = save_png(&path, &destination);
@@ -734,11 +783,11 @@ impl SimpleComponent for GeneralPage {
                 });
             }
             GeneralMsg::IconSaved => {
-                self.set_busy(None);
+                self.busy = None;
                 self.custom_logo = true;
             }
             GeneralMsg::IconSaveFailed(err) => {
-                self.set_busy(None);
+                self.busy = None;
                 let logo = version_dir(&self.root_path, &self.name).join("logo.png");
                 self.custom_logo = logo.is_file();
                 self.texture = if self.custom_logo {
@@ -752,7 +801,7 @@ impl SimpleComponent for GeneralPage {
                     .page_toast(&self.page_toast, &format!("写入实例图标失败：{err}"));
             }
             GeneralMsg::AutoIconCleared(result) => {
-                self.set_busy(None);
+                self.busy = None;
                 match result {
                     Ok(()) => {
                         self.custom_logo = false;
@@ -789,7 +838,7 @@ impl SimpleComponent for GeneralPage {
                 self.schedule_category_flush(&sender);
             }
             GeneralMsg::FlushCategory => {
-                if self.is_busy() {
+                if self.busy.is_some() {
                     return;
                 }
                 self.persist_category(&sender);
@@ -813,11 +862,13 @@ impl SimpleComponent for GeneralPage {
                 if self.is_busy() {
                     return;
                 }
-                self.set_busy(Some(Busy::Delete));
+                self.busy = Some(Busy::Delete);
                 let root = self.root_path.clone();
                 let name = self.name.clone();
                 let sender = sender.clone();
+                let reference = VersionRef::new(root.clone(), name.clone());
                 relm4::spawn(async move {
+                    let _instance = InstanceLock::acquire(&reference).await;
                     let message = match delete_instance(&root, &name).await {
                         Ok(()) => GeneralMsg::Deleted,
                         Err(err) => GeneralMsg::DeleteFailed(format!("{err:#}")),
@@ -826,32 +877,37 @@ impl SimpleComponent for GeneralPage {
                 });
             }
             GeneralMsg::Deleted => {
-                self.set_busy(None);
+                self.busy = None;
                 self.shell.page_toast(&self.page_toast, "已删除实例");
                 let _ = sender.output(GeneralOut::Deleted {
                     name: self.name.clone(),
                 });
             }
             GeneralMsg::DeleteFailed(err) => {
-                self.set_busy(None);
+                self.busy = None;
                 self.shell
                     .page_toast(&self.page_toast, &format!("删除实例失败：{err}"));
+            }
+            GeneralMsg::SetLocked(locked) => {
+                self.locked = locked;
+            }
+            GeneralMsg::DiscardChanges => {
+                self.reset_loader_selection();
             }
             GeneralMsg::LoaderChanged { kind, item } => {
                 self.loaders.update_selection(kind, item);
             }
             GeneralMsg::ApplyLoaders => self.apply_loaders(&sender),
             GeneralMsg::LoadersFinished(Ok(())) => {
-                self.set_busy(None);
+                self.busy = None;
                 let support = read_loader_support(&self.root_path, &self.name);
                 self.apply_loader_support(support);
                 self.refresh_auto_icon(&sender);
                 self.shell.page_toast(&self.page_toast, "已更新加载器");
             }
             GeneralMsg::LoadersFinished(Err(err)) => {
-                self.set_busy(None);
-                self.shell
-                    .page_toast(&self.page_toast, &format!("调整加载器失败：{err}"));
+                self.busy = None;
+                self.shell.page_toast(&self.page_toast, &err);
             }
         }
     }

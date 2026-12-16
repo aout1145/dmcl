@@ -11,7 +11,7 @@
 CustomPage
 ├── InstanceSummary       名称 / 分类 / 图标 / 安装按钮
 ├── VersionSelect         Minecraft 版本
-└── LoaderSelector        Forge / Fabric / NeoForge / OptiFine / 中文输入补丁
+└── LoaderSelector        Forge / Fabric / NeoForge / OptiFine
         │
         ▼
   自动命名 / 图标 / 冲突检查 / InstallSpec
@@ -39,8 +39,7 @@ CustomPage
 ## LoaderSelector
 
 加载器行集合：按 `LOADER_KINDS` 顺序为每种加载器创建一行 `VersionSelect`，负责各数据源的
-取数与条目适配、中文输入补丁的内置版本、搜索框配置，以及 `LoaderKind::conflicts_with`
-冲突检查。`set_minecraft` 按 MC 版本与发布时间统一计算每行加载器的显示 / 置灰 / 隐藏和
+取数与条目适配、搜索框配置，以及 `LoaderKind::conflicts_with` 冲突检查。`set_minecraft` 按 MC 版本与发布时间统一计算每行加载器的显示 / 置灰 / 隐藏和
 取数上下文；冲突行禁用并提示「与 xx 冲突」，取消另一项后恢复。安装页与实例设置页都使用
 同一套行逻辑，区别只在安装页从空选择开始并可自选 MC 版本，实例设置页传入已安装的加载器
 选择且 MC 版本固定。页面通过初始化回调接收选择变化，并读取当前选中项；行的摆放与后续

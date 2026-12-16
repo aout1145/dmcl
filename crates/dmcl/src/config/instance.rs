@@ -12,9 +12,12 @@
 //! ```
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
+
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// 实例配置文件路径：`<root>/versions/<version_name>/.dmcl/dmcl.json`。
 pub fn instance_config_path(root: &Path, version_name: &str) -> PathBuf {
@@ -193,7 +196,8 @@ async fn edit_instance_document(
         .with_context(|| format!("无法创建 {}", config_dir.display()))?;
 
     let text = format!("{}\n", serde_json::to_string_pretty(&document)?);
-    let temp = path.with_file_name(format!(".dmcl-{}.json.tmp", std::process::id()));
+    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!(".dmcl-{}-{sequence}.json.tmp", std::process::id()));
     let result = async {
         tokio::fs::write(&temp, text).await?;
         tokio::fs::rename(&temp, &path).await

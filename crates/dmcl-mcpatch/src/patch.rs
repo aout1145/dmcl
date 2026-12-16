@@ -13,7 +13,9 @@ use serde_json::Value;
 /// 一份版本 patch。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct VersionJsonPatch {
-    /// 必填。
+    /// 稳定标识：区分不同 patch，并与已有记录对应。
+    pub id: String,
+    /// 给人看的名称，不参与匹配。
     pub name: String,
     /// 必填。
     pub version: String,
@@ -242,6 +244,7 @@ mod tests {
             "arguments": {"game": ["--x"]}
         }));
         let patch = patch(serde_json::json!({
+            "id": "p",
             "name": "p",
             "version": "1",
             "libraries": [{"name": "foo:bar:2"}],
@@ -273,6 +276,7 @@ mod tests {
             }
         }));
         let patch = patch(serde_json::json!({
+            "id": "p",
             "name": "p",
             "version": "1",
             "arguments": {
@@ -296,6 +300,7 @@ mod tests {
             "minecraftArguments": "--username x"
         }));
         let patch = patch(serde_json::json!({
+            "id": "p",
             "name": "p",
             "version": "1",
             "arguments": {"game": ["--two", "--three"]}
@@ -316,6 +321,7 @@ mod tests {
             "releaseTime": "2023-01-01T00:00:00+00:00"
         }));
         let patch = patch(serde_json::json!({
+            "id": "p",
             "name": "p",
             "version": "1",
             "type": "snapshot",
@@ -342,6 +348,7 @@ mod tests {
             "minecraftArguments": "--username x"
         }));
         let patch = patch(serde_json::json!({
+            "id": "p",
             "name": "p",
             "version": "1",
             "tweakers": ["optifine.OptiFineTweaker"]
@@ -361,6 +368,7 @@ mod tests {
             "arguments": {"game": ["--tweakClass", "A", "--x"]}
         }));
         let patch = patch(serde_json::json!({
+            "id": "p",
             "name": "p",
             "version": "1",
             "tweakers": ["A"]
@@ -379,6 +387,7 @@ mod tests {
             "arguments": {"game": []}
         }));
         let first = patch(serde_json::json!({
+            "id": "one",
             "name": "one",
             "version": "1",
             "libraries": [{"name": "foo:bar:2"}],
@@ -386,6 +395,7 @@ mod tests {
             "tweakers": ["A"]
         }));
         let second = patch(serde_json::json!({
+            "id": "two",
             "name": "two",
             "version": "1",
             "libraries": [{"name": "foo:bar:1"}],
@@ -411,6 +421,7 @@ mod tests {
             "libraries": [{"name": "foo:bar:9"}]
         }));
         let patch = patch(serde_json::json!({
+            "id": "p",
             "name": "p",
             "version": "1",
             "libraries": [{"name": "foo:bar:1"}]
@@ -430,6 +441,7 @@ mod tests {
             }]
         }));
         let patch = patch(serde_json::json!({
+            "id": "p",
             "name": "p",
             "version": "1",
             "libraries": [{
@@ -468,6 +480,7 @@ mod tests {
             }]
         }));
         let patch = patch(serde_json::json!({
+            "id": "p",
             "name": "p",
             "version": "1",
             "libraries": [{
@@ -517,11 +530,13 @@ mod tests {
             "libraries": [{"name": "foo:bar:1"}]
         }));
         let first = patch(serde_json::json!({
+            "id": "one",
             "name": "one",
             "version": "1",
             "libraries": [{"name": "foo:bar:2"}]
         }));
         let second = patch(serde_json::json!({
+            "id": "two",
             "name": "two",
             "version": "1",
             "libraries": [{"name": "foo:bar:1"}]
@@ -544,6 +559,7 @@ mod tests {
     fn different_rules_keep_both_variants_across_patches() {
         let mut document = document(serde_json::json!({}));
         let first = patch(serde_json::json!({
+            "id": "one",
             "name": "one",
             "version": "1",
             "libraries": [{
@@ -552,6 +568,7 @@ mod tests {
             }]
         }));
         let second = patch(serde_json::json!({
+            "id": "two",
             "name": "two",
             "version": "1",
             "libraries": [{
@@ -602,6 +619,7 @@ mod tests {
             ]
         }));
         let patch = patch(serde_json::json!({
+            "id": "p",
             "name": "p",
             "version": "1",
             "libraries": [{"name": "foo:bar:1"}]
