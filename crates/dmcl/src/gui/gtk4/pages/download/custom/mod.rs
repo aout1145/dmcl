@@ -4,19 +4,16 @@
 //!
 //! * [`InstanceSummary`]：图标 + 名称（自动命名 / 用户改过后不再覆盖）+ 分类（v1 禁用）
 //!   + 安装按钮；
-//! * 五个 [`VersionSelect`]：Minecraft、Forge、Fabric、NeoForge、OptiFine，加载器列表随
-//!   所选 MC 版本动态取；「最新 / 推荐」的判定与徽标在 `versions` 子模块里做，组件本身只展示。
-//! * 一个 [`adw::SwitchRow`]：中文输入补丁。它没有版本可选，开启即按目标版本的 LWJGL 生成补丁。
+//! * 一个 [`VersionSelect`] 选 Minecraft 版本；
+//! * [`LoaderSelector`] 管其余加载器行，列表随所选 MC 版本动态取；「最新 / 推荐」的
+//!   判定与徽标在 `versions` 与加载器选择器里做，组件本身只展示。
 //!
-//! 加载器互斥规则来自 `dmcl_install::LoaderKind::conflicts_with`：Forge / Fabric /
-//! NeoForge 互斥，Fabric / NeoForge 与 OptiFine 互斥。因此 Forge 可以和 OptiFine 叠加，
-//! 而 Fabric / NeoForge 与两者都冲突；选中后冲突行会被禁用并提示「与 xx 冲突」，
+//! 加载器互斥与冲突提示由 [`LoaderSelector`] 统一处理：冲突行禁用并提示「与 xx 冲突」，
 //! 取消选择后恢复。
 //!
 //! 用户点安装后主动打开任务列表并立即关闭本页（[`Shell::open_tasks`]）；任务结果由
 //! 任务对话框展示。标签的移除由 `AdwTabView` 的 `page-detached` 清理。
 
-pub(crate) mod loaders;
 mod message;
 mod versions;
 
@@ -28,7 +25,7 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use dmcl_install::{default_version_name, InstallSpec, LoaderAvailability, LoaderKind};
+use dmcl_install::{default_version_name, InstallSpec, LoaderKind};
 use dmcl_mcmeta::layout::version_dir;
 
 use crate::gui::gtk4::app::page_host::{Page, PageInit, TabTitle};
@@ -36,13 +33,12 @@ use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
 use crate::gui::gtk4::pages::download::common::instance_summary::{
     InstanceSummary, SummaryIn, SummaryInit, SummaryOut,
 };
+use crate::gui::gtk4::pages::download::common::loader_select::{LoaderMcContext, LoaderSelector};
 use crate::gui::gtk4::pages::download::common::version_select::{
-    KindChip, SelectAvailability, SelectIn, SelectOut, VersionItem, VersionSelect,
-    VersionSelectInit,
+    KindChip, SelectIn, SelectOut, VersionItem, VersionSelect, VersionSelectInit,
 };
 use crate::gui::gtk4::widgets::instance_icon::{save_png, IconKind, InstanceIcon};
 
-use loaders::{inputfix_selection, loader_init, LoaderSlot, LOADER_KINDS};
 use message::CustomMsg;
 use versions::mc_fetcher;
 
@@ -57,7 +53,7 @@ pub(crate) struct CustomPage {
     summary: Controller<InstanceSummary>,
     /// MC 版本下拉（只保活，页面不再向它发消息）。
     _mc: Controller<VersionSelect>,
-    loaders: Vec<LoaderSlot>,
+    loaders: LoaderSelector,
     mc_version: Option<VersionItem>,
     /// 概要组件当前显示的名称（自动 / 用户编辑都由 `NameChanged` 同步）。
     name: String,
@@ -73,81 +69,23 @@ fn install_tab_title(name: &str) -> String {
 }
 
 impl CustomPage {
-    /// 按冲突组刷新加载器冲突：共享任意一个组的已选行会让本行禁用并显示「与 xx 冲突」。
-    fn refresh_loader_conflicts(&self) {
-        for (index, slot) in self.loaders.iter().enumerate() {
-            let conflict = self
-                .loaders
-                .iter()
-                .enumerate()
-                .find_map(|(other_index, other)| {
-                    (other_index != index
-                        && other.selection().is_some()
-                        && slot.kind.conflicts_with(other.kind))
-                    .then(|| other.kind.display_name().to_string())
-                });
-            slot.set_conflict(conflict);
-        }
-    }
-
-    /// 按当前 MC 版本的发布时间重算每行加载器的显示状态。
-    ///
-    /// 没选 MC 版本、或版本清单里没有发布时间时全部隐藏；加载器本身不支持的隐藏，
-    /// 支持但不能自动安装的保留行并置灰，能自动安装的行才给取数上下文。
-    fn refresh_loader_availability(&mut self) {
-        let mc = self
-            .mc_version
-            .as_ref()
-            .map(|item| (item.id.clone(), item.detail.clone()));
-        for slot in &mut self.loaders {
-            let (availability, context) = match &mc {
-                Some((id, Some(date))) => match slot.kind.availability(date) {
-                    LoaderAvailability::Auto => (SelectAvailability::Shown, Some(id.clone())),
-                    LoaderAvailability::ManualOnly => (
-                        SelectAvailability::Unavailable("该版本不支持自动安装".to_string()),
-                        None,
-                    ),
-                    LoaderAvailability::Unsupported => (SelectAvailability::Hidden, None),
-                },
-                _ => (SelectAvailability::Hidden, None),
-            };
-            if !matches!(availability, SelectAvailability::Shown) {
-                slot.clear_selection();
-            }
-            slot.set_availability(availability);
-            slot.set_context(context);
-        }
-    }
-
     /// 重算自动命名 / 自动图标 / 安装按钮可用性并推给概要组件。
     ///
     /// 用户手动改过名称或图标时，概要组件自己会忽略自动值（它记着「改过没有」）。
     fn refresh_auto(&mut self) {
-        let selected: Vec<(LoaderKind, String)> = self
-            .loaders
-            .iter()
-            .filter_map(|slot| {
-                slot.selection()
-                    // 自动名用展示版本：Forge 的 label 是 version 字段（不带 mcversion），
-                    // 安装 id 仍是 full_name。
-                    .map(|item| (slot.kind, item.label))
-            })
-            .collect();
+        let selected = self.loaders.selected();
+        // 自动名用展示版本：Forge 的 label 是 version 字段（不带 mcversion），
+        // 安装 id 仍是 full_name。
         let loaders: Vec<(LoaderKind, Option<&str>)> = selected
             .iter()
-            .map(|(kind, label)| (*kind, Some(label.as_str())))
+            .map(|(kind, item)| (*kind, Some(item.label.as_str())))
             .collect();
 
         match &self.mc_version {
             Some(mc) => {
                 let name = default_version_name(&mc.id, &loaders);
                 let _ = self.summary.sender().send(SummaryIn::SetAutoName(name));
-                let loaders: Vec<LoaderKind> = self
-                    .loaders
-                    .iter()
-                    .filter(|slot| slot.selection().is_some())
-                    .map(|slot| slot.kind)
-                    .collect();
+                let loaders: Vec<LoaderKind> = selected.iter().map(|(kind, _)| *kind).collect();
                 let icon = IconKind::auto(Some(&mc.kind), &loaders);
                 let _ = self
                     .summary
@@ -182,11 +120,9 @@ impl CustomPage {
             return;
         };
         let mut spec = InstallSpec::new(mc.id, name.clone());
-        for slot in &self.loaders {
-            if let Some(item) = slot.selection() {
-                // 安装用 id（Forge 是 full_name）；label 只用于展示和自动命名。
-                spec = spec.with_loader(slot.kind, item.id);
-            }
+        for (kind, item) in self.loaders.selected() {
+            // 安装用 id（Forge 是 full_name）；label 只用于展示和自动命名。
+            spec = spec.with_loader(kind, item.id);
         }
         let options = {
             let config = self.config.read();
@@ -310,38 +246,19 @@ impl SimpleComponent for CustomPage {
                 CustomMsg::McChanged(take_selection(out))
             });
 
-        // 加载器行：按表逐个建，输出带上槽位下标。中文输入补丁没有版本可选，用开关。
-        let mut loaders = Vec::new();
-        for (slot, &kind) in LOADER_KINDS.iter().enumerate() {
-            let loader = if kind == LoaderKind::Lwjgl2ImeFix {
-                LoaderSlot::switch(kind, {
-                    let sender = sender.clone();
-                    move |active| {
-                        let _ = sender.input_sender().send(CustomMsg::LoaderChanged {
-                            slot,
-                            item: inputfix_selection(active),
-                        });
-                    }
-                })
-            } else {
-                let select = VersionSelect::builder()
-                    .launch(loader_init(kind, source.clone(), false))
-                    .forward(sender.input_sender(), move |out| CustomMsg::LoaderChanged {
-                        slot,
-                        item: take_selection(out),
-                    });
-                LoaderSlot::select(kind, select)
-            };
-            loaders.push(loader);
-        }
+        let loaders = LoaderSelector::new(source, move |kind, item| {
+            let _ = sender
+                .input_sender()
+                .send(CustomMsg::LoaderChanged { kind, item });
+        });
 
         let summary_widget = summary.widget().clone();
         let versions_list = gtk::ListBox::new();
         versions_list.add_css_class("boxed-list");
         versions_list.set_selection_mode(gtk::SelectionMode::None);
         versions_list.append(mc.widget());
-        for slot in &loaders {
-            versions_list.append(&slot.widget());
+        for row in loaders.widgets() {
+            versions_list.append(&row);
         }
 
         // 打开页面时：MC 版本清单先取起来（不依赖上下文）。
@@ -360,7 +277,7 @@ impl SimpleComponent for CustomPage {
             name: String::new(),
         };
         model.tab.set_title(&install_tab_title(""));
-        model.refresh_loader_availability();
+        model.loaders.set_minecraft(None);
 
         let widgets = view_output!();
         ComponentParts { model, widgets }
@@ -369,23 +286,16 @@ impl SimpleComponent for CustomPage {
     fn update(&mut self, message: Self::Input, _sender: ComponentSender<Self>) {
         match message {
             CustomMsg::McChanged(item) => {
-                let old_context = self.mc_version.as_ref().map(|item| item.id.clone());
                 self.mc_version = item;
-                let context = self.mc_version.as_ref().map(|item| item.id.clone());
-                // 只有 MC 上下文真的变了才让加载器选择失效；重复选同一个版本时保留。
-                if old_context != context {
-                    for slot in &mut self.loaders {
-                        slot.clear_selection();
-                    }
-                    self.refresh_loader_availability();
-                    self.refresh_loader_conflicts();
-                }
+                self.loaders
+                    .set_minecraft(self.mc_version.as_ref().map(|item| LoaderMcContext {
+                        mc_version: item.id.clone(),
+                        release_time: item.detail.clone(),
+                    }));
                 self.refresh_auto();
             }
-            CustomMsg::LoaderChanged { slot, item } => {
-                self.loaders[slot].update_selection(item);
-                // 同组其它行由组件自己禁用；这里只同步「与 xx 冲突」提示。
-                self.refresh_loader_conflicts();
+            CustomMsg::LoaderChanged { kind, item } => {
+                self.loaders.update_selection(kind, item);
                 self.refresh_auto();
             }
             CustomMsg::NameChanged(name) => {

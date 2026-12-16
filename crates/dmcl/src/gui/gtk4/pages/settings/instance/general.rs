@@ -25,10 +25,10 @@ use crate::config::{
     clear_instance_category, read_instance_category_sync, write_instance_category,
 };
 use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
-use crate::gui::gtk4::pages::download::common::version_select::{
-    SelectAvailability, SelectOut, VersionItem, VersionSelect,
+use crate::gui::gtk4::pages::download::common::loader_select::{
+    LoaderMcContext, LoaderSelector, LOADER_KINDS,
 };
-use crate::gui::gtk4::pages::download::custom::loaders::{loader_init, LoaderSlot, LOADER_KINDS};
+use crate::gui::gtk4::pages::download::common::version_select::VersionItem;
 use crate::gui::gtk4::widgets::category_picker::{
     CategoryPicker, CategoryPickerInit, CategoryPickerMsg, CategoryPickerOut,
 };
@@ -93,7 +93,7 @@ pub(crate) enum GeneralMsg {
     Deleted,
     DeleteFailed(String),
     LoaderChanged {
-        slot: usize,
+        kind: LoaderKind,
         item: Option<VersionItem>,
     },
     ApplyLoaders,
@@ -117,7 +117,7 @@ pub(crate) struct GeneralPage {
     auto_icon: IconKind,
     /// 是否有自定义 `logo.png`；自动图标随版本 / 加载器变化。
     custom_logo: bool,
-    loaders: Vec<LoaderSlot>,
+    loaders: LoaderSelector,
     loader_supported: bool,
     loader_reason: Option<String>,
     mc_version: Option<String>,
@@ -140,8 +140,9 @@ impl GeneralPage {
     fn loader_dirty(&self) -> bool {
         let selected: Vec<(LoaderKind, String)> = self
             .loaders
-            .iter()
-            .filter_map(|slot| slot.selection().map(|item| (slot.kind, item.id)))
+            .selected()
+            .into_iter()
+            .map(|(kind, item)| (kind, item.id))
             .collect();
         if selected.len() != self.current_loaders.len() {
             return true;
@@ -221,33 +222,23 @@ impl GeneralPage {
         match support {
             LoaderSupport::Supported {
                 mc_version,
+                release_time,
                 loaders,
-                inputfix,
             } => {
                 self.loader_supported = true;
                 self.loader_reason = None;
-                let context_changed = self.mc_version.as_deref() != Some(mc_version.as_str());
                 self.mc_version = Some(mc_version.clone());
                 self.current_loaders = loaders.clone();
-                for slot in &mut self.loaders {
-                    if context_changed {
-                        slot.set_context(Some(mc_version.clone()));
-                    }
+                self.loaders.set_minecraft(Some(LoaderMcContext {
+                    mc_version,
+                    release_time,
+                }));
+                for &kind in LOADER_KINDS {
                     let item = loaders
                         .iter()
-                        .find(|loader| loader.kind == slot.kind)
+                        .find(|loader| loader.kind == kind)
                         .map(current_item);
-                    slot.set_selection(item);
-                    // 可用性放最后：开关行切到不可用时，副标题要显示原因而不是版本号。
-                    if slot.kind == LoaderKind::Lwjgl2ImeFix {
-                        slot.set_availability(if inputfix {
-                            SelectAvailability::Shown
-                        } else {
-                            SelectAvailability::Unavailable(
-                                "该版本使用的 LWJGL 不受支持".to_string(),
-                            )
-                        });
-                    }
+                    self.loaders.set_selection(kind, item);
                 }
             }
             LoaderSupport::Unsupported(reason) => {
@@ -255,6 +246,7 @@ impl GeneralPage {
                 self.loader_reason = Some(reason);
                 self.mc_version = None;
                 self.current_loaders.clear();
+                self.loaders.set_minecraft(None);
             }
         }
     }
@@ -265,12 +257,11 @@ impl GeneralPage {
         }
         let loaders: Vec<LoaderRequest> = self
             .loaders
-            .iter()
-            .filter_map(|slot| {
-                slot.selection().map(|item| LoaderRequest {
-                    kind: slot.kind,
-                    version: item.id,
-                })
+            .selected()
+            .into_iter()
+            .map(|(kind, item)| LoaderRequest {
+                kind,
+                version: item.id,
             })
             .collect();
         let options = {
@@ -603,20 +594,14 @@ impl SimpleComponent for GeneralPage {
         };
 
         let source = config.read().download_source();
-        let mut loaders = Vec::new();
-        if supported {
-            for &kind in LOADER_KINDS {
-                let select = VersionSelect::builder()
-                    .launch(loader_init(kind, source.clone(), true))
-                    .forward(sender.input_sender(), move |out| {
-                        GeneralMsg::LoaderChanged {
-                            slot: loaders_index(kind),
-                            item: take_selection(out),
-                        }
-                    });
-                loaders.push(LoaderSlot::select(kind, select));
+        let loaders = LoaderSelector::new(source, {
+            let sender = sender.clone();
+            move |kind, item| {
+                let _ = sender
+                    .input_sender()
+                    .send(GeneralMsg::LoaderChanged { kind, item });
             }
-        }
+        });
 
         let model = GeneralPage {
             shell,
@@ -641,8 +626,10 @@ impl SimpleComponent for GeneralPage {
 
         let category_widget = model.category_picker.widget().clone();
         let widgets = view_output!();
-        for slot in &model.loaders {
-            widgets.loader_group.add(&slot.widget());
+        if supported {
+            for row in model.loaders.widgets() {
+                widgets.loader_group.add(&row);
+            }
         }
         // 加载器行在运行时才加入分组；把「应用加载器更改」重新挂到末尾。
         widgets.loader_group.remove(&widgets.apply_row);
@@ -850,19 +837,8 @@ impl SimpleComponent for GeneralPage {
                 self.shell
                     .page_toast(&self.page_toast, &format!("删除实例失败：{err}"));
             }
-            GeneralMsg::LoaderChanged { slot, item } => {
-                let kind = self.loaders[slot].kind;
-                if item.is_some() {
-                    for (index, other) in self.loaders.iter_mut().enumerate() {
-                        if index != slot
-                            && other.selection().is_some()
-                            && kind.conflicts_with(other.kind)
-                        {
-                            other.deselect();
-                        }
-                    }
-                }
-                self.loaders[slot].update_selection(item);
+            GeneralMsg::LoaderChanged { kind, item } => {
+                self.loaders.update_selection(kind, item);
             }
             GeneralMsg::ApplyLoaders => self.apply_loaders(&sender),
             GeneralMsg::LoadersFinished(Ok(())) => {
@@ -911,18 +887,4 @@ fn rename_error(root: &Path, current: &str, name: &str) -> Option<String> {
     version_dir(root, name)
         .exists()
         .then(|| "实例已经存在。".to_string())
-}
-
-fn take_selection(out: SelectOut) -> Option<VersionItem> {
-    match out {
-        SelectOut::Changed(item) => item,
-    }
-}
-
-/// 加载器在 [`LOADER_KINDS`] 里的下标。
-fn loaders_index(kind: LoaderKind) -> usize {
-    LOADER_KINDS
-        .iter()
-        .position(|&candidate| candidate == kind)
-        .expect("创建的加载器一定来自 LOADER_KINDS")
 }

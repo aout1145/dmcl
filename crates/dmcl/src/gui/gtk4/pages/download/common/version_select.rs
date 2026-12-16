@@ -58,6 +58,15 @@ pub(crate) struct Badge {
     pub(crate) label: String,
 }
 
+impl Badge {
+    pub(crate) fn new(key: &str, label: &str) -> Self {
+        Self {
+            key: key.to_string(),
+            label: label.to_string(),
+        }
+    }
+}
+
 /// 类别筛选 chip。
 #[derive(Debug, Clone)]
 pub(crate) struct KindChip {
@@ -138,7 +147,7 @@ pub(crate) struct VersionSelectInit {
     pub(crate) fetch: FetchVersions,
     /// 筛选 chips（空 = 没有类别筛选，也不显示版本类型列）；每个 chip 自带默认选中状态。
     pub(crate) chips: Vec<KindChip>,
-    /// 是否显示搜索框（MC = true；加载器 = false）。
+    /// 是否显示搜索框（按行配置）。
     pub(crate) show_search: bool,
     /// 是否允许未选择（加载器 = true，空选择即「不安装」；MC = false 必选）。
     pub(crate) allow_none: bool,
@@ -678,7 +687,7 @@ impl SimpleComponent for VersionSelect {
         let failed_label = gtk::Label::new(None);
         failed_label.set_wrap(true);
 
-        // 搜索框（加载器不显示）。
+        // 搜索框（按行配置显示）。
         let search = show_search.then(|| {
             let search = gtk::SearchEntry::new();
             search.set_placeholder_text(Some("搜索版本…"));

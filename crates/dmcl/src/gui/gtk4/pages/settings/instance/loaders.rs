@@ -24,9 +24,9 @@ pub(crate) struct CurrentLoader {
 pub(crate) enum LoaderSupport {
     Supported {
         mc_version: String,
+        /// 目标版本的发布时间，用来判断加载器是否支持 / 能否自动安装。
+        release_time: Option<String>,
         loaders: Vec<CurrentLoader>,
-        /// 目标版本的 LWJGL 是否属于中文输入补丁支持的版本线。
-        inputfix: bool,
     },
     /// 不能调整的原因。
     Unsupported(String),
@@ -86,8 +86,8 @@ fn read_support(root: &Path, name: &str) -> anyhow::Result<LoaderSupport> {
 
     Ok(LoaderSupport::Supported {
         mc_version: mc_version.to_string(),
+        release_time: base.release_time.clone(),
         loaders,
-        inputfix: dmcl_install::lwjgl2_ime_fix::is_supported(&base.libraries),
     })
 }
 
@@ -182,8 +182,8 @@ mod tests {
     }
 
     #[test]
-    fn inputfix_support_follows_the_base_lwjgl() {
-        let root = root("inputfix");
+    fn release_time_is_read_from_base() {
+        let root = root("release-time");
         write(
             &root,
             json!({
@@ -191,17 +191,16 @@ mod tests {
                 "dmcl-patches": [
                     {
                         "id": "1.8.9",
-                        "libraries": [
-                            {"name": "org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209"},
-                            {"name": "org.lwjgl.lwjgl:lwjgl-platform:2.9.4-nightly-20150209"}
-                        ]
+                        "releaseTime": "2015-07-29T12:00:00+00:00"
                     }
                 ]
             }),
         );
 
         match read_loader_support(&root, "inst") {
-            LoaderSupport::Supported { inputfix, .. } => assert!(inputfix),
+            LoaderSupport::Supported { release_time, .. } => {
+                assert_eq!(release_time.as_deref(), Some("2015-07-29T12:00:00+00:00"));
+            }
             LoaderSupport::Unsupported(reason) => panic!("{reason}"),
         }
 
@@ -210,7 +209,7 @@ mod tests {
             json!({"id": "inst", "dmcl-patches": [{"id": "1.20.1"}]}),
         );
         match read_loader_support(&root, "inst") {
-            LoaderSupport::Supported { inputfix, .. } => assert!(!inputfix),
+            LoaderSupport::Supported { release_time, .. } => assert!(release_time.is_none()),
             LoaderSupport::Unsupported(reason) => panic!("{reason}"),
         }
 

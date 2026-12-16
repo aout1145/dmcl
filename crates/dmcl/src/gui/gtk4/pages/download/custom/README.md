@@ -9,15 +9,15 @@
 ```text
 mod.rs        页面组件、状态、init / update 与安装流程
 message.rs    CustomMsg
-loaders.rs    LOADER_KINDS、运行时 LoaderSlot 与 loader_init
-versions.rs   各数据源的取数器与 VersionItem 适配
+versions.rs   Minecraft 版本清单的取数器与 VersionItem 适配
 ```
 
 ## 装配
 
-`CustomPage` 由 `InstanceSummary` 与五个 `VersionSelect`（MC + 四种加载器）组成。打开页面时
-从主页传入 `Shell`、该主页的根目录和已有分类拷贝；安装目标、实例是否已存在都只用这个 root。
-下载源与安装参数从全局共享配置现读，页面不持有 `Config` 副本。
+`CustomPage` 由 `InstanceSummary`、Minecraft 的 `VersionSelect` 与公共的 `LoaderSelector`
+（Forge / Fabric / NeoForge / OptiFine / 中文输入补丁）组成。打开页面时从主页传入 `Shell`、
+该主页的根目录和已有分类拷贝；安装目标、实例是否已存在都只用这个 root。下载源与安装参数
+从全局共享配置现读，页面不持有 `Config` 副本。
 
 ## 设计约定
 
@@ -27,15 +27,15 @@ versions.rs   各数据源的取数器与 VersionItem 适配
   草方块。用户改过名称 / 图标后不再自动覆盖。
 - **名称校验**：格式校验、`versions/<名称>` 冲突检查与按钮可用性都在 `InstanceSummary`
   内完成；最终的同名 / 非法名称仍由 `install_task` 把关。
-- **加载器显示范围**：没选 MC 版本时四行全部隐藏；选中后按 `LoaderKind::availability`
+- **加载器显示范围**：没选 MC 版本时五行全部隐藏；选中后按 `LoaderKind::availability`
   （只看版本发布时间）决定：不支持的隐藏，支持但不能自动安装的保留并置灰，只有能自动
   安装的行才去取版本列表。1.6 之前的 Forge / OptiFine 属于后一种。
 - **加载器互斥**：`LoaderKind::conflict_groups` 用互斥组描述组合关系，两行共享任意组就
   冲突。Forge 可与 OptiFine 叠加，Fabric / NeoForge 与两者都冲突；调整组合只改
-  `dmcl-install` 里的表。
-- **版本适配**：`versions.rs` 里的纯函数把各数据源转成统一的 `VersionItem`，负责最新 /
-  推荐徽标、MC 类型合并、Forge 展示版本与安装 id 的区分等。空列表是常态，走「无可用版本」
-  而不是错误。
+  `dmcl-install` 里的表。冲突行由公共的 `LoaderSelector` 禁用并提示「与 xx 冲突」。
+- **版本适配**：`versions.rs` 与公共加载器选择器里的纯函数把各数据源转成统一的
+  `VersionItem`，负责最新 / 推荐徽标、MC 类型合并、Forge 展示版本与安装 id 的区分等。
+  空列表是常态，走「无可用版本」而不是错误。
 - **安装**：点击安装后按装配态组 `InstallSpec`，用 `Shell` 跑 `install_task` 并弹出任务
   对话框，页面立即关闭；任务结果在任务对话框里看。安装成功后写分类与自定义图标：分类非空
   时写进该实例的 `dmcl.json`，自定义图片转成 `versions/<名称>/logo.png`；自动图标不落盘。
