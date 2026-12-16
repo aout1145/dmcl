@@ -30,6 +30,9 @@ pub struct ProcessOptions {
     /// 游戏进程的工作目录（spawn 用）。
     pub working_dir: PathBuf,
     pub priority: ProcessPriority,
+    /// 启动游戏时优先使用独立显卡；Linux 注入 PRIME 环境变量，Windows 写入高性能 GPU
+    /// 注册表偏好，其它平台无操作。
+    pub prefer_discrete_gpu: bool,
     /// 把 stdout / stderr 重定向到这个文件。
     ///
     /// `None` 表示继承调用方输出。位置由调用者决定，这里只负责创建父目录、
@@ -135,6 +138,9 @@ pub(crate) fn spawn_game(args: &[String], process: &ProcessOptions) -> Result<Ga
     let mut command = tokio::process::Command::new(&args[0]);
     command.args(&args[1..]).current_dir(&process.working_dir);
     apply_priority(&mut command, process.priority);
+    if process.prefer_discrete_gpu {
+        crate::gpu::apply_process_preference(&mut command);
+    }
     if log.is_some() {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
@@ -233,6 +239,11 @@ impl Task<Arc<PreparedLaunch>, GameSession> for LaunchTask {
             "命令：{}",
             command_preview(&input.game_dir, &input.args)
         ));
+        if self.process.prefer_discrete_gpu {
+            if let Err(err) = crate::gpu::prepare_process_preference(&input.java.path) {
+                ctx.log(format!("警告：设置高性能显卡偏好失败：{err:#}"));
+            }
+        }
         let monitor = spawn_game(&input.args, &self.process)?;
         if self.process.log_path.is_some() && monitor.log_path().is_none() {
             ctx.log("无法创建游戏日志文件，游戏输出将不会写入日志文件".to_string());
@@ -325,6 +336,7 @@ mod tests {
         ProcessOptions {
             working_dir: dir.to_path_buf(),
             priority: ProcessPriority::Normal,
+            prefer_discrete_gpu: false,
             log_path: None,
         }
     }
@@ -389,6 +401,7 @@ mod tests {
         let process = ProcessOptions {
             working_dir: dir.clone(),
             priority: ProcessPriority::Normal,
+            prefer_discrete_gpu: false,
             log_path: Some(log_path.clone()),
         };
         let mut monitor = spawn_game(&echo_args("hello world"), &process).unwrap();
@@ -411,6 +424,7 @@ mod tests {
         let process = ProcessOptions {
             working_dir: dir.clone(),
             priority: ProcessPriority::Normal,
+            prefer_discrete_gpu: false,
             log_path: Some(blocker.join("session.log")),
         };
         let mut monitor = spawn_game(&echo_args("hello"), &process).unwrap();

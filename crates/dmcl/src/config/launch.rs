@@ -98,6 +98,9 @@ pub struct LaunchConfig {
     pub quick_play: Option<QuickPlayConfig>,
     /// 游戏进程的优先级。
     pub process_priority: ProcessPriority,
+    /// 启动游戏时优先使用独立显卡；默认开启。Linux 注入 PRIME 环境变量，Windows 写入
+    /// 高性能 GPU 注册表偏好。
+    pub prefer_discrete_gpu: bool,
     /// 堆大小（MiB）；`None` 表示自动分配。
     pub min_memory: Option<u32>,
     pub max_memory: Option<u32>,
@@ -123,6 +126,7 @@ impl Default for LaunchConfig {
             window_height: 480,
             quick_play: None,
             process_priority: ProcessPriority::Normal,
+            prefer_discrete_gpu: true,
             min_memory: None,
             max_memory: None,
             custom_info: LAUNCHER_NAME.to_string(),
@@ -305,6 +309,7 @@ impl Config {
                 ProcessPriority::Normal => LaunchPriority::Normal,
                 ProcessPriority::High => LaunchPriority::High,
             },
+            prefer_discrete_gpu: launch.prefer_discrete_gpu,
             log_path: None,
         };
         let chain = LaunchChainOptions {
@@ -397,6 +402,7 @@ mod tests {
         assert!(value["additional_jvm"].is_null());
         assert_eq!(value["jvm_compatibility"], "complete");
         assert_eq!(value["game_integrity"], "complete");
+        assert_eq!(value["prefer_discrete_gpu"], true);
     }
 
     #[tokio::test]
@@ -458,6 +464,7 @@ mod tests {
             .insert("test".to_string(), root.clone());
         config.minecraft_root = "test".to_string();
         config.launch.max_memory = Some(3000);
+        config.launch.prefer_discrete_gpu = false;
         config.launch.additional_jvm = Some("-Dglobal=1".to_string());
 
         let path = instance_config_path(&root, "1.20.1");
@@ -468,6 +475,7 @@ mod tests {
                 "account": null,
                 "additional_jvm": null,
                 "version_isolation": false,
+                "prefer_discrete_gpu": true,
             }
         })
         .to_string();
@@ -481,12 +489,14 @@ mod tests {
         // 显式 null 表示使用默认 JVM 参数，不能退回全局的自定义值。
         assert_eq!(loaded.launch.additional_jvm, None);
         assert!(!loaded.launch.version_isolation);
+        assert!(loaded.launch.prefer_discrete_gpu);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 
         let sync = config.load_instance_sync(&root, "1.20.1");
         assert_eq!(sync.launch.max_memory, Some(4096));
         assert_eq!(sync.launch.account, None);
         assert!(!sync.launch.version_isolation);
+        assert!(sync.launch.prefer_discrete_gpu);
         assert!(sync.error.is_none());
 
         std::fs::remove_dir_all(&dir).unwrap();
@@ -599,6 +609,7 @@ mod tests {
             value: "example.org".to_string(),
         });
         config.launch.process_priority = ProcessPriority::High;
+        config.launch.prefer_discrete_gpu = false;
         config.launch.jvm_compatibility = JvmCompatibility::Ignore;
         config.launch.game_integrity = GameIntegrity::Check;
         config.launch.version_isolation = false;
@@ -649,6 +660,7 @@ mod tests {
             Some(LaunchQuickPlay::Multiplayer("example.org".to_string()))
         );
         assert_eq!(process.priority, LaunchPriority::High);
+        assert!(!process.prefer_discrete_gpu);
         assert!(matches!(
             chain.jvm_compatibility,
             LaunchJvmCompatibility::Ignore

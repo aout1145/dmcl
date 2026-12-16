@@ -50,6 +50,7 @@
 //!     working_dir: game_dir.clone(),
 //!     priority: ProcessPriority::Normal,
 //!     log_path: None,
+//!     prefer_discrete_gpu: false,
 //! };
 //!
 //! // 检查游戏完整性 → 登录 → 启动
@@ -73,6 +74,7 @@
 pub mod arguments;
 pub mod chain;
 pub mod files;
+mod gpu;
 pub mod java;
 pub mod memory;
 pub mod monitor;

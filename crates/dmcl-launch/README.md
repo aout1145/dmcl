@@ -4,8 +4,8 @@ Java 选择、命令行生成、启动与状态监控。
 
 在 workspace 内依赖 `dmcl-account`、`dmcl-game`、`dmcl-java`、`dmcl-mcmeta` 和
 `dmcl-task`。它**不依赖 `dmcl-install`**，也**不读全局配置**：账户来源、版本引用、Java
-解析器、JVM 兼容性、文件完整性、内存偏好、窗口 / 快速游玩 / 附加参数、进程工作目录与
-优先级全部由调用者传入。
+解析器、JVM 兼容性、文件完整性、内存偏好、窗口 / 快速游玩 / 附加参数、进程工作目录、
+优先级与显卡偏好全部由调用者传入。
 
 ## 模块布局
 
@@ -16,6 +16,7 @@ java.rs       JvmCompatibility、SelectJavaTask
 files.rs      GameIntegrity、文件 / natives 准备任务
 chain.rs      LaunchChainOptions、读取版本 / 登录任务、launch_chain
 monitor.rs    ProcessOptions、会话日志、GameSession、游戏进程启动、等待退出 / 停止
+gpu.rs        Linux PRIME 环境变量与 Windows 高性能 GPU 注册表偏好
 ```
 
 ## 设计意图
@@ -26,7 +27,7 @@ monitor.rs    ProcessOptions、会话日志、GameSession、游戏进程启动�
   内存偏好。
 - `GameLaunchOptions` 只控制生成参数：窗口、快速游玩、客户端 ID、自定义信息、附加 JVM /
   游戏参数。
-- `ProcessOptions` 只控制游戏进程：工作目录、优先级与可选的日志文件路径。
+- `ProcessOptions` 只控制游戏进程：工作目录、优先级、显卡偏好与可选的日志文件路径。
 
 `version_isolation` 不是启动参数，也不再作为布尔值向下传：配置层按它算出 `game_dir` 与
 `ProcessOptions.working_dir`。`generate_arguments` 用 `game_dir` 替换 `${game_directory}`，
@@ -62,6 +63,13 @@ Java 后按它的架构调用 `resolve_memory`，把确定下来的 `MemorySize`
 `--quickPlayMultiplayer` / `--quickPlayRealms`，由 `generate_arguments` 拼进游戏参数。
 `ProcessOptions.priority` 只影响起进程：Windows 用进程创建标志，Unix 用 `nice`；Unix 上负
 nice 需要权限，没有权限时保持当前优先级启动。
+
+`ProcessOptions.prefer_discrete_gpu` 控制启动时是否请求独立显卡。Linux 上给游戏进程注入
+`DRI_PRIME=1`，检测到 `/proc/driver/nvidia/version` 时再追加
+`__NV_PRIME_RENDER_OFFLOAD=1`、`__GLX_VENDOR_LIBRARY_NAME=nvidia`、
+`__VK_LAYER_NV_optimus=NVIDIA_only`。Windows 上在起进程前把本次实际使用的 Java 可执行
+文件绝对路径写入 `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`，值为
+`GpuPreference=2;`；写入失败只上报警告，不阻止启动，关闭选项时不改注册表。其它平台无操作。
 
 `ProcessOptions.log_path` 决定 stdout / stderr 的去向：`None` 继承调用方输出，`Some(path)`
 把两路输出逐行写进同一个文件。`session_log_path(instance)` 在系统临时目录下生成唯一路径；

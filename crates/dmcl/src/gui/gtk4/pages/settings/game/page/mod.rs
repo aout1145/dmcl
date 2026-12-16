@@ -12,6 +12,7 @@ mod account;
 mod custom_info;
 mod game_args;
 mod game_integrity;
+mod gpu;
 mod java;
 mod jvm_args;
 mod jvm_compatibility;
@@ -45,6 +46,7 @@ use account::AccountGroup;
 use custom_info::CustomInfoGroup;
 use game_args::GameArgsGroup;
 use game_integrity::GameIntegrityGroup;
+use gpu::GpuPreferenceGroup;
 use java::JavaGroup;
 use jvm_args::JvmArgsGroup;
 use jvm_compatibility::JvmCompatibilityGroup;
@@ -100,6 +102,8 @@ pub(crate) enum GameOptionsMsg {
     CustomInfoChanged(String),
     /// 进程优先级：0 使用全局、1 低、2 正常、3 高。
     ProcessPrioritySelected(u32),
+    /// 显卡偏好：0 使用全局、1 优先独立显卡、2 不指定。
+    GpuPreferenceSelected(u32),
     /// 内存模式：0 自动、1 手动。
     MemoryModeSelected(u32),
     MemoryChanged {
@@ -173,6 +177,7 @@ pub(crate) struct GameOptionsPage {
     game_args: GameArgsGroup,
     custom_info: CustomInfoGroup,
     priority: PriorityGroup,
+    gpu: GpuPreferenceGroup,
     memory: MemoryGroup,
     jvm_args: JvmArgsGroup,
     jvm_compatibility: JvmCompatibilityGroup,
@@ -203,7 +208,7 @@ impl SimpleComponent for GameOptionsPage {
             },
             add = &adw::PreferencesGroup {
                 set_title: "游戏",
-                set_description: Some("设置快速游玩、游戏完整性、游戏参数、自定义信息和进程优先级。"),
+                set_description: Some("设置快速游玩、游戏完整性、游戏参数、自定义信息、进程优先级和显卡偏好。"),
                 #[local_ref]
                 quick_play_expander -> adw::ExpanderRow {},
                 #[local_ref]
@@ -214,6 +219,8 @@ impl SimpleComponent for GameOptionsPage {
                 custom_info_expander -> adw::ExpanderRow {},
                 #[local_ref]
                 priority_expander -> adw::ExpanderRow {},
+                #[local_ref]
+                gpu_expander -> adw::ExpanderRow {},
             },
             add = &adw::PreferencesGroup {
                 set_title: "Java 虚拟机",
@@ -254,6 +261,7 @@ impl SimpleComponent for GameOptionsPage {
         let game_args = GameArgsGroup::new(allow_inherit, &sender);
         let custom_info = CustomInfoGroup::new(allow_inherit, &sender);
         let priority = PriorityGroup::new(allow_inherit, &sender);
+        let gpu = GpuPreferenceGroup::new(allow_inherit, &sender);
         let memory = MemoryGroup::new(&launch, java.javas(), allow_inherit, &sender);
         let jvm_args = JvmArgsGroup::new(allow_inherit, &sender);
         let jvm_compatibility = JvmCompatibilityGroup::new(allow_inherit, &sender);
@@ -270,6 +278,7 @@ impl SimpleComponent for GameOptionsPage {
         let game_args_expander = game_args.expander.clone();
         let custom_info_expander = custom_info.expander.clone();
         let priority_expander = priority.expander.clone();
+        let gpu_expander = gpu.expander.clone();
         let version_isolation_expander = version_isolation.expander.clone();
 
         root_widget.connect_map({
@@ -296,6 +305,7 @@ impl SimpleComponent for GameOptionsPage {
             game_args,
             custom_info,
             priority,
+            gpu,
             memory,
             jvm_args,
             jvm_compatibility,
@@ -343,6 +353,7 @@ impl SimpleComponent for GameOptionsPage {
             GameOptionsMsg::ProcessPrioritySelected(index) => {
                 priority::selected(self, index, &sender)
             }
+            GameOptionsMsg::GpuPreferenceSelected(index) => gpu::selected(self, index, &sender),
             GameOptionsMsg::MemoryModeSelected(index) => {
                 memory::mode_selected(self, index, &sender)
             }
@@ -451,6 +462,7 @@ impl GameOptionsPage {
         game_args::sync(&self.game_args, self.view(GameOptionGroup::GameArgs));
         custom_info::sync(&self.custom_info, self.view(GameOptionGroup::CustomInfo));
         priority::sync(&self.priority, self.view(GameOptionGroup::ProcessPriority));
+        gpu::sync(&self.gpu, self.view(GameOptionGroup::GpuPreference));
         memory::sync(
             &self.memory,
             self.java.javas(),

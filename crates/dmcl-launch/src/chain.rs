@@ -387,6 +387,7 @@ mod tests {
         let process = ProcessOptions {
             working_dir: root.join("versions").join("1.0"),
             priority: ProcessPriority::Normal,
+            prefer_discrete_gpu: false,
             log_path: None,
         };
         let _ = launch_chain(
