@@ -13,7 +13,7 @@
 lib.rs         库入口
 main.rs        可执行文件入口：先同步读配置，再决定走 GUI 还是 tokio + CLI
 build.rs       把图标与版本信息编译进 Windows 可执行文件
-config/        mod.rs 整份文档读写与逐项容错
+config/        mod.rs 整份文档读写、格式版本与分段恢复
                account.rs / java.rs / root.rs / launch.rs / download.rs / gtk4.rs 各配置段
                instance.rs 实例 dmcl.json 的 instance 段（分类）
 cli/           mod.rs 命令定义、本地化与分发；progress.rs 终端进度；cancel.rs Ctrl-C 取消
@@ -32,14 +32,24 @@ gui/           mod.rs 前端分派；gtk4/ GTK4 + libadwaita 前端（见其 REA
 
 ### 全局配置与实例覆盖
 
-全局配置包含 `launch` / `accounts` / `javas` / `minecraft_roots` / `minecraft_root` /
-`download` / `gtk4`。保存时先写临时文件再改名覆盖；配置加载按项容错，坏掉或不认识的项回退默认值并
-汇总成 `ConfigError`，CLI 当错误处理，GUI 备份原文件、写回修复结果并提示用户。微软凭据
-存在系统钥匙串，配置里只写玩家名与 uuid。
+全局配置包含 `format` 与 `launch` / `accounts` / `javas` / `minecraft_roots` /
+`minecraft_root` / `download` / `gtk4`。保存时先写临时文件再改名覆盖；配置按字段 / 条目严格
+解析：坏字段回退默认值、动态表坏条目丢弃，未知字段与未知段忽略，其余配置保留。读取发现需要
+恢复时先把原文件备份成同目录的 `dmcl.json.bak-*`，再把修复后的配置写回；无法恢复的问题（读取
+失败、JSON 语法错误、顶层不是对象、`format` 不合法或高于当前版本、缺少 `format`）回退默认
+值或当前格式后写回。备份失败时不覆盖原文件；问题、备份与写回结果汇总成 `ConfigError` 由 CLI
+打印到 stderr、GUI 弹窗提示。`format` 用于稳定版大版本迁移，nightly 的日常结构变化靠严格
+解析失败后备份恢复，不为每次提交写迁移。微软凭据存在系统钥匙串，配置里只写玩家名与 uuid。
 
-实例配置位于 `versions/<version_name>/.dmcl/dmcl.json`，`launch` 以全局配置为底逐字段覆盖，
-`instance.category` 记录分类。实例配置由 GUI 在新建实例成功后写入分类，其它字段不会被
-自动改写；读取时的账户 / Java 失效项会回退并警告。
+实例配置位于 `versions/<version_name>/.dmcl/dmcl.json`，带自己的 `format`（缺失时按当前
+版本恢复并产生警告）；`launch` 以全局配置为底逐字段覆盖（坏字段与失效的账户 / Java 选择都
+回退全局值，合法覆盖保留），`instance.category` 记录分类。异步读取实例配置（CLI / GUI 启动、
+实例设置页初始化）时先取得该实例的 `dmcl_game::InstanceLock`，发现恢复需要先备份原文件，再
+写回字段级修复（移除坏字段与未知项、删除未知段、补齐 `format`）；JSON 语法错误、顶层不是
+对象、`format` 不兼容或读取失败时写回只含当前 `format` 的默认实例配置。同步展示读取只在
+内存中解析恢复，不备份、不写回；设置页打开时的异步读取负责修复。实例配置的各类异步写入与
+自动修复都共用同一把实例锁，与同一实例的安装 / 更新 / 启动串行化。写入前校验格式版本，
+无法解析、缺少 `format` 或版本不兼容时拒绝覆盖已有原文件（新建文件写入当前 `format`）。
 
 ### 根目录与 Java 缓存
 

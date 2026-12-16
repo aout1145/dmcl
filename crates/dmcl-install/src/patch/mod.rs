@@ -461,7 +461,8 @@ mod tests {
                 Ok(ResolvedVersion {
                     reference: VersionRef::new("/tmp", "test"),
                     json: Default::default(),
-                    patches: Vec::new(),
+                    history: None,
+                    history_error: None,
                 })
             }),
         );

@@ -1,7 +1,7 @@
 //! 实例设置页的「实例」分类：图标、名称、分类、加载器与删除。
 //!
 //! 页面直接改实例目录里的文件：图标是 `logo.png`，分类在 `.dmcl/dmcl.json`，加载器通过版本
-//! JSON 的 `dmcl-patches` 重建。所有文件操作都走后台任务，页面只维护一份展示状态。
+//! 历史 `.dmcl/patches.json` 重建。所有文件操作都走后台任务，页面只维护一份展示状态。
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -238,7 +238,9 @@ impl GeneralPage {
         let lock = Arc::clone(&self.category_write_lock);
         relm4::spawn(async move {
             let _writing = lock.lock().await;
-            let result = write_category(&root, &name, &category).await;
+            let instance_lock =
+                InstanceLock::acquire(&VersionRef::new(root.clone(), name.clone())).await;
+            let result = write_category(&root, &name, &category, &instance_lock).await;
             if let Err(err) = result {
                 let _ = sender.input_sender().send(GeneralMsg::CategoryWriteFailed {
                     attempted: category,
@@ -714,8 +716,8 @@ impl GeneralPage {
                 let reference = VersionRef::new(root.clone(), old.clone());
                 relm4::spawn(async move {
                     let _writing = lock.lock().await;
-                    let _instance = InstanceLock::acquire(&reference).await;
-                    if let Err(err) = write_category(&root, &old, &category).await {
+                    let instance = InstanceLock::acquire(&reference).await;
+                    if let Err(err) = write_category(&root, &old, &category, &instance).await {
                         let _ = sender.input_sender().send(GeneralMsg::CategoryWriteFailed {
                             attempted: category,
                             detail: format!("{err:#}"),
@@ -923,12 +925,17 @@ fn current_item(loader: &CurrentLoader) -> VersionItem {
     }
 }
 
-/// 把分类写到指定实例：空分类删掉键。
-async fn write_category(root: &Path, name: &str, category: &str) -> anyhow::Result<()> {
+/// 把分类写到指定实例：空分类删掉键；调用方必须持有该实例的锁。
+async fn write_category(
+    root: &Path,
+    name: &str,
+    category: &str,
+    lock: &InstanceLock,
+) -> anyhow::Result<()> {
     if category.trim().is_empty() {
-        clear_instance_category(root, name).await
+        clear_instance_category(root, name, lock).await
     } else {
-        write_instance_category(root, name, category).await
+        write_instance_category(root, name, category, lock).await
     }
 }
 

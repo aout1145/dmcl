@@ -33,8 +33,8 @@ macros.rs    string_enum! 内部宏
 ### 版本合并
 
 版本 JSON 通过 `inheritsFrom` 沿祖先链逐层合并；`VersionJson::merge` 负责父子版本的字段、
-参数、库与未建模字段的合并。加载器安装产出的 patch、`dmcl-patches` 历史与落盘的
-`dmcl_mcpatch::VersionJson` 属于 Dacite 扩展，在 `dmcl-mcpatch` 里。
+参数、库与未建模字段的合并。加载器安装产出的 patch 与安装历史属于 Dacite 扩展，在
+`dmcl-mcpatch` 里；落盘的版本文档仍是标准 `VersionJson`。
 
 ### 下载源与镜像
 

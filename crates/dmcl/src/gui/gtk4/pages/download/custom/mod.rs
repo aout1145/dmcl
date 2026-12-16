@@ -25,6 +25,7 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
+use dmcl_game::{InstanceLock, VersionRef};
 use dmcl_install::{default_version_name, InstallSpec, LoaderKind};
 use dmcl_mcmeta::layout::version_dir;
 
@@ -154,8 +155,12 @@ impl CustomPage {
                 return;
             }
             if !category.is_empty() {
+                let lock =
+                    InstanceLock::acquire(&VersionRef::new(root.clone(), instance_name.clone()))
+                        .await;
                 if let Err(err) =
-                    crate::config::write_instance_category(&root, &instance_name, &category).await
+                    crate::config::write_instance_category(&root, &instance_name, &category, &lock)
+                        .await
                 {
                     shell.global_toast(&format!("写入实例分类失败：{err:#}"));
                 }

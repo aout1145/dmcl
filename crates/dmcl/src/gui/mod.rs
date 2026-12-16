@@ -28,8 +28,9 @@ pub fn run_default(loaded: LoadedConfig, root_name: String) -> Result<()> {
     if is_available(None) {
         run(None, loaded, root_name, None)
     } else {
-        #[cfg(not(feature = "gtk4"))]
-        let _ = (loaded, root_name);
+        if let Some(error) = &loaded.error {
+            crate::cli::print_config_warnings(error);
+        }
         crate::cli::print_help()?;
         std::process::exit(1)
     }

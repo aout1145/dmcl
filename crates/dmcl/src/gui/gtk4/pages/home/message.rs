@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use dmcl_launch::{GameSession, PreparedLaunch};
 
-use crate::config::LaunchConfig;
+use crate::config::{LaunchConfig, LoadedInstanceConfig};
 use crate::gui::gtk4::widgets::instance_icon::InstanceIcon;
 
 /// 一个已安装实例及其分类与图标。
@@ -31,8 +31,20 @@ pub(crate) enum HomeMsg {
     Launch(String),
     /// 按下操作栏的启动 / 取消 / 停止按钮。
     Toggle,
+    /// 实例配置读取完成（已备份并写回修复结果）；由主页统一处理弹窗或启动。
+    InstanceConfigLoaded {
+        name: String,
+        token: u64,
+        loaded: LoadedInstanceConfig,
+    },
     /// 用户在实例配置警告框里点了「继续启动」。
-    LaunchConfirmed { name: String, launch: LaunchConfig },
+    LaunchConfirmed {
+        name: String,
+        token: u64,
+        launch: LaunchConfig,
+    },
+    /// 实例配置警告框被取消，或读取期间取消了这次启动。
+    LaunchCancelled { name: String, token: u64 },
     /// 启动链成功拿到了游戏会话。
     Launched { name: String, session: GameSession },
     /// 启动链失败或被取消。

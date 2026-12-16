@@ -74,7 +74,8 @@
   保存内部串行化。`update` 必须在 GTK 主线程调用。
 - 后台任务用 `update_async`：同步改内存并通知页面，返回的 future 只负责落盘。
 - 读 guard 要短命：`std::sync::RwLock` 不可重入，持着 guard 调 `update` 会自锁。
-- 启动时加载配置发现的问题先备份原文件为同目录的 `dmcl.old.json`，再写入修复后的配置。
+- 启动时加载配置发现的问题先备份原文件为同目录的 `dmcl.json.bak-*`，再把修复后的配置写回
+  （无法恢复时写回默认配置）；弹窗说明恢复结果、备份与写回结果。
 - `minecraft_roots` 只增不减：新增 root 时补建常驻主页；删除 root 不销毁页面，只从标题栏
   菜单移除；同名 root 改路径不热更新。
 
@@ -87,7 +88,7 @@ gtk4/
 ├── app/                         # 界面框架：服务 + 组装 + 首次向导 + 任务对话框
 │   ├── README.md
 │   ├── config_store.rs          # 全局共享配置
-│   ├── config_warning.rs        # 配置修复结果弹窗
+│   ├── config_warning.rs        # 配置恢复结果弹窗
 │   ├── page_host.rs             # 一次性 / 常驻页面宿主
 │   ├── shell.rs                 # 任务与提示服务
 │   ├── setup/                   # 首次启动设置向导

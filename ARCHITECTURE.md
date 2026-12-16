@@ -61,7 +61,7 @@ dmcl ───────────► 全部
 - `dmcl-task` 与 `dmcl-mirror` 是最底层的两个 crate，互不依赖；
 - `dmcl-mcmeta` 只依赖 `dmcl-mirror`，负责 MC 的下载根 / 镜像覆盖关系与文档；
 - `dmcl-mcpatch` 依赖 `dmcl-mcmeta` / `dmcl-mirror`，负责 Dacite 自己的加载器 patch、
-  补丁依赖声明与校验、`dmcl-patches` 历史与落盘的版本 JSON；它不做安装，也不认识配置；
+  补丁依赖声明与校验、`.dmcl/patches.json` 安装历史与版本 JSON 读取；它不做安装，也不认识配置；
 - `dmcl-download` 依赖 `dmcl-mirror`（重试 / 限流辅助）与 `dmcl-task`；
 - `dmcl-game` 负责「一个版本在磁盘上是什么、该有哪些文件、缺了什么、怎么补齐」；
 - `dmcl-java` 负责 Java 探测 / 选择与 JRE 安装，不认识游戏文件；

@@ -14,7 +14,6 @@ use std::sync::Arc;
 use anyhow::{anyhow, Context, Result};
 use dmcl_download::{file_ok, Checksum, DownloadContext};
 use dmcl_game::{base_name, download_planned, plan_libraries, PlannedFile, ResolvedVersion};
-use dmcl_mcmeta::json::JsonMap;
 use dmcl_mcmeta::layout::{libraries_dir, version_jar_path};
 use dmcl_mcmeta::maven::lib_name_to_path;
 use dmcl_mcmeta::os::classpath_separator;
@@ -438,7 +437,6 @@ pub(crate) fn installer_patch(
         arguments,
         requires: kind.patch_requirements(mc_version),
         conflicts: kind.patch_conflicts(),
-        extra: JsonMap::new(),
     }
 }
 

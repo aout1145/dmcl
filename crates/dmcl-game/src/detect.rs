@@ -1,7 +1,7 @@
 //! 从版本 JSON 与主 jar 识别实例的 Minecraft 版本和已安装加载器。
 //!
-//! 优先相信 Dacite 写入的 `dmcl-patches`；没有 patch 历史时分析 maven 库坐标；
-//! 仍然不知道 Minecraft 版本时才读主 jar。所有字段都允许为空，识别不出就不猜。
+//! 优先相信 Dacite 写的 `.dmcl/patches.json` 历史；没有历史或历史损坏时分析 maven
+//! 库坐标；仍然不知道 Minecraft 版本时才读主 jar。所有字段都允许为空，识别不出就不猜。
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -9,8 +9,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use dmcl_mcmeta::vanilla::{Argument, Library, VersionJson};
-use dmcl_mcpatch::VersionJsonPatch;
-use serde_json::Value;
+use dmcl_mcpatch::PatchHistory;
 
 use crate::class_parse::{class_strings, constant_pool_strings, Zip};
 use crate::version::{main_jar_path, resolve_version, VersionRef};
@@ -83,12 +82,11 @@ impl DetectedLoaderKind {
     }
 }
 
-/// 只分析版本 JSON 与 patch 历史，不读 jar。
-fn detect_json(json: &VersionJson, patches: &[Value]) -> DetectedVersion {
-    let mut detected = if patches.is_empty() {
-        detect_libraries(&json.libraries)
-    } else {
-        detect_patches(patches).unwrap_or_else(|| detect_libraries(&json.libraries))
+/// 只分析版本 JSON 与补丁历史，不读 jar。
+fn detect_json(json: &VersionJson, history: Option<&PatchHistory>) -> DetectedVersion {
+    let mut detected = match history {
+        Some(history) => detect_patches(history),
+        None => detect_libraries(&json.libraries),
     };
     detected.kind = json.kind.as_deref().and_then(version_kind);
     supplement_fml_arguments(json, &mut detected);
@@ -165,7 +163,7 @@ async fn detect_jar_version(path: impl AsRef<Path>) -> Option<String> {
 /// 解析已安装实例；版本 JSON 无法确定 Minecraft 版本时读主 jar。
 pub async fn detect_version(reference: &VersionRef) -> Result<DetectedVersion> {
     let resolved = resolve_version(reference).await?;
-    let mut detected = detect_json(&resolved.json, &resolved.patches);
+    let mut detected = detect_json(&resolved.json, resolved.history.as_ref());
     if detected.minecraft.is_none() {
         let jar = main_jar_path(&resolved.reference, &resolved.json);
         detected.minecraft = detect_jar_version(jar).await;
@@ -177,14 +175,11 @@ pub async fn detect_version(reference: &VersionRef) -> Result<DetectedVersion> {
 // patch 历史
 // ---------------------------------------------------------------------------
 
-/// 解析 patch 历史；任意一条无法解析时返回 `None`，由调用方回退到库坐标识别。
-fn detect_patches(patches: &[Value]) -> Option<DetectedVersion> {
-    let base: VersionJson = serde_json::from_value(patches.first()?.clone()).ok()?;
-    let minecraft = base.id.filter(|id| !id.is_empty());
+fn detect_patches(history: &PatchHistory) -> DetectedVersion {
+    let minecraft = history.mc_version().map(str::to_string);
 
     let mut loaders = LoaderSet::default();
-    for patch in &patches[1..] {
-        let patch: VersionJsonPatch = serde_json::from_value(patch.clone()).ok()?;
+    for patch in &history.applied {
         let Some(kind) = loader_kind(&patch.id) else {
             continue;
         };
@@ -193,11 +188,11 @@ fn detect_patches(patches: &[Value]) -> Option<DetectedVersion> {
         loaders.add(kind, version);
     }
 
-    Some(DetectedVersion {
+    DetectedVersion {
         minecraft,
         kind: None,
         loaders: loaders.finish(),
-    })
+    }
 }
 
 fn loader_kind(id: &str) -> Option<DetectedLoaderKind> {
@@ -552,8 +547,20 @@ mod tests {
     }
 
     fn detect(value: serde_json::Value) -> DetectedVersion {
-        let document: dmcl_mcpatch::VersionJson = serde_json::from_value(value).unwrap();
-        detect_json(&document.version, &document.patches)
+        let document: VersionJson = serde_json::from_value(value).unwrap();
+        detect_json(&document, None)
+    }
+
+    fn detect_with_history(value: serde_json::Value, history: PatchHistory) -> DetectedVersion {
+        let document: VersionJson = serde_json::from_value(value).unwrap();
+        detect_json(&document, Some(&history))
+    }
+
+    fn history(base: serde_json::Value, applied: serde_json::Value) -> PatchHistory {
+        PatchHistory::new(
+            serde_json::from_value(base).unwrap(),
+            serde_json::from_value(applied).unwrap(),
+        )
     }
 
     fn class_with(strings: &[&str]) -> Vec<u8> {
@@ -616,15 +623,17 @@ mod tests {
     #[test]
     fn patches_take_precedence_over_libraries() {
         let json = serde_json::json!({
-            "dmcl-patches": [
-                {"id": "1.20.1"},
-                {"id": "forge", "name": "Forge", "version": "1.20.1-47.2.0"},
-                {"id": "optifine", "name": "OptiFine", "version": "1.20.1_HD_U_I6"}
-            ],
             "libraries": [{"name": "net.fabricmc:fabric-loader:0.15.0"}]
         });
+        let history = history(
+            serde_json::json!({"id": "1.20.1"}),
+            serde_json::json!([
+                {"id": "forge", "name": "Forge", "version": "1.20.1-47.2.0"},
+                {"id": "optifine", "name": "OptiFine", "version": "1.20.1_HD_U_I6"}
+            ]),
+        );
 
-        let detected = detect(json);
+        let detected = detect_with_history(json, history);
         assert_eq!(detected.minecraft.as_deref(), Some("1.20.1"));
         assert_eq!(
             detected.loaders,
@@ -636,19 +645,33 @@ mod tests {
     }
 
     #[test]
-    fn patches_without_an_id_do_not_fall_back_to_libraries_for_loaders() {
+    fn a_history_without_an_id_does_not_fall_back_to_libraries() {
         let json = serde_json::json!({
-            "dmcl-patches": [{"jar": "vanilla"}],
             "libraries": [{"name": "net.fabricmc:fabric-loader:0.15.0"}]
         });
+        let history = history(serde_json::json!({"jar": "vanilla"}), serde_json::json!([]));
 
-        let detected = detect(json);
+        let detected = detect_with_history(json, history);
         assert_eq!(detected.minecraft, None);
         assert!(detected.loaders.is_empty());
     }
 
     #[test]
-    fn unparsable_patch_history_falls_back_to_libraries() {
+    fn missing_history_falls_back_to_libraries() {
+        let json = serde_json::json!({
+            "libraries": [{"name": "net.fabricmc:fabric-loader:0.15.0"}]
+        });
+
+        let detected = detect(json);
+        assert_eq!(detected.minecraft, None);
+        assert_eq!(
+            detected.loaders,
+            [loader(DetectedLoaderKind::Fabric, "0.15.0")]
+        );
+    }
+
+    #[test]
+    fn legacy_embedded_history_is_ignored_and_falls_back_to_libraries() {
         let json = serde_json::json!({
             "dmcl-patches": [
                 {"id": "1.20.1"},
@@ -666,31 +689,18 @@ mod tests {
     }
 
     #[test]
-    fn unparsable_patch_history_field_falls_back_to_libraries() {
-        let json = serde_json::json!({
-            "dmcl-patches": "broken",
-            "libraries": [{"name": "net.fabricmc:fabric-loader:0.15.0"}]
-        });
-
-        let detected = detect(json);
-        assert_eq!(detected.minecraft, None);
-        assert_eq!(
-            detected.loaders,
-            [loader(DetectedLoaderKind::Fabric, "0.15.0")]
-        );
-    }
-
-    #[test]
     fn conflicting_patch_loader_versions_leave_the_version_empty() {
-        let json = serde_json::json!({
-            "dmcl-patches": [
-                {"id": "1.20.1"},
+        let json = serde_json::json!({});
+        let history = history(
+            serde_json::json!({"id": "1.20.1"}),
+            serde_json::json!([
                 {"id": "forge", "name": "Forge", "version": "1.20.1-47.2.0"},
                 {"id": "Forge", "name": "Forge", "version": "1.20.1-47.3.0"}
-            ]
-        });
+            ]),
+        );
 
-        let detected = detect(json);
+        let detected = detect_with_history(json, history);
+        assert_eq!(detected.minecraft.as_deref(), Some("1.20.1"));
         assert_eq!(
             detected.loaders,
             [DetectedLoader {

@@ -1,19 +1,19 @@
 //! 加载器 patch：只描述「要改什么」的文档，以及应用它的规则。
 //!
 //! patch 里的字段（库、主类、启动参数、tweaker）本来就不属于 Mojang 的版本 JSON，
-//! 所以单独建模；应用过的 patch 追加到 [`crate::version_json::VersionJson::patches`]。
+//! 所以单独建模；应用过的 patch 追加到 [`crate::PatchHistory::applied`]。
 
 use anyhow::{bail, Result};
-use dmcl_mcmeta::json::JsonMap;
 use dmcl_mcmeta::vanilla::{
     combine_libraries, version_is_higher, Argument, Arguments, Library, VersionJson,
 };
-use serde_json::Value;
 
 use crate::deps::PatchRequirement;
+use crate::history::PatchHistory;
 
 /// 一份版本 patch。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VersionJsonPatch {
     /// 稳定标识：区分不同 patch，并与已有记录对应。
     pub id: String,
@@ -46,9 +46,6 @@ pub struct VersionJsonPatch {
     /// 与 Minecraft 版本、库版本或其他补丁的冲突。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<PatchRequirement>,
-    /// 未知字段原样保留（例如 `priority`、`min_java_version`）。
-    #[serde(flatten)]
-    pub extra: JsonMap,
 }
 
 impl VersionJsonPatch {
@@ -63,39 +60,24 @@ impl VersionJsonPatch {
     }
 }
 
-impl crate::version_json::VersionJson {
-    /// 应用单个 patch。
-    pub fn apply_patch(&mut self, patch: &VersionJsonPatch) -> Result<()> {
-        self.apply_patches(std::slice::from_ref(patch))
+/// 对齐 patch 后的版本 JSON 与历史。
+#[derive(Debug, Clone)]
+pub struct PatchedVersion {
+    /// 已经应用所有 patch 的版本文档，直接写进 `<name>.json`。
+    pub version: VersionJson,
+    /// 写进 `.dmcl/patches.json` 的安装历史。
+    pub history: PatchHistory,
+}
+
+/// 基于原版快照顺序应用 patch，得到最终版本文档与对应的历史。
+pub fn build_version(base: VersionJson, patches: &[VersionJsonPatch]) -> PatchedVersion {
+    let mut version = base.clone();
+    for patch in patches {
+        apply_patch(&mut version, patch);
     }
-
-    /// 按顺序应用多个 patch。
-    ///
-    /// 第一次调用（`dmcl-patches` 为空）会先把当前文档记录为原版快照；即使传入空列表，
-    /// 也会留下这条历史，因此原版安装同样会得到 `dmcl-patches[0]`。
-    pub fn apply_patches(&mut self, patches: &[VersionJsonPatch]) -> Result<()> {
-        // 先序列化新 patch，保证失败时不做任何修改。
-        let encoded_patches: Vec<Value> = patches
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<_, _>>()?;
-
-        let original = if self.patches.is_empty() {
-            Some(serde_json::to_value(&self.version)?)
-        } else {
-            None
-        };
-
-        if let Some(original) = original {
-            self.patches.push(original);
-        }
-
-        for (patch, encoded) in patches.iter().zip(encoded_patches) {
-            apply_patch(&mut self.version, patch);
-            self.patches.push(encoded);
-        }
-
-        Ok(())
+    PatchedVersion {
+        version,
+        history: PatchHistory::new(base, patches.to_vec()),
     }
 }
 
@@ -226,16 +208,42 @@ fn remove_plain_tweaker(game: &mut Vec<Argument>, tweaker: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dmcl_mcmeta::vanilla::VersionJson;
 
-    fn document(value: serde_json::Value) -> crate::version_json::VersionJson {
-        serde_json::from_value(value).unwrap()
+    struct Doc {
+        base: VersionJson,
+        version: VersionJson,
+        patches: Vec<VersionJsonPatch>,
+    }
+
+    impl Doc {
+        fn new(value: serde_json::Value) -> Self {
+            let base: VersionJson = serde_json::from_value(value).unwrap();
+            Self {
+                version: base.clone(),
+                base,
+                patches: Vec::new(),
+            }
+        }
+
+        fn apply(&mut self, patches: &[VersionJsonPatch]) {
+            let mut all = self.patches.clone();
+            all.extend(patches.iter().cloned());
+            let built = crate::build_version(self.base.clone(), &all);
+            self.version = built.version;
+            self.patches = built.history.applied;
+        }
+
+        fn apply_patch(&mut self, patch: &VersionJsonPatch) {
+            self.apply(std::slice::from_ref(patch));
+        }
     }
 
     fn patch(value: serde_json::Value) -> VersionJsonPatch {
         serde_json::from_value(value).unwrap()
     }
 
-    fn library_names(document: &crate::version_json::VersionJson) -> Vec<&str> {
+    fn library_names(document: &Doc) -> Vec<&str> {
         document
             .version
             .libraries
@@ -258,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_single_patch_updates_libraries_main_class_and_tweakers() {
-        let mut document = document(serde_json::json!({
+        let mut doc = Doc::new(serde_json::json!({
             "mainClass": "A",
             "libraries": [{"name": "foo:bar:1"}],
             "arguments": {"game": ["--x"]}
@@ -272,24 +280,23 @@ mod tests {
             "tweakers": ["optifine.OptiFineTweaker"]
         }));
 
-        document.apply_patch(&patch).unwrap();
+        doc.apply_patch(&patch);
 
-        assert_eq!(library_names(&document), ["foo:bar:2"]);
-        assert_eq!(document.version.main_class.as_deref(), Some("B"));
-        let game = plain_arguments(&document.version.arguments.unwrap().game);
+        assert_eq!(library_names(&doc), ["foo:bar:2"]);
+        assert_eq!(doc.version.main_class.as_deref(), Some("B"));
+        let game = plain_arguments(&doc.version.arguments.unwrap().game);
         assert_eq!(
             &game[game.len() - 2..],
             ["--tweakClass", "optifine.OptiFineTweaker"]
         );
-        assert_eq!(document.patches.len(), 2);
-        assert_eq!(document.patches[0]["mainClass"], "A");
-        assert!(document.patches[0].get("dmcl-patches").is_none());
-        assert_eq!(document.patches[1], serde_json::to_value(&patch).unwrap());
+        assert_eq!(doc.patches.len(), 1);
+        assert_eq!(doc.patches[0].id, "p");
+        assert_eq!(doc.base.main_class.as_deref(), Some("A"));
     }
 
     #[test]
     fn patch_arguments_are_appended_after_the_existing_arguments() {
-        let mut document = document(serde_json::json!({
+        let mut doc = Doc::new(serde_json::json!({
             "arguments": {
                 "jvm": ["-Xa"],
                 "game": ["--one"]
@@ -306,9 +313,9 @@ mod tests {
             }
         }));
 
-        document.apply_patch(&patch).unwrap();
+        doc.apply_patch(&patch);
 
-        let arguments = document.version.arguments.as_ref().unwrap();
+        let arguments = doc.version.arguments.as_ref().unwrap();
         assert_eq!(plain_arguments(&arguments.jvm), ["-Xa", "-Xb"]);
         assert_eq!(plain_arguments(&arguments.game), ["--one", "--two"]);
         assert_eq!(plain_arguments(&arguments.default_user_jvm), ["-Dd"]);
@@ -316,7 +323,7 @@ mod tests {
 
     #[test]
     fn patch_arguments_are_appended_to_legacy_minecraft_arguments() {
-        let mut document = document(serde_json::json!({
+        let mut doc = Doc::new(serde_json::json!({
             "minecraftArguments": "--username x"
         }));
         let patch = patch(serde_json::json!({
@@ -326,17 +333,17 @@ mod tests {
             "arguments": {"game": ["--two", "--three"]}
         }));
 
-        document.apply_patch(&patch).unwrap();
+        doc.apply_patch(&patch);
 
         assert_eq!(
-            document.version.minecraft_arguments.as_deref(),
+            doc.version.minecraft_arguments.as_deref(),
             Some("--username x --two --three")
         );
     }
 
     #[test]
     fn patch_type_and_release_time_are_display_only() {
-        let mut document = document(serde_json::json!({
+        let mut doc = Doc::new(serde_json::json!({
             "type": "release",
             "releaseTime": "2023-01-01T00:00:00+00:00"
         }));
@@ -348,23 +355,23 @@ mod tests {
             "releaseTime": "2024-02-02T00:00:00+00:00"
         }));
 
-        document.apply_patch(&patch).unwrap();
+        doc.apply_patch(&patch);
 
-        assert_eq!(document.version.kind.as_deref(), Some("release"));
+        assert_eq!(doc.version.kind.as_deref(), Some("release"));
         assert_eq!(
-            document.version.release_time.as_deref(),
+            doc.version.release_time.as_deref(),
             Some("2023-01-01T00:00:00+00:00")
         );
-        assert_eq!(document.patches[1]["type"], "snapshot");
+        assert_eq!(doc.patches[0].kind.as_deref(), Some("snapshot"));
         assert_eq!(
-            document.patches[1]["releaseTime"],
-            "2024-02-02T00:00:00+00:00"
+            doc.patches[0].release_time.as_deref(),
+            Some("2024-02-02T00:00:00+00:00")
         );
     }
 
     #[test]
     fn legacy_minecraft_arguments_get_the_tweaker_appended() {
-        let mut document = document(serde_json::json!({
+        let mut doc = Doc::new(serde_json::json!({
             "minecraftArguments": "--username x"
         }));
         let patch = patch(serde_json::json!({
@@ -374,17 +381,17 @@ mod tests {
             "tweakers": ["optifine.OptiFineTweaker"]
         }));
 
-        document.apply_patch(&patch).unwrap();
+        doc.apply_patch(&patch);
 
         assert_eq!(
-            document.version.minecraft_arguments.as_deref(),
+            doc.version.minecraft_arguments.as_deref(),
             Some("--username x --tweakClass optifine.OptiFineTweaker")
         );
     }
 
     #[test]
     fn an_existing_tweaker_is_removed_and_appended_at_the_end() {
-        let mut document = document(serde_json::json!({
+        let mut doc = Doc::new(serde_json::json!({
             "arguments": {"game": ["--tweakClass", "A", "--x"]}
         }));
         let patch = patch(serde_json::json!({
@@ -394,15 +401,15 @@ mod tests {
             "tweakers": ["A"]
         }));
 
-        document.apply_patch(&patch).unwrap();
+        doc.apply_patch(&patch);
 
-        let game = plain_arguments(&document.version.arguments.unwrap().game);
+        let game = plain_arguments(&doc.version.arguments.unwrap().game);
         assert_eq!(game, ["--x", "--tweakClass", "A"]);
     }
 
     #[test]
     fn later_patches_keep_the_higher_version() {
-        let mut document = document(serde_json::json!({
+        let mut doc = Doc::new(serde_json::json!({
             "libraries": [{"name": "foo:bar:1"}],
             "arguments": {"game": []}
         }));
@@ -423,21 +430,21 @@ mod tests {
             "tweakers": ["B"]
         }));
 
-        document.apply_patches(&[first, second]).unwrap();
+        doc.apply(&[first, second]);
 
-        assert_eq!(library_names(&document), ["foo:bar:2"]);
-        assert_eq!(document.version.main_class.as_deref(), Some("C"));
-        let game = plain_arguments(&document.version.arguments.unwrap().game);
+        assert_eq!(library_names(&doc), ["foo:bar:2"]);
+        assert_eq!(doc.version.main_class.as_deref(), Some("C"));
+        let game = plain_arguments(&doc.version.arguments.unwrap().game);
         assert_eq!(
             &game[game.len() - 4..],
             ["--tweakClass", "A", "--tweakClass", "B"]
         );
-        assert_eq!(document.patches.len(), 3);
+        assert_eq!(doc.patches.len(), 2);
     }
 
     #[test]
     fn a_patch_still_loses_to_a_higher_version_from_the_original() {
-        let mut document = document(serde_json::json!({
+        let mut doc = Doc::new(serde_json::json!({
             "libraries": [{"name": "foo:bar:9"}]
         }));
         let patch = patch(serde_json::json!({
@@ -447,14 +454,14 @@ mod tests {
             "libraries": [{"name": "foo:bar:1"}]
         }));
 
-        document.apply_patch(&patch).unwrap();
+        doc.apply_patch(&patch);
 
-        assert_eq!(library_names(&document), ["foo:bar:9"]);
+        assert_eq!(library_names(&doc), ["foo:bar:9"]);
     }
 
     #[test]
     fn a_patch_overrides_the_same_version() {
-        let mut document = document(serde_json::json!({
+        let mut doc = Doc::new(serde_json::json!({
             "libraries": [{
                 "name": "foo:bar:1",
                 "downloads": {"artifact": {"path": "official.jar"}}
@@ -470,10 +477,10 @@ mod tests {
             }]
         }));
 
-        document.apply_patch(&patch).unwrap();
+        doc.apply_patch(&patch);
 
-        assert_eq!(library_names(&document), ["foo:bar:1"]);
-        let artifact = document.version.libraries[0]
+        assert_eq!(library_names(&doc), ["foo:bar:1"]);
+        let artifact = doc.version.libraries[0]
             .downloads
             .as_ref()
             .and_then(|downloads| downloads.artifact.as_ref())
@@ -483,7 +490,7 @@ mod tests {
 
     #[test]
     fn a_same_version_patch_keeps_the_classifiers_it_does_not_set() {
-        let mut document = document(serde_json::json!({
+        let mut doc = Doc::new(serde_json::json!({
             "libraries": [{
                 "name": "org.lwjgl:lwjgl-platform:2.9.4",
                 "natives": {"linux": "natives-linux", "windows": "natives-windows"},
@@ -512,11 +519,10 @@ mod tests {
             }]
         }));
 
-        document.apply_patch(&patch).unwrap();
+        doc.apply_patch(&patch);
 
-        assert_eq!(library_names(&document), ["org.lwjgl:lwjgl-platform:2.9.4"]);
-        let library = &document.version.libraries[0];
-        // 平台到分类器的映射也要补齐，否则 Windows 上找不到自己的 natives
+        assert_eq!(library_names(&doc), ["org.lwjgl:lwjgl-platform:2.9.4"]);
+        let library = &doc.version.libraries[0];
         assert_eq!(
             library
                 .natives
@@ -532,7 +538,6 @@ mod tests {
             .and_then(|downloads| downloads.classifiers.as_ref())
             .unwrap();
         assert_eq!(classifiers.len(), 2);
-        // 补丁自己的分类器优先，没写的分类器（其它平台）从上游保留。
         assert_eq!(
             classifiers["natives-linux"].path.as_deref(),
             Some("dmcl/lwjgl-platform-2.9.4-natives-linux.jar")
@@ -545,8 +550,8 @@ mod tests {
     }
 
     #[test]
-    fn a_later_apply_call_keeps_the_higher_version_from_an_earlier_patch() {
-        let mut document = document(serde_json::json!({
+    fn applying_again_keeps_higher_versions_from_earlier_patches() {
+        let mut doc = Doc::new(serde_json::json!({
             "libraries": [{"name": "foo:bar:1"}]
         }));
         let first = patch(serde_json::json!({
@@ -562,22 +567,22 @@ mod tests {
             "libraries": [{"name": "foo:bar:1"}]
         }));
 
-        document.apply_patch(&first).unwrap();
-        document.apply_patch(&second).unwrap();
+        doc.apply_patch(&first);
+        doc.apply_patch(&second);
 
-        assert_eq!(library_names(&document), ["foo:bar:2"]);
-        assert_eq!(document.patches.len(), 3);
-
-        let history: Vec<&str> = document.patches[1..]
+        assert_eq!(library_names(&doc), ["foo:bar:2"]);
+        assert_eq!(doc.patches.len(), 2);
+        let history: Vec<&str> = doc
+            .patches
             .iter()
-            .map(|value| value["name"].as_str().unwrap())
+            .map(|patch| patch.name.as_str())
             .collect();
         assert_eq!(history, ["one", "two"]);
     }
 
     #[test]
     fn different_rules_keep_both_variants_across_patches() {
-        let mut document = document(serde_json::json!({}));
+        let mut doc = Doc::new(serde_json::json!({}));
         let first = patch(serde_json::json!({
             "id": "one",
             "name": "one",
@@ -597,11 +602,11 @@ mod tests {
             }]
         }));
 
-        document.apply_patches(&[first, second]).unwrap();
+        doc.apply(&[first, second]);
 
-        assert_eq!(document.version.libraries.len(), 2);
+        assert_eq!(doc.version.libraries.len(), 2);
         assert_eq!(
-            document.version.libraries[0].rules.as_ref().unwrap()[0]
+            doc.version.libraries[0].rules.as_ref().unwrap()[0]
                 .os
                 .as_ref()
                 .unwrap()
@@ -610,7 +615,7 @@ mod tests {
             Some("windows")
         );
         assert_eq!(
-            document.version.libraries[1].rules.as_ref().unwrap()[0]
+            doc.version.libraries[1].rules.as_ref().unwrap()[0]
                 .os
                 .as_ref()
                 .unwrap()
@@ -622,7 +627,7 @@ mod tests {
 
     #[test]
     fn applying_a_patch_keeps_complementary_duplicate_libraries() {
-        let mut document = document(serde_json::json!({
+        let mut doc = Doc::new(serde_json::json!({
             "libraries": [
                 {
                     "name": "org.lwjgl:lwjgl:3.2.2",
@@ -645,55 +650,49 @@ mod tests {
             "libraries": [{"name": "foo:bar:1"}]
         }));
 
-        document.apply_patch(&patch).unwrap();
+        doc.apply_patch(&patch);
 
-        assert_eq!(
-            library_names(&document),
-            ["foo:bar:1", "org.lwjgl:lwjgl:3.2.2"]
+        assert_eq!(library_names(&doc), ["foo:bar:1", "org.lwjgl:lwjgl:3.2.2"]);
+        assert!(doc.version.libraries[1].natives.is_some());
+    }
+
+    #[test]
+    fn an_empty_patch_list_still_records_the_base_snapshot() {
+        let built = crate::build_version(
+            serde_json::from_value(serde_json::json!({
+                "mainClass": "A",
+                "libraries": [{"name": "foo:bar:1"}]
+            }))
+            .unwrap(),
+            &[],
         );
-        assert!(document.version.libraries[1].natives.is_some());
+
+        assert_eq!(built.history.format, crate::HISTORY_FORMAT);
+        assert_eq!(built.history.base.main_class.as_deref(), Some("A"));
+        assert!(built.history.applied.is_empty());
+        assert_eq!(built.version.main_class.as_deref(), Some("A"));
     }
 
     #[test]
-    fn an_empty_patch_list_records_the_original_snapshot() {
-        let mut document = document(serde_json::json!({
-            "mainClass": "A",
-            "libraries": [{"name": "foo:bar:1"}]
-        }));
-
-        document.apply_patches(&[]).unwrap();
-
-        assert_eq!(document.patches.len(), 1);
-        assert_eq!(document.patches[0]["mainClass"], "A");
-        assert!(document.patches[0].get("dmcl-patches").is_none());
-
-        // 已经有历史时再次应用空列表不会重复记录。
-        document.apply_patches(&[]).unwrap();
-        assert_eq!(document.patches.len(), 1);
-    }
-
-    #[test]
-    fn patch_history_is_stored_under_the_dmcl_key() {
-        let mut document = document(serde_json::json!({"id": "1.20.1"}));
-
-        document.apply_patches(&[]).unwrap();
-
-        let value = serde_json::to_value(&document).unwrap();
-        assert!(value.get("patches").is_none());
-        assert_eq!(value["dmcl-patches"].as_array().unwrap().len(), 1);
+    fn patches_reject_unknown_fields() {
+        let err = serde_json::from_value::<VersionJsonPatch>(serde_json::json!({
+            "id": "p",
+            "name": "p",
+            "version": "1",
+            "min_java_version": 21
+        }))
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
     }
 
     #[test]
     fn a_foreign_patches_field_stays_in_extra() {
-        let document = document(serde_json::json!({
+        let document: VersionJson = serde_json::from_value(serde_json::json!({
             "id": "1.12.2-forge",
             "patches": [{"id": "resolved.1.12.2-forge"}]
-        }));
+        }))
+        .unwrap();
 
-        assert!(document.patches.is_empty());
-        assert_eq!(
-            document.version.extra["patches"][0]["id"],
-            "resolved.1.12.2-forge"
-        );
+        assert_eq!(document.extra["patches"][0]["id"], "resolved.1.12.2-forge");
     }
 }

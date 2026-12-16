@@ -77,8 +77,11 @@ struct InstanceRuntime {
 }
 
 enum RuntimeSource {
-    /// 本页启动链还在跑。
-    Starting { cancel: Option<CancelHandle> },
+    /// 正在读取实例配置，或本页启动链还在跑；`cancel` 为空表示还在读取配置。
+    Starting {
+        cancel: Option<CancelHandle>,
+        token: u64,
+    },
     /// 本页拿到的 GameSession 正在监视。
     Monitor {
         /// 先于 stop 声明：drop 时先 abort monitor task，再丢掉 stop sender，
@@ -120,6 +123,8 @@ pub(crate) struct HomePage {
     icons: HashMap<String, InstanceIcon>,
     /// 当前活动实例，key 是版本名。
     runtimes: HashMap<String, InstanceRuntime>,
+    /// 每次点击启动分配的编号，用来丢弃已经取消或过期的异步读取结果。
+    next_launch_token: u64,
     watch_task: Option<TaskGuard>,
 }
 
@@ -281,6 +286,7 @@ impl SimpleComponent for HomePage {
             categories: HashMap::new(),
             icons: HashMap::new(),
             runtimes: HashMap::new(),
+            next_launch_token: 0,
             watch_task: None,
         };
 
@@ -355,8 +361,55 @@ impl SimpleComponent for HomePage {
                     InstanceState::Stopping => {}
                 }
             }
-            HomeMsg::LaunchConfirmed { name, launch } => {
-                self.begin_start(name, launch, &sender);
+            HomeMsg::InstanceConfigLoaded {
+                name,
+                token,
+                loaded,
+            } => {
+                if !self.is_pending_launch(&name, token) {
+                    return;
+                }
+                if let Some(error) = loaded.error {
+                    let launch = loaded.launch;
+                    let continue_name = name.clone();
+                    let continue_sender = sender.clone();
+                    let cancel_name = name;
+                    let cancel_sender = sender.clone();
+                    instance_warning::show(
+                        &self.window,
+                        &error,
+                        move || {
+                            continue_sender.input(HomeMsg::LaunchConfirmed {
+                                name: continue_name.clone(),
+                                token,
+                                launch: launch.clone(),
+                            });
+                        },
+                        move || {
+                            cancel_sender.input(HomeMsg::LaunchCancelled {
+                                name: cancel_name.clone(),
+                                token,
+                            });
+                        },
+                    );
+                } else {
+                    self.begin_start(name, token, loaded.launch, &sender);
+                }
+            }
+            HomeMsg::LaunchConfirmed {
+                name,
+                token,
+                launch,
+            } => {
+                if self.is_pending_launch(&name, token) {
+                    self.begin_start(name, token, launch, &sender);
+                }
+            }
+            HomeMsg::LaunchCancelled { name, token } => {
+                if self.is_pending_launch(&name, token) {
+                    self.runtimes.remove(&name);
+                    self.sync_sections();
+                }
             }
             HomeMsg::Launched { name, session } => {
                 self.on_launched(name, session, &sender);
@@ -456,31 +509,61 @@ impl HomePage {
         ))
     }
 
-    /// 读取实例配置；有警告先弹确认框，否则直接开始。
+    /// 异步读取实例配置；有警告先弹确认框，否则直接开始。
+    ///
+    /// 读取完成前就占住该实例的 `Starting` 状态，避免重复点击并发启动。
     fn request_start(&mut self, name: String, sender: &ComponentSender<Self>) {
-        let loaded = self
-            .config
-            .read()
-            .load_instance_sync(&self.root_path, &name);
-        if let Some(error) = loaded.error {
-            let launch = loaded.launch;
-            let sender = sender.clone();
-            let msg_name = name;
-            instance_warning::show(&self.window, &error, move || {
-                sender.input(HomeMsg::LaunchConfirmed {
-                    name: msg_name.clone(),
-                    launch: launch.clone(),
-                });
+        let token = self.next_launch_token;
+        self.next_launch_token = self.next_launch_token.wrapping_add(1);
+        self.runtimes.insert(
+            name.clone(),
+            InstanceRuntime {
+                state: InstanceState::Starting,
+                source: RuntimeSource::Starting {
+                    cancel: None,
+                    token,
+                },
+            },
+        );
+        self.sync_sections();
+        let config = self.config.read().clone();
+        let root = self.root_path.clone();
+        let sender = sender.clone();
+        relm4::spawn_local(async move {
+            let loaded = config.load_instance(&root, &name).await;
+            sender.input(HomeMsg::InstanceConfigLoaded {
+                name,
+                token,
+                loaded,
             });
-        } else {
-            self.begin_start(name, loaded.launch, sender);
-        }
+        });
     }
 
-    fn begin_start(&mut self, name: String, launch: LaunchConfig, sender: &ComponentSender<Self>) {
+    fn is_pending_launch(&self, name: &str, token: u64) -> bool {
+        self.runtimes.get(name).is_some_and(|runtime| {
+            runtime.state == InstanceState::Starting
+                && matches!(
+                    runtime.source,
+                    RuntimeSource::Starting {
+                        cancel: None,
+                        token: current
+                    } if current == token
+                )
+        })
+    }
+
+    fn begin_start(
+        &mut self,
+        name: String,
+        token: u64,
+        launch: LaunchConfig,
+        sender: &ComponentSender<Self>,
+    ) {
         let chain = match self.launch_chain(&name, &launch) {
             Ok(chain) => chain,
             Err(err) => {
+                self.runtimes.remove(&name);
+                self.sync_sections();
                 self.shell
                     .global_toast(&format!("启动 {name} 失败：{err:#}"));
                 return;
@@ -493,6 +576,7 @@ impl HomePage {
                 state: InstanceState::Starting,
                 source: RuntimeSource::Starting {
                     cancel: Some(cancel),
+                    token,
                 },
             },
         );
@@ -562,12 +646,16 @@ impl HomePage {
         let Some(runtime) = self.runtimes.get_mut(name) else {
             return;
         };
+        let mut cancel_pending = false;
         match &mut runtime.source {
-            RuntimeSource::Starting { cancel } => {
+            RuntimeSource::Starting { cancel, .. } => {
                 if let Some(cancel) = cancel.take() {
                     cancel.cancel();
+                    runtime.state = InstanceState::Stopping;
+                } else {
+                    // 还在读实例配置：直接撤销占位，异步结果回来时按 token 丢弃。
+                    cancel_pending = true;
                 }
-                runtime.state = InstanceState::Stopping;
             }
             RuntimeSource::Monitor { stop, .. } => {
                 if let Some(stop) = stop.take() {
@@ -575,6 +663,9 @@ impl HomePage {
                 }
                 runtime.state = InstanceState::Stopping;
             }
+        }
+        if cancel_pending {
+            self.runtimes.remove(name);
         }
         self.sync_sections();
     }

@@ -14,7 +14,6 @@ use dmcl_mcmeta::layout::absolute;
 use dmcl_mcmeta::os::{Arch, Os};
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
 use sha1::{Digest, Sha1};
 
 use super::{Config, ConfigWarning, ConfigWarningAction, LaunchConfig};
@@ -102,11 +101,6 @@ impl<'de> Deserialize<'de> for JavaChoice {
             String::deserialize(deserializer)?.as_str(),
         ))
     }
-}
-
-/// 解析 `javas` 表：条目逐个校验，坏条目丢弃；表整体替换默认表。
-pub(super) fn parse_javas(body: Value, warnings: &mut Vec<ConfigWarning>) -> JavaConfigs {
-    super::parse_table("javas", body, JavaConfigs::new(), warnings)
 }
 
 /// `launch.java` / `download.java` 指向不存在的 Java 时回退为自动选择。
@@ -502,6 +496,7 @@ mod tests {
     #[test]
     fn javas_keep_the_file_order() {
         let text = r#"{
+            "format": 1,
             "javas": {
                 "b": { "path": "/b", "major": 21, "arch": "aarch64" },
                 "a": { "path": "/a", "major": 17, "arch": "x86_64" }
@@ -539,6 +534,7 @@ mod tests {
     fn bad_java_entries_are_dropped() {
         let (config, warnings) = Config::parse(
             r#"{
+                "format": 1,
                 "javas": {
                     "good": { "path": "/usr/bin/java", "major": 17, "arch": "x86_64" },
                     "old": "/usr/bin/java",
@@ -561,14 +557,14 @@ mod tests {
 
     #[test]
     fn a_missing_named_java_falls_back_to_autoselect() {
-        let (config, warnings) = Config::parse(r#"{"launch": {"java": "nope"}}"#);
+        let (config, warnings) = Config::parse(r#"{"format":1,"launch": {"java": "nope"}}"#);
         assert!(config.launch.java.is_auto());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0]
             .key()
             .is_some_and(|key| key.contains("launch.java")));
 
-        let (config, warnings) = Config::parse(r#"{"download": {"java": "nope"}}"#);
+        let (config, warnings) = Config::parse(r#"{"format":1,"download": {"java": "nope"}}"#);
         assert!(config.download.java.is_auto());
         assert!(warnings.iter().any(|warning| warning
             .key()

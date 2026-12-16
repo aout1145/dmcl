@@ -1,7 +1,8 @@
-//! `versions/<name>/<name>.json` 的 Dacite 文档：原版版本 JSON + patch 历史。
+//! 版本 JSON 的读取与继承链解析。
 //!
-//! 继承链的合并仍走 [`dmcl_mcmeta::vanilla::VersionJson::merge`]；这里只补上
-//! `dmcl-patches` 的语义：不合并历史，子文档有什么就用什么。
+//! `versions/<name>/<name>.json` 只保留标准的 Minecraft 版本文档；Dacite 的安装历史
+//! 在 [`crate::history`] 里单独存放。继承链合并只处理原版字段，历史属于叶子版本自己
+//! 的 `.dmcl/`，不随继承链合并。
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -9,91 +10,39 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use dmcl_mcmeta::layout::version_json_path;
 use dmcl_mcmeta::vanilla::VersionJson as VanillaJson;
-use serde::Deserialize;
-use serde_json::Value;
 
-use crate::patch::VersionJsonPatch;
-
-/// 一份落盘的版本 JSON。
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct VersionJson {
-    /// 原版字段。
-    #[serde(flatten)]
-    pub version: VanillaJson,
-    /// 这个版本已经应用过的 patch（JSON 键为 `dmcl-patches`）。
-    ///
-    /// `patches[0]` 是未修改的原版 JSON，其后按应用顺序存放 [`VersionJsonPatch`] 的 JSON。
-    /// 不使用 `patches` 这个键，避免和 HMCL 写在版本 JSON 里的同名字段冲突。
-    #[serde(
-        default,
-        rename = "dmcl-patches",
-        deserialize_with = "deserialize_patches",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub patches: Vec<Value>,
-}
-
-/// 无法解析成数组的 `dmcl-patches` 视为没有历史，避免损坏字段拖垮整个版本文档的读取。
-fn deserialize_patches<'de, D>(deserializer: D) -> Result<Vec<Value>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-impl VersionJson {
-    /// 把 `child` 合并进 `self`（`self` 是父版本）。
-    ///
-    /// 原版字段按 [`VanillaJson::merge`] 合并；`dmcl-patches` 不合并历史，直接采用子
-    /// 文档的值（子文档没有就清空）。
-    pub fn merge(&mut self, child: &VersionJson) {
-        self.version.merge(&child.version);
-        self.patches = child.patches.clone();
-    }
-
-    /// 应用前的原版快照（`patches[0]`）。
-    pub fn base(&self) -> Result<VanillaJson> {
-        let value = self
-            .patches
-            .first()
-            .ok_or_else(|| anyhow::anyhow!("版本没有 dmcl-patches 历史"))?;
-        serde_json::from_value(value.clone()).context("无法解析 dmcl-patches[0]")
-    }
-
-    /// 已经应用过的 patch（跳过原版快照）。
-    pub fn applied_patches(&self) -> Result<Vec<VersionJsonPatch>> {
-        self.patches
-            .iter()
-            .skip(1)
-            .map(|value| {
-                serde_json::from_value(value.clone()).context("无法解析已应用的加载器 patch")
-            })
-            .collect()
-    }
-}
+use crate::history::{read_patch_history, PatchHistory};
 
 /// 读一个版本 JSON 文件。
-pub async fn read_version_json(path: &Path) -> Result<VersionJson> {
+async fn read_version_file(path: &Path) -> Result<VanillaJson> {
     let text = tokio::fs::read_to_string(path)
         .await
         .with_context(|| format!("无法读取 {}", path.display()))?;
-    let document: VersionJson =
-        serde_json::from_str(&text).with_context(|| format!("无法解析 {}", path.display()))?;
-    // 磁盘上的文档保留原样；下载时 `Source::candidates` 会按官方 base 展开镜像。
-    Ok(document)
+    serde_json::from_str(&text).with_context(|| format!("无法解析 {}", path.display()))
+}
+
+/// 完整解析后的版本文档。
+#[derive(Debug, Clone)]
+pub struct ResolvedVersionJson {
+    /// 合并 `inheritsFrom` 链后的原版文档。
+    pub version: VanillaJson,
+    /// 叶子版本的安装历史；没有历史文件时是 `None`。
+    pub history: Option<PatchHistory>,
+    /// 历史文件存在但无法解析时的原因；调用方应显示出来，但不阻止启动。
+    pub history_error: Option<String>,
 }
 
 /// 读取版本 JSON，并沿 `inheritsFrom` 递归解析整条继承链。
 ///
 /// 最终文档从根祖先开始，依次 merge 到叶子版本。完全解析后清空 `inheritsFrom`；
 /// 如果合并结果没有 `jar`，把它设成根祖先（叶子没有父版本时保持 `None`）。
+/// 补丁历史只读叶子版本的 `.dmcl/patches.json`；读不出来时记入 `history_error`。
 pub async fn read_resolved_version_json(
     root_path: &Path,
     version_name: &str,
-) -> Result<VersionJson> {
+) -> Result<ResolvedVersionJson> {
     // 叶子 -> ... -> 根祖先
-    let mut chain: Vec<(String, VersionJson)> = Vec::new();
+    let mut chain: Vec<(String, VanillaJson)> = Vec::new();
     let mut visited: HashSet<String> = HashSet::new();
     let mut current = version_name.to_string();
 
@@ -104,8 +53,8 @@ pub async fn read_resolved_version_json(
             anyhow::bail!("版本继承出现循环：{}", names.join(" -> "));
         }
 
-        let document = read_version_json(&version_json_path(root_path, &current)).await?;
-        let parent = document.version.inherits_from.clone();
+        let document = read_version_file(&version_json_path(root_path, &current)).await?;
+        let parent = document.inherits_from.clone();
         chain.push((current.clone(), document));
 
         match parent {
@@ -124,20 +73,30 @@ pub async fn read_resolved_version_json(
     }
 
     // 完全解析后不再需要继承字段；主 jar 由 `jar` 表示。
-    if resolved.version.jar.as_deref().is_some_and(str::is_empty) {
-        resolved.version.jar = None;
+    if resolved.jar.as_deref().is_some_and(str::is_empty) {
+        resolved.jar = None;
     }
-    if resolved.version.jar.is_none() && root_name != version_name {
-        resolved.version.jar = Some(root_name);
+    if resolved.jar.is_none() && root_name != version_name {
+        resolved.jar = Some(root_name);
     }
-    resolved.version.inherits_from = None;
+    resolved.inherits_from = None;
 
-    Ok(resolved)
+    let (history, history_error) = match read_patch_history(root_path, version_name).await {
+        Ok(history) => (history, None),
+        Err(err) => (None, Some(format!("{err:#}"))),
+    };
+
+    Ok(ResolvedVersionJson {
+        version: resolved,
+        history,
+        history_error,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::{patch_history_path, HISTORY_FORMAT};
     use dmcl_mcmeta::vanilla::Argument;
     use std::path::PathBuf;
 
@@ -150,6 +109,16 @@ mod tests {
 
     async fn write_version(root: &Path, name: &str, value: serde_json::Value) {
         let path = version_json_path(root, name);
+        tokio::fs::create_dir_all(path.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&path, serde_json::to_string(&value).unwrap())
+            .await
+            .unwrap();
+    }
+
+    async fn write_history(root: &Path, name: &str, value: serde_json::Value) {
+        let path = patch_history_path(root, name);
         tokio::fs::create_dir_all(path.parent().unwrap())
             .await
             .unwrap();
@@ -227,7 +196,6 @@ mod tests {
         );
         assert_eq!(resolved.version.jar.as_deref(), Some("vanilla"));
         assert!(resolved.version.inherits_from.is_none());
-        // 叶子和中间版本没有的字段从根祖先保留
         assert!(resolved.version.downloads.is_some());
         assert_eq!(resolved.version.asset_index_id(), "5");
         assert_eq!(resolved.version.assets.as_deref(), Some("5"));
@@ -387,32 +355,75 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn patch_history_follows_the_leaf_document() {
-        let root = work_dir("patches");
+    async fn history_lives_beside_the_version_json() {
+        let root = work_dir("history");
         write_version(
             &root,
-            "parent",
-            serde_json::json!({"id": "parent", "dmcl-patches": [{"id": "ignored"}]}),
+            "inst",
+            serde_json::json!({"id": "inst", "mainClass": "B"}),
         )
         .await;
-        write_version(
+        write_history(
             &root,
-            "child",
+            "inst",
             serde_json::json!({
-                "id": "child",
-                "inheritsFrom": "parent",
-                "dmcl-patches": [{"id": "child"}, {"id": "forge", "name": "Forge", "version": "47.2.0"}]
+                "format": HISTORY_FORMAT,
+                "base": {"id": "1.20.1", "mainClass": "A"},
+                "applied": [{"id": "forge", "name": "Forge", "version": "47.2.0"}]
             }),
         )
         .await;
 
-        let resolved = read_resolved_version_json(&root, "child").await.unwrap();
+        let resolved = read_resolved_version_json(&root, "inst").await.unwrap();
 
-        assert_eq!(resolved.patches.len(), 2);
-        assert_eq!(resolved.patches[0]["id"], "child");
-        let applied = resolved.applied_patches().unwrap();
-        assert_eq!(applied[0].id, "forge");
-        assert_eq!(applied[0].name, "Forge");
+        assert_eq!(resolved.version.main_class.as_deref(), Some("B"));
+        let history = resolved.history.expect("应当读到补丁历史");
+        assert_eq!(history.mc_version(), Some("1.20.1"));
+        assert_eq!(history.applied[0].id, "forge");
+        assert_eq!(history.applied[0].name, "Forge");
+        assert!(resolved.history_error.is_none());
+
+        tokio::fs::remove_dir_all(&root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_broken_history_is_reported_without_hiding_the_version() {
+        let root = work_dir("broken-history");
+        write_version(&root, "inst", serde_json::json!({"id": "inst"})).await;
+        write_history(
+            &root,
+            "inst",
+            serde_json::json!({"format": HISTORY_FORMAT + 1, "base": {}, "applied": []}),
+        )
+        .await;
+
+        let resolved = read_resolved_version_json(&root, "inst").await.unwrap();
+
+        assert_eq!(resolved.version.id.as_deref(), Some("inst"));
+        assert!(resolved.history.is_none());
+        let error = resolved.history_error.expect("应当报告历史不兼容");
+        assert!(error.contains("格式版本"), "{error}");
+
+        tokio::fs::remove_dir_all(&root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_legacy_embedded_field_does_not_count_as_history() {
+        let root = work_dir("legacy-history");
+        write_version(
+            &root,
+            "inst",
+            serde_json::json!({
+                "id": "inst",
+                "dmcl-patches": [{"id": "1.20.1"}]
+            }),
+        )
+        .await;
+
+        let resolved = read_resolved_version_json(&root, "inst").await.unwrap();
+
+        assert!(resolved.history.is_none());
+        assert!(resolved.history_error.is_none());
 
         tokio::fs::remove_dir_all(&root).await.unwrap();
     }

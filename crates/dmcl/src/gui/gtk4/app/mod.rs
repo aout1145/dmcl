@@ -220,10 +220,10 @@ impl SimpleComponent for AppModel {
             root.maximize();
         }
 
-        // 配置加载有问题时，等主窗口显示后写回修复后的配置，并弹窗说明结果。
+        // 配置加载发生恢复时，等主窗口显示后弹窗说明结果与备份位置。
         if let Some(error) = error {
             let window = root.clone();
-            gtk::glib::idle_add_local_once(move || config_warning::repair(&window, &error));
+            gtk::glib::idle_add_local_once(move || config_warning::show(&window, &error));
         }
 
         // 任务对话框：组件本身就是那个模态窗口，自己管卡片/确认/提示/关闭清理。

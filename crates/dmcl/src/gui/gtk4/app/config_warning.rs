@@ -1,7 +1,7 @@
-//! 全局配置修复提示。
+//! 全局配置恢复提示。
 //!
-//! 配置加载时坏掉的项已经回退成默认值。GUI 启动后立即把修复后的配置写回文件，
-//! 并把原文件备份为同目录的 `dmcl.old.json`；弹窗只说明修复结果。
+//! 配置加载时出问题的字段 / 条目已经回退或丢弃，恢复前会尝试备份原文件，并把修复后的
+//! 配置写回；无法恢复时写回默认配置。弹窗说明恢复结果、备份与写回结果。
 
 use relm4::adw;
 use relm4::adw::prelude::*;
@@ -10,7 +10,6 @@ use relm4::gtk;
 use serde_json::Value;
 
 use crate::config::{ConfigError, ConfigWarning, ConfigWarningAction};
-use crate::gui::gtk4::app::config_store;
 
 /// 配置警告卡片的全局样式。
 ///
@@ -25,35 +24,63 @@ pub(crate) const CSS: &str = "\
     padding: 12px;
 }";
 
-/// 写回修复后的配置，并弹出说明结果的模态框。
-pub(crate) fn repair(parent: &impl IsA<gtk::Window>, error: &ConfigError) {
-    let window: gtk::Window = parent.clone().upcast();
-    let warnings = error.warnings.clone();
-    config_store::store().save_with_backup(move |result| match result {
-        Ok(()) => show_result(&window, &warnings, true),
-        Err(_) => show_result(&window, &warnings, false),
-    });
-}
-
-fn show_result(parent: &gtk::Window, warnings: &[ConfigWarning], repaired: bool) {
-    let body = repaired.then_some("已自动修复，原文件备份为 dmcl.old.json");
-    let dialog = adw::AlertDialog::new(Some("读取配置文件时发生错误"), body);
+/// 弹出说明恢复结果、备份与写回结果的模态框。
+pub(crate) fn show(parent: &impl IsA<gtk::Window>, error: &ConfigError) {
+    let body = recovery_summary(error);
+    let dialog = adw::AlertDialog::new(Some("读取配置文件时发现问题"), Some(&body));
     dialog.add_response("ok", "确定");
     dialog.set_default_response(Some("ok"));
     dialog.set_close_response("ok");
-    dialog.set_extra_child(Some(&warning_cards(warnings)));
-    dialog.present(Some(parent));
+    dialog.set_extra_child(Some(&warning_cards(&error.warnings)));
+    let window: gtk::Window = parent.clone().upcast();
+    dialog.present(Some(&window));
 }
 
-/// GUI 的警告主文案：GUI 会继续使用修复后的配置，所以这里说明处理结果。
+/// 恢复结果摘要：是否整份回退，以及原文件的备份结果。
+fn recovery_summary(error: &ConfigError) -> String {
+    let mut parts = Vec::new();
+    if error
+        .warnings
+        .iter()
+        .any(|warning| matches!(warning.action, ConfigWarningAction::WholeConfigDefault))
+    {
+        parts.push("整份配置无法使用，已使用默认值".to_string());
+    } else {
+        parts.push("配置加载时发现问题，已按项恢复并保留其余配置".to_string());
+    }
+    if let Some(summary) = backup_and_writeback_summary(error) {
+        parts.push(summary);
+    }
+    parts.join("；")
+}
+
+/// 备份与写回结果；全局配置弹窗、实例警告框和设置页提示共用。
+pub(crate) fn backup_and_writeback_summary(error: &ConfigError) -> Option<String> {
+    let mut parts = Vec::new();
+    match &error.backup {
+        Some(Ok(backup)) => parts.push(format!("原文件备份为 {}", backup.display())),
+        Some(Err(err)) => parts.push(format!("备份原文件失败：{err}，未写回修复后的配置")),
+        None => {}
+    }
+    match &error.write_back {
+        Some(Ok(())) => parts.push("修复后的配置已写回".to_string()),
+        Some(Err(err)) => parts.push(format!("写回修复后的配置失败：{err}")),
+        None => {}
+    }
+    (!parts.is_empty()).then(|| parts.join("；"))
+}
+
+/// GUI 的警告主文案。
 pub(crate) fn warning_message(warning: &ConfigWarning) -> String {
     match &warning.action {
-        ConfigWarningAction::WholeConfigDefault => "整份配置使用默认值".to_string(),
+        ConfigWarningAction::WholeConfigDefault => "整份配置无法解析，使用默认值".to_string(),
         ConfigWarningAction::InstanceFallback => "实例配置使用全局 launch".to_string(),
         ConfigWarningAction::SectionDefault { section } => {
-            format!("配置段「{section}」使用默认值")
+            format!("配置段「{section}」无法解析，使用默认值")
         }
-        ConfigWarningAction::SectionIgnored { section } => format!("配置段「{section}」已忽略"),
+        ConfigWarningAction::SectionIgnored { section } => {
+            format!("配置段「{section}」已忽略")
+        }
         ConfigWarningAction::FieldDefault { key, value } => {
             format!("配置项「{key}」使用默认值 {}", value_text(value))
         }
@@ -125,23 +152,24 @@ fn warning_cards(warnings: &[ConfigWarning]) -> gtk::ScrolledWindow {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use serde_json::json;
 
     use super::*;
 
     #[test]
-    fn field_defaults_are_composed_in_the_gui() {
+    fn section_resets_are_composed_in_the_gui() {
         let warning = ConfigWarning {
-            action: ConfigWarningAction::FieldDefault {
-                key: "launch.window_width".to_string(),
-                value: json!(854),
+            action: ConfigWarningAction::SectionDefault {
+                section: "launch".to_string(),
             },
             reason: "invalid value: integer `-1`, expected u32".to_string(),
         };
 
         assert_eq!(
             warning_message(&warning),
-            "配置项「launch.window_width」使用默认值 854"
+            "配置段「launch」无法解析，使用默认值"
         );
         assert_eq!(warning.reason, "invalid value: integer `-1`, expected u32");
     }
@@ -159,6 +187,54 @@ mod tests {
         assert_eq!(
             warning_message(&warning),
             "配置项「gtk4.renderer」使用默认值 auto"
+        );
+    }
+
+    #[test]
+    fn recovery_summary_mentions_writeback_failure() {
+        let error = ConfigError {
+            path: PathBuf::from("dmcl.json"),
+            backup: Some(Ok(PathBuf::from("dmcl.json.bak-1"))),
+            write_back: Some(Err("磁盘已满".to_string())),
+            warnings: vec![ConfigWarning {
+                action: ConfigWarningAction::FieldDefault {
+                    key: "launch.window_width".to_string(),
+                    value: json!(854),
+                },
+                reason: "invalid value".to_string(),
+            }],
+        };
+
+        let summary = recovery_summary(&error);
+        assert!(
+            summary.contains("原文件备份为 dmcl.json.bak-1"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("写回修复后的配置失败：磁盘已满"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn recovery_summary_mentions_backup_failure() {
+        let error = ConfigError {
+            path: PathBuf::from("dmcl.json"),
+            backup: Some(Err("磁盘已满".to_string())),
+            write_back: None,
+            warnings: vec![ConfigWarning {
+                action: ConfigWarningAction::FieldIgnored {
+                    key: "launch.future".to_string(),
+                },
+                reason: "未知配置项".to_string(),
+            }],
+        };
+
+        let summary = recovery_summary(&error);
+        assert!(summary.contains("已按项恢复"), "{summary}");
+        assert!(
+            summary.contains("备份原文件失败：磁盘已满，未写回修复后的配置"),
+            "{summary}"
         );
     }
 }

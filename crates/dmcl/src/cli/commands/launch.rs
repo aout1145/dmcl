@@ -52,14 +52,7 @@ pub(crate) async fn run(
 
     let loaded = config.load_instance(root_path, vername).await;
     if let Some(error) = &loaded.error {
-        for warning in &error.warnings {
-            eprintln!(
-                "错误：{}：{}",
-                crate::cli::warning_message(warning),
-                warning.reason
-            );
-        }
-        return Err(error.clone().into());
+        crate::cli::print_config_warnings(error);
     }
     let mut launch = loaded.launch;
     if let Some(account) = account {

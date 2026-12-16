@@ -234,16 +234,22 @@ async fn optifine_downloads_extracts_launchwrapper_and_rewrites_the_json() {
                 )
                 .await?;
                 let patch = dmcl_install::optifine::install_optifine(&files, &[], &[])?;
-                let mut document = dmcl_mcpatch::VersionJson {
-                    version: previous.json.clone(),
-                    patches: previous.patches.clone(),
-                };
-                document.apply_patch(&patch)?;
+                let mut patches = previous
+                    .history
+                    .as_ref()
+                    .map(|history| history.applied.clone())
+                    .unwrap_or_default();
+                patches.push(patch);
+                let built = dmcl_mcpatch::build_version(previous.json.clone(), &patches);
                 tokio::fs::write(
                     dmcl_mcmeta::layout::version_json_path(&previous.reference.root, &version_name),
-                    serde_json::to_vec(&document)?,
+                    serde_json::to_vec(&built.version)?,
                 )
                 .await?;
+                let history_path =
+                    dmcl_mcpatch::patch_history_path(&previous.reference.root, &version_name);
+                tokio::fs::create_dir_all(history_path.parent().unwrap()).await?;
+                tokio::fs::write(history_path, serde_json::to_vec(&built.history)?).await?;
                 Ok(())
             }
         }),
@@ -519,12 +525,8 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
         .is_some_and(|path| path.ends_with(&platform_suffix)));
 
     // 应用 patch 后，规划层要能认出这些本地产物。
-    let mut document = dmcl_mcpatch::VersionJson {
-        version: version.json.clone(),
-        patches: Vec::new(),
-    };
-    document.apply_patch(&patch).unwrap();
-    let generated_library = plan_libraries(&version.reference, &document.version.libraries)
+    let built = dmcl_mcpatch::build_version(version.json.clone(), std::slice::from_ref(&patch));
+    let generated_library = plan_libraries(&version.reference, &built.version.libraries)
         .into_iter()
         .find(|file| file.url.is_none())
         .expect("patch 后应规划出中文输入补丁的类 jar");
@@ -541,7 +543,7 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
     for os in [Os::Linux, Os::Windows] {
         let generated_natives = plan_native_jars(
             &version.reference,
-            &document.version.libraries,
+            &built.version.libraries,
             os,
             Arch::X86_64,
         );

@@ -1,22 +1,29 @@
 //! 实例配置警告的启动前确认框。
 //!
-//! 与全局配置警告不同，这里不写回任何文件：确认后只用内存里修复过的配置启动。
+//! 加载时发现恢复需要已经先备份原文件并写回修复结果（或默认配置）；弹窗说明备份与写回
+//! 结果，确认后使用恢复后的配置启动。
 
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 
 use crate::config::ConfigError;
-use crate::gui::gtk4::app::config_warning::warning_message;
+use crate::gui::gtk4::app::config_warning::{backup_and_writeback_summary, warning_message};
 
 /// 在启动链开始前弹一个模态确认框。
 ///
 /// 「取消」是默认响应；只有点「继续启动」才调用 `on_continue`。
-pub(crate) fn show<F>(parent: &impl IsA<gtk::Widget>, error: &ConfigError, on_continue: F)
-where
+pub(crate) fn show<F, C>(
+    parent: &impl IsA<gtk::Widget>,
+    error: &ConfigError,
+    on_continue: F,
+    on_cancel: C,
+) where
     F: Fn() + 'static,
+    C: Fn() + 'static,
 {
-    let dialog = adw::AlertDialog::new(Some("实例配置有警告"), None);
+    let body = backup_and_writeback_summary(error);
+    let dialog = adw::AlertDialog::new(Some("实例配置有警告"), body.as_deref());
     dialog.add_response("cancel", "取消");
     dialog.add_response("continue", "继续启动");
     dialog.set_response_appearance("continue", adw::ResponseAppearance::Suggested);
@@ -52,6 +59,8 @@ where
     dialog.connect_response(None, move |_, response| {
         if response == "continue" {
             on_continue();
+        } else {
+            on_cancel();
         }
     });
     dialog.present(Some(parent));

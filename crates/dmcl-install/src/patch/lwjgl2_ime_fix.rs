@@ -368,7 +368,6 @@ fn patch_for(target: &Target, requires: &[PatchRequirement]) -> VersionJsonPatch
         arguments: None,
         requires: requires.to_vec(),
         conflicts: BUILTIN_PATCH.conflicts(),
-        extra: Default::default(),
     }
 }
 

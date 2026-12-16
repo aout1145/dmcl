@@ -11,7 +11,7 @@
 
 ```text
 version.rs    VersionRef / ResolvedVersion / resolve_version
-detect.rs     从 dmcl-patches / libraries / 主 jar 识别 Minecraft 版本与加载器
+detect.rs     从 .dmcl/patches.json / libraries / 主 jar 识别 Minecraft 版本与加载器
 class_parse.rs 从 jar 条目读取 class 常量池字符串
 options.rs    GameFilesOptions、download_planned
 plan.rs       纯函数规划：这个版本需要哪些文件
@@ -26,9 +26,9 @@ instance_lock.rs 进程内实例级互斥锁与对应的任务图入口
 
 ### 版本描述不内嵌资源索引
 
-`ResolvedVersion` 只保存版本引用、已合并的原版文档与 `dmcl-patches` 历史；资源索引是独立
-文档，可能不存在、未下载或已损坏，因此由完整性检查 / 补全流程按需读取。只看 Java 版本等
-信息的调用方不必为几 MB 的索引付 I/O 成本。
+`ResolvedVersion` 只保存版本引用、已合并的原版文档与 `.dmcl/patches.json` 历史（及读取失败
+原因）；资源索引是独立文档，可能不存在、未下载或已损坏，因此由完整性检查 / 补全流程按需
+读取。只看 Java 版本等信息的调用方不必为几 MB 的索引付 I/O 成本。
 
 ### 规划与下载分离
 
@@ -58,17 +58,18 @@ instance_lock.rs 进程内实例级互斥锁与对应的任务图入口
 
 ### 实例级锁
 
-`InstanceLock` 按 `(root, 版本名)` 在进程内串行化同一实例上的安装、更新与启动。任务图把
-获取 / 持有锁作为第一个节点，后续任务依赖它，锁的克隆随任务图结束全部释放。这样后台补丁
-任务、实例设置页的加载器 / 补丁更新与启动链不会同时读写同一实例；启动链也会在锁上等待
-后台或手动更新完成。
+`InstanceLock` 按 `(root, 版本名)` 在进程内串行化同一实例上的安装、更新、启动与实例配置
+写入。任务图把获取 / 持有锁作为第一个节点，后续任务依赖它，锁的克隆随任务图结束全部释放。
+这样后台补丁任务、实例设置页的加载器 / 补丁更新、`.dmcl/dmcl.json` 的读取时自动修复 /
+编辑与启动链不会同时读写同一实例；启动链也会在锁上等待后台或手动更新完成。
 
 ### 版本与加载器识别
 
 `detect_version` 回答「这个实例是什么版本、装了哪些加载器」。识别结果只用于展示，字段都
-可以为空：优先读 Dacite 写入的 `dmcl-patches`，没有历史或 patch 无法解析时回退到分析
-`libraries` 的 maven 坐标，再用 FML 启动参数补齐加载器版本，仍拿不到 Minecraft 版本才读主 jar。版本类型直接取版本
-JSON 的 `type` 字段（release / snapshot / old），识别不出时为 `None`。旧版本的显示标签
+可以为空：优先读 Dacite 写入的 `.dmcl/patches.json`，没有历史或历史无法解析时回退到分析
+`libraries` 的 maven 坐标（历史错误由启动链与加载器页提示），再用 FML 启动参数补齐加载器
+版本，仍拿不到 Minecraft 版本才读主 jar。版本类型直接取版本 JSON 的 `type` 字段
+（release / snapshot / old），识别不出时为 `None`。旧版本的显示标签
 （`1.0.0`、`Alpha v1.2.6`、`Classic 0.0.13a`、`Infdev`）保持 jar 里的写法，不映射成官方
 清单 id；无法从 jar 确定到具体构建时返回 `None`。jar 读取失败只代表识别不出，不影响实例
 本身的读取。

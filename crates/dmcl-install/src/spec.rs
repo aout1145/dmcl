@@ -12,12 +12,13 @@ use dmcl_game::{
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mcmeta::os::{Arch, Os};
 use dmcl_mcpatch::{
-    check_and_order_patches, PatchDependencyView, PatchRequirement, VersionJson, VersionJsonPatch,
+    build_version, check_and_order_patches, patch_history_path, PatchDependencyView,
+    PatchRequirement, VersionJsonPatch,
 };
 use dmcl_task::{task_fn, Task, TaskContext, TaskGraph, TaskGraphBuilder};
 use sanitize_filename::{is_sanitized_with_options, OptionsForCheck};
 
-use crate::io::write_json_safe;
+use crate::io::write_json_pair_with_rollback;
 use crate::loader::fabric::add_fabric_install;
 use crate::loader::forge::add_forge_install;
 use crate::loader::neoforge::add_neoforge_install;
@@ -462,10 +463,10 @@ type FinishInput = (
     Arc<()>,
 );
 
-/// 收尾：把所有加载器 patch 应用到原版版本 JSON，再写盘。
+/// 收尾：把所有加载器 patch 应用到原版版本 JSON，并写出版本 JSON 与补丁历史。
 ///
-/// 这是安装流程里唯一修改版本 JSON 的步骤；加载器只负责下载自己的库并返回 patch。
-fn finish_step(version_name: String) -> impl Task<FinishInput, InstallOutcome> + 'static {
+/// 这是安装流程里唯一写版本 JSON 与安装历史的步骤；加载器只负责下载自己的库并返回 patch。
+fn finish_step() -> impl Task<FinishInput, InstallOutcome> + 'static {
     task_fn(
         move |(
             version,
@@ -477,7 +478,6 @@ fn finish_step(version_name: String) -> impl Task<FinishInput, InstallOutcome> +
             _natives,
         ): FinishInput,
               ctx: TaskContext| {
-            let version_name = version_name.clone();
             async move {
                 let mut patches: Vec<VersionJsonPatch> = loader_patches
                     .iter()
@@ -496,13 +496,9 @@ fn finish_step(version_name: String) -> impl Task<FinishInput, InstallOutcome> +
                     .into_iter()
                     .map(|index| patches[index].clone())
                     .collect();
-                let mut document = VersionJson {
-                    version: version.json.clone(),
-                    patches: Vec::new(),
-                };
-                document.apply_patches(&patches)?;
-                finish_version_json(&mut document, &version_name);
-                write_json_safe(&version.reference.json_path(), &document).await?;
+                let version_name = version.reference.name.as_str();
+                write_version_and_history(&version.reference, version.json.clone(), &patches)
+                    .await?;
                 ctx.log(format!("已写入 {version_name}.json"));
 
                 Ok(InstallOutcome {
@@ -514,10 +510,28 @@ fn finish_step(version_name: String) -> impl Task<FinishInput, InstallOutcome> +
 }
 
 /// 写盘前让主 jar 指向自己的版本目录，并清掉继承关系。
-pub(crate) fn finish_version_json(document: &mut VersionJson, version_name: &str) {
-    document.version.inherits_from = None;
-    document.version.id = Some(version_name.to_string());
-    document.version.jar = Some(version_name.to_string());
+fn finish_version_json(document: &mut dmcl_mcmeta::vanilla::VersionJson, version_name: &str) {
+    document.inherits_from = None;
+    document.id = Some(version_name.to_string());
+    document.jar = Some(version_name.to_string());
+}
+
+/// 应用 patch 并写出标准版本 JSON 与 `.dmcl/patches.json`；任一步失败时保持一致。
+pub(crate) async fn write_version_and_history(
+    reference: &VersionRef,
+    base: dmcl_mcmeta::vanilla::VersionJson,
+    patches: &[VersionJsonPatch],
+) -> Result<()> {
+    let built = build_version(base, patches);
+    let mut document = built.version;
+    finish_version_json(&mut document, &reference.name);
+    write_json_pair_with_rollback(
+        reference.json_path(),
+        &document,
+        patch_history_path(&reference.root, &reference.name),
+        &built.history,
+    )
+    .await
 }
 
 /// 安装请求里的加载器版本 → 写入版本 patch 的版本号。
@@ -716,7 +730,7 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
     let finish = builder.step("完成");
     let sink = builder.add(
         finish,
-        "写入版本 JSON",
+        "写入版本 JSON 与补丁历史",
         (
             validated,
             patches,
@@ -726,7 +740,7 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
             libraries,
             natives,
         ),
-        finish_step(spec.version_name),
+        finish_step(),
     );
     builder.build(sink).expect("安装图的最终节点由构造保证")
 }

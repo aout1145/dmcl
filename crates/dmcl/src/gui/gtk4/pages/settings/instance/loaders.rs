@@ -1,15 +1,14 @@
-//! 读取实例的 patch 历史：供加载器页与补丁页展示和修改。
+//! 读取实例的补丁历史：供加载器页与补丁页展示和修改。
 //!
-//! 只认 Dacite 写入的 `dmcl-patches`：`[0]` 是原版快照，其后每条带 `id` / `name` /
-//! `version` 的 patch。没有 patch 历史的实例（其它启动器安装的）不支持调整。
+//! 只认 Dacite 写入的 `.dmcl/patches.json`。没有补丁历史的实例（其它启动器安装的）
+//! 不支持调整；历史损坏或不兼容时返回具体原因。
 
 use std::collections::HashSet;
 use std::path::Path;
 
 use dmcl_install::LoaderKind;
-use dmcl_mcmeta::layout::version_json_path;
 use dmcl_mcmeta::vanilla::VersionJson as VanillaJson;
-use dmcl_mcpatch::{VersionJson, VersionJsonPatch};
+use dmcl_mcpatch::{read_patch_history_sync, VersionJsonPatch};
 
 /// 当前已安装的一个加载器。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,25 +60,14 @@ pub(crate) fn read_patch_support(root: &Path, name: &str) -> PatchSupport {
 }
 
 fn read_patch_state(root: &Path, name: &str) -> anyhow::Result<PatchState> {
-    let path = version_json_path(root, name);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        anyhow::bail!("无法读取版本 JSON");
-    };
-    let Ok(document) = serde_json::from_str::<VersionJson>(&text) else {
-        anyhow::bail!("无法解析版本 JSON");
-    };
-    if document.patches.is_empty() {
+    let Some(history) = read_patch_history_sync(root, name)? else {
         anyhow::bail!("此实例不是由 Dacite 创建的，无法调整补丁");
-    }
-    let Ok(base) = document.base() else {
-        anyhow::bail!("实例的 Minecraft 版本信息不完整");
     };
-    let Some(mc_version) = base.id.clone().filter(|id| !id.is_empty()) else {
+    let Some(mc_version) = history.mc_version().map(str::to_string) else {
         anyhow::bail!("无法确定实例的 Minecraft 版本");
     };
-    let Ok(patches) = document.applied_patches() else {
-        anyhow::bail!("无法解析已应用的补丁");
-    };
+    let base = history.base;
+    let patches = history.applied;
 
     let mut ids = HashSet::new();
     for patch in &patches {
@@ -154,7 +142,8 @@ pub(crate) fn ui_version(kind: LoaderKind, mc_version: &str, version: &str) -> (
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dmcl_mcmeta::layout::version_dir;
+    use dmcl_mcmeta::layout::version_json_path;
+    use dmcl_mcpatch::{patch_history_path, HISTORY_FORMAT};
     use serde_json::{json, Value};
 
     fn root(tag: &str) -> std::path::PathBuf {
@@ -163,14 +152,29 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(version_dir(&root, "inst")).unwrap();
+        std::fs::create_dir_all(version_json_path(&root, "inst").parent().unwrap()).unwrap();
         root
     }
 
-    fn write(root: &Path, document: Value) {
+    fn write_version(root: &Path, document: Value) {
         std::fs::write(
             version_json_path(root, "inst"),
             serde_json::to_string(&document).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn write_history(root: &Path, base: Value, applied: Value) {
+        let path = patch_history_path(root, "inst");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_string(&json!({
+                "format": HISTORY_FORMAT,
+                "base": base,
+                "applied": applied,
+            }))
+            .unwrap(),
         )
         .unwrap();
     }
@@ -189,18 +193,16 @@ mod tests {
     #[test]
     fn patch_versions_are_converted_to_install_ids() {
         let root = root("read");
-        write(
+        write_version(&root, json!({"id": "inst"}));
+        write_history(
             &root,
-            json!({
-                "id": "inst",
-                "dmcl-patches": [
-                    {"id": "1.20.1"},
-                    {"id": "forge", "name": "Forge", "version": "1.20.1-47.2.0"},
-                    {"id": "optifine", "name": "OptiFine", "version": "1.20.1_HD_U_I6"},
-                    {"id": "lwjgl2-ime-fix", "name": "LWJGL2 IME Fix", "version": dmcl_install::lwjgl2_ime_fix::PATCH_VERSION},
-                    {"id": "custom", "name": "Custom", "version": "1"}
-                ]
-            }),
+            json!({"id": "1.20.1"}),
+            json!([
+                {"id": "forge", "name": "Forge", "version": "1.20.1-47.2.0"},
+                {"id": "optifine", "name": "OptiFine", "version": "1.20.1_HD_U_I6"},
+                {"id": "lwjgl2-ime-fix", "name": "LWJGL2 IME Fix", "version": dmcl_install::lwjgl2_ime_fix::PATCH_VERSION},
+                {"id": "custom", "name": "Custom", "version": "1"}
+            ]),
         );
 
         let (mc_version, loaders) = loaders(read_loader_support(&root, "inst"));
@@ -228,17 +230,13 @@ mod tests {
     #[test]
     fn release_time_is_read_from_base() {
         let root = root("release-time");
-        write(
+        write_history(
             &root,
             json!({
-                "id": "inst",
-                "dmcl-patches": [
-                    {
-                        "id": "1.8.9",
-                        "releaseTime": "2015-07-29T12:00:00+00:00"
-                    }
-                ]
+                "id": "1.8.9",
+                "releaseTime": "2015-07-29T12:00:00+00:00"
             }),
+            json!([]),
         );
 
         match read_loader_support(&root, "inst") {
@@ -248,10 +246,7 @@ mod tests {
             LoaderSupport::Unsupported(reason) => panic!("{reason}"),
         }
 
-        write(
-            &root,
-            json!({"id": "inst", "dmcl-patches": [{"id": "1.20.1"}]}),
-        );
+        write_history(&root, json!({"id": "1.20.1"}), json!([]));
         match read_loader_support(&root, "inst") {
             LoaderSupport::Supported { release_time, .. } => assert!(release_time.is_none()),
             LoaderSupport::Unsupported(reason) => panic!("{reason}"),
@@ -261,15 +256,9 @@ mod tests {
     }
 
     #[test]
-    fn instances_without_patches_are_unsupported() {
+    fn instances_without_history_are_unsupported() {
         let root = root("bare");
-        write(&root, json!({"id": "inst"}));
-        assert!(matches!(
-            read_loader_support(&root, "inst"),
-            LoaderSupport::Unsupported(_)
-        ));
-
-        write(&root, json!({"id": "inst", "dmcl-patches": []}));
+        write_version(&root, json!({"id": "inst"}));
         assert!(matches!(
             read_loader_support(&root, "inst"),
             LoaderSupport::Unsupported(_)
@@ -279,18 +268,32 @@ mod tests {
     }
 
     #[test]
+    fn broken_history_reports_the_parse_error() {
+        let root = root("broken");
+        let path = patch_history_path(&root, "inst");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"format":999,"base":{},"applied":[]}"#).unwrap();
+        match read_patch_support(&root, "inst") {
+            PatchSupport::Unsupported(reason) => {
+                assert!(reason.contains("格式版本"), "{reason}");
+            }
+            PatchSupport::Supported(_) => panic!("应当报告历史不兼容"),
+        }
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn duplicate_patch_ids_are_unsupported() {
         let root = root("duplicate");
-        write(
+        write_version(&root, json!({"id": "inst"}));
+        write_history(
             &root,
-            json!({
-                "id": "inst",
-                "dmcl-patches": [
-                    {"id": "1.20.1"},
-                    {"id": "fabric", "name": "Fabric", "version": "0.15.0"},
-                    {"id": "fabric", "name": "Fabric", "version": "0.16.0"}
-                ]
-            }),
+            json!({"id": "1.20.1"}),
+            json!([
+                {"id": "fabric", "name": "Fabric", "version": "0.15.0"},
+                {"id": "fabric", "name": "Fabric", "version": "0.16.0"}
+            ]),
         );
         assert!(matches!(
             read_loader_support(&root, "inst"),

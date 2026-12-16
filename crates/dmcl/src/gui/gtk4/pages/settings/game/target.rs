@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use dmcl_game::{InstanceLock, VersionRef};
 use serde_json::{Map, Value};
 
 use super::{copy_fields, GameOptionField, GameOptionsState, GameOptionsTarget, GameOptionsUpdate};
@@ -90,7 +91,8 @@ impl InstanceGameOptionsTarget {
         let write_lock = Rc::clone(&self.write_lock);
         relm4::spawn_local(async move {
             let _writing = write_lock.lock().await;
-            let result = write_instance_launch(&root, &name, set, &remove).await;
+            let lock = InstanceLock::acquire(&VersionRef::new(root.clone(), name.clone())).await;
+            let result = write_instance_launch(&root, &name, set, &remove, &lock).await;
             let left = pending.get().saturating_sub(1);
             pending.set(left);
             match result {

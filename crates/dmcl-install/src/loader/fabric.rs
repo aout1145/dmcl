@@ -5,7 +5,6 @@ use std::sync::Arc;
 use anyhow::Result;
 use dmcl_download::DownloadContext;
 use dmcl_game::{download_planned, plan_libraries, ResolvedVersion, VersionRef};
-use dmcl_mcmeta::json::JsonMap;
 use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mcmeta::vanilla::VersionJson;
 use dmcl_mcpatch::VersionJsonPatch;
@@ -60,7 +59,6 @@ pub fn fabric_patch(
         arguments: metadata.arguments.clone(),
         requires: LoaderKind::Fabric.patch_requirements(mc_version),
         conflicts: LoaderKind::Fabric.patch_conflicts(),
-        extra: JsonMap::new(),
     }
 }
 

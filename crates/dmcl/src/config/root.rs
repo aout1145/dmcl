@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use anyhow::{anyhow, Result};
 use dmcl_mcmeta::layout::absolute;
 use indexmap::IndexMap;
-use serde_json::Value;
 
 use super::{Config, ConfigWarning, ConfigWarningAction};
 
@@ -29,57 +28,6 @@ fn official_launcher_root() -> PathBuf {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let dir = dirs::home_dir().map(|home| home.join(".minecraft"));
     dir.unwrap_or_else(|| PathBuf::from(".minecraft"))
-}
-
-/// 解析根目录对象：名字 → 路径，条目逐个校验，坏条目丢弃。
-pub(super) fn parse_roots(
-    body: Value,
-    warnings: &mut Vec<ConfigWarning>,
-) -> IndexMap<String, PathBuf> {
-    let Value::Object(entries) = body else {
-        warnings.push(ConfigWarning {
-            action: ConfigWarningAction::SectionDefault {
-                section: "minecraft_roots".to_string(),
-            },
-            reason: "该段不是 JSON 对象".to_string(),
-        });
-        return default_roots();
-    };
-    let mut roots = IndexMap::with_capacity(entries.len());
-    for (name, raw) in entries {
-        match serde_json::from_value::<PathBuf>(raw) {
-            Ok(path) => {
-                roots.insert(name, path);
-            }
-            Err(err) => warnings.push(ConfigWarning {
-                action: ConfigWarningAction::FieldInvalid {
-                    key: format!("minecraft_roots.{name}"),
-                },
-                reason: err.to_string(),
-            }),
-        }
-    }
-    roots
-}
-
-/// 解析 `minecraft_root`：必须是字符串，否则保留原值并警告。
-pub(super) fn parse_root_name(
-    body: Value,
-    fallback: Value,
-    warnings: &mut Vec<ConfigWarning>,
-) -> Value {
-    if body.is_string() {
-        body
-    } else {
-        warnings.push(ConfigWarning {
-            action: ConfigWarningAction::FieldDefault {
-                key: "minecraft_root".to_string(),
-                value: fallback.clone(),
-            },
-            reason: "需要字符串".to_string(),
-        });
-        fallback
-    }
 }
 
 impl Config {
@@ -281,6 +229,7 @@ mod tests {
     #[test]
     fn roots_keep_the_file_order() {
         let text = r#"{
+            "format": 1,
             "minecraft_roots": { "b": "/b", "a": "/a" },
             "minecraft_root": "a"
         }"#;
@@ -317,6 +266,7 @@ mod tests {
     fn bad_root_entries_are_dropped() {
         let (config, warnings) = Config::parse(
             r#"{
+                "format": 1,
                 "minecraft_roots": { "good": "/mc", "bad": 1 },
                 "minecraft_root": "good"
             }"#,
@@ -332,6 +282,7 @@ mod tests {
     fn invalid_minecraft_root_falls_back_to_default_or_first_entry() {
         let (config, warnings) = Config::parse(
             r#"{
+                "format": 1,
                 "minecraft_roots": { "a": "/a", "b": "/b" },
                 "minecraft_root": "nope"
             }"#,
@@ -490,7 +441,7 @@ mod tests {
 
     #[test]
     fn empty_root_map_gets_the_default_roots() {
-        let (config, warnings) = Config::parse(r#"{"minecraft_roots": {}}"#);
+        let (config, warnings) = Config::parse(r#"{"format":1,"minecraft_roots": {}}"#);
         assert_eq!(
             config
                 .roots()

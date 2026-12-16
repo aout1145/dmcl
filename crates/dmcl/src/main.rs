@@ -33,30 +33,51 @@ fn is_cancelled(err: &anyhow::Error) -> bool {
 fn real_main() -> anyhow::Result<()> {
     let parsed = Cli::parse_localized();
     // 启动时同步读一次配置：GUI 必须在建窗口 / GLib 主循环之前拿到它。
-    let loaded = Config::load_sync(None);
-    let root_name = match parsed.root.as_deref() {
-        Some(name) => {
-            loaded
-                .config
-                .root_path(name)
-                .map_err(|err| anyhow::anyhow!("参数 --root={name} 无效：{err:#}"))?;
-            name.to_string()
+    let LoadedConfig { config, error } = Config::load_sync(None);
+    // 命令行先打印全局配置恢复结果，避免后面的参数错误让提示消失。
+    let is_cli = matches!(
+        &parsed.command,
+        Some(command) if !matches!(command, Commands::Gui { .. })
+    );
+    if is_cli {
+        if let Some(error) = &error {
+            cli::print_config_warnings(error);
         }
-        None => loaded.config.default_root_name()?.to_string(),
+    }
+    let root_name = match parsed.root.as_deref() {
+        Some(name) => match config.root_path(name) {
+            Ok(_) => name.to_string(),
+            Err(err) => {
+                if !is_cli {
+                    if let Some(error) = &error {
+                        cli::print_config_warnings(error);
+                    }
+                }
+                return Err(anyhow::anyhow!("参数 --root={name} 无效：{err:#}"));
+            }
+        },
+        None => config.default_root_name()?.to_string(),
     };
+    let loaded = LoadedConfig { config, error };
 
     match parsed.command {
         // 无子命令：有 GUI 前端就启动 GUI，没有就打印帮助并退出。
         None => dmcl::gui::run_default(loaded, root_name),
         // 显式 `gui`：前端不可用时直接报错，不回退。
         Some(Commands::Gui { frontend, renderer }) => {
+            let gui_available = dmcl::gui::is_available(frontend.as_deref());
+            if !gui_available {
+                if let Some(error) = &loaded.error {
+                    cli::print_config_warnings(error);
+                }
+            }
             dmcl::gui::run(frontend, loaded, root_name, renderer)
         }
         Some(command) => {
-            let LoadedConfig { mut config, error } = loaded;
+            let mut config = loaded.config;
             let root_path = config.root_path(&root_name)?;
             let runtime = tokio::runtime::Runtime::new()?;
-            runtime.block_on(cli::dispatch(command, &mut config, error, &root_path))
+            runtime.block_on(cli::dispatch(command, &mut config, &root_path))
         }
     }
 }

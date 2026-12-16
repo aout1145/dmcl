@@ -95,8 +95,8 @@
 //!   `on_rollback` 登记中止回滚，失败或被取消时删掉本次新建的 `versions/<名称>`，共享的
 //!   `libraries/` / `assets/` 作为校验缓存保留；
 //! * [`update_patches_task`] / [`update_loaders_task`] 调整已安装实例的补丁：以
-//!   `dmcl-patches[0]` 的原版快照为基底，按目标顺序复用或重新安装加载器 / 内置补丁，
-//!   其余原始 patch 原样应用，最后重写版本 JSON；
+//!   `.dmcl/patches.json` 里的原版快照为基底，按目标顺序复用或重新安装加载器 / 内置补丁，
+//!   其余原始 patch 原样应用，最后重写版本 JSON 与安装历史；
 //! * Forge / NeoForge 的 processor 用 [`dmcl_task::CommandTask`] 跑，
 //!   因此安装器的输出会作为日志事件流出来。
 

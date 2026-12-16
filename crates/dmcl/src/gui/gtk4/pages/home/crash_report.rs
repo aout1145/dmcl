@@ -536,7 +536,8 @@ mod tests {
             resolved: ResolvedVersion {
                 reference: reference.clone(),
                 json: VersionJson::default(),
-                patches: Vec::new(),
+                history: None,
+                history_error: None,
             },
             game_dir: reference.dir(),
             args: vec![

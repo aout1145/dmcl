@@ -118,26 +118,43 @@ fn translate_error(err: &clap::Error) -> Option<String> {
 }
 
 /// CLI 的警告主文案。
-///
-/// CLI 在发现配置警告后会中止执行，因此这里只描述问题，不说「已使用默认值」
-/// 之类的修复结果。
 pub(crate) fn warning_message(warning: &ConfigWarning) -> String {
     match &warning.action {
-        ConfigWarningAction::WholeConfigDefault => "整份配置无法使用".to_string(),
-        ConfigWarningAction::InstanceFallback => "实例配置无法使用".to_string(),
+        ConfigWarningAction::WholeConfigDefault => "整份配置无法解析，使用默认值".to_string(),
+        ConfigWarningAction::InstanceFallback => "实例配置使用全局 launch".to_string(),
         ConfigWarningAction::SectionDefault { section } => {
-            format!("配置段「{section}」不合法")
+            format!("配置段「{section}」无法解析，使用默认值")
         }
         ConfigWarningAction::SectionIgnored { section } => {
-            format!("不认识的配置段「{section}」")
+            format!("不认识的配置段「{section}」已忽略")
         }
-        ConfigWarningAction::FieldDefault { key, .. }
-        | ConfigWarningAction::FieldGlobal { key, .. } => {
-            format!("配置项「{key}」不合法")
+        ConfigWarningAction::FieldDefault { key, .. } => {
+            format!("配置项「{key}」无法解析，使用默认值")
         }
-        ConfigWarningAction::FieldIgnored { key } => format!("不认识的配置项「{key}」"),
-        ConfigWarningAction::FieldInvalid { key } => format!("配置项「{key}」不合法"),
-        ConfigWarningAction::Repaired { key, .. } => format!("配置项「{key}」不可用"),
+        ConfigWarningAction::FieldGlobal { key, .. } => {
+            format!("配置项「{key}」无法解析，使用全局值")
+        }
+        ConfigWarningAction::FieldIgnored { key } => format!("不认识的配置项「{key}」已忽略"),
+        ConfigWarningAction::FieldInvalid { key } => format!("配置项「{key}」不合法，已忽略"),
+        ConfigWarningAction::Repaired { key, message } => format!("配置项「{key}」{message}"),
+    }
+}
+
+/// 把配置加载警告与备份结果打印到 stderr；全局配置与实例配置共用。
+pub fn print_config_warnings(error: &ConfigError) {
+    eprintln!("警告：配置文件 {} 有问题：", error.path.display());
+    for warning in &error.warnings {
+        eprintln!("  - {}：{}", warning_message(warning), warning.reason);
+    }
+    match &error.backup {
+        Some(Ok(backup)) => eprintln!("原文件已备份到 {}", backup.display()),
+        Some(Err(err)) => eprintln!("备份原文件失败：{err}，未写回修复后的配置"),
+        None => {}
+    }
+    match &error.write_back {
+        Some(Ok(())) => eprintln!("修复后的配置已写回"),
+        Some(Err(err)) => eprintln!("写回修复后的配置失败：{err}"),
+        None => {}
     }
 }
 
@@ -433,21 +450,8 @@ pub enum JavaCommand {
 
 /// 执行一个命令。
 ///
-/// 配置加载有问题时（`error` 非空），CLI 把每条问题作为错误打到 stderr 并结束，
-/// 不继续执行命令。
-pub async fn dispatch(
-    command: Commands,
-    config: &mut Config,
-    error: Option<ConfigError>,
-    root_path: &Path,
-) -> Result<()> {
-    if let Some(error) = error {
-        for warning in &error.warnings {
-            eprintln!("错误：{}：{}", warning_message(warning), warning.reason);
-        }
-        return Err(error.into());
-    }
-
+/// 全局配置加载发生恢复时的提示由入口在解析 root 之前打印；这里直接使用恢复后的配置。
+pub async fn dispatch(command: Commands, config: &mut Config, root_path: &Path) -> Result<()> {
     match command {
         // GUI 必须在主线程启动（见 `main.rs`），不该走这条 tokio 路径。
         Commands::Gui { .. } => Err(anyhow!("gui 前端必须在主线程启动")),
@@ -570,9 +574,24 @@ mod tests {
     }
 
     #[test]
-    fn warning_text_does_not_claim_a_repair_was_applied() {
+    fn warning_text_reports_the_recovered_section() {
         let warning = ConfigWarning {
-            action: ConfigWarningAction::FieldDefault {
+            action: ConfigWarningAction::SectionDefault {
+                section: "launch".to_string(),
+            },
+            reason: "invalid value: integer `-1`, expected u32".to_string(),
+        };
+
+        assert_eq!(
+            warning_message(&warning),
+            "配置段「launch」无法解析，使用默认值"
+        );
+    }
+
+    #[test]
+    fn instance_field_fallback_mentions_the_global_value() {
+        let warning = ConfigWarning {
+            action: ConfigWarningAction::FieldGlobal {
                 key: "launch.window_width".to_string(),
                 value: serde_json::json!(854),
             },
@@ -581,7 +600,7 @@ mod tests {
 
         assert_eq!(
             warning_message(&warning),
-            "配置项「launch.window_width」不合法"
+            "配置项「launch.window_width」无法解析，使用全局值"
         );
     }
 

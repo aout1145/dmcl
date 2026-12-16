@@ -24,6 +24,8 @@ use relm4::prelude::*;
 use dmcl_content::ContentType;
 use dmcl_game::{resolve_version, VersionRef};
 
+use crate::config::ConfigError;
+use crate::gui::gtk4::app::config_warning::{backup_and_writeback_summary, warning_message};
 use crate::gui::gtk4::app::page_host::{Page, PageInit, TabTitle};
 use crate::gui::gtk4::app::{config_store, PageToast, Shell};
 use crate::gui::gtk4::pages::settings::JavaProbeCache;
@@ -235,6 +237,28 @@ impl SimpleComponent for InstancePage {
         let config = config_store::store().config();
         let cache = Rc::new(JavaProbeCache::new());
         let page_toast = PageToast::new(&root_widget);
+        // 实例设置页异步读取实例配置：发现可恢复问题会先备份并写回，完成后让子页面重新读取。
+        {
+            let snapshot = config.read().clone();
+            let repair_root = root_path.clone();
+            let repair_name = name.clone();
+            let repair_shell = Rc::clone(&shell);
+            let repair_toast = page_toast.clone();
+            let repair_sender = sender.clone();
+            relm4::spawn_local(async move {
+                let loaded = snapshot.load_instance(&repair_root, &repair_name).await;
+                let Some(error) = loaded.error else {
+                    return;
+                };
+                let repaired = error.write_back.as_ref().is_some_and(Result::is_ok);
+                if let Some(text) = recovery_notice(&error) {
+                    repair_shell.page_toast(&repair_toast, &text);
+                }
+                if repaired {
+                    repair_sender.input(InstanceMsg::ConfigChanged);
+                }
+            });
+        }
         let target = Rc::new(InstanceGameOptionsTarget::new(
             config.clone(),
             Rc::clone(&shell),
@@ -562,4 +586,19 @@ impl Page for InstancePage {
 
 fn instance_tab_title(name: &str) -> String {
     format!("实例设置 · {name}")
+}
+
+fn recovery_notice(error: &ConfigError) -> Option<String> {
+    let first = error.warnings.first()?;
+    let repaired = error.write_back.as_ref().is_some_and(Result::is_ok);
+    let mut text = if repaired {
+        format!("实例配置已修复 {} 处问题", error.warnings.len())
+    } else {
+        format!("{}（{}）", warning_message(first), first.reason)
+    };
+    if let Some(summary) = backup_and_writeback_summary(error) {
+        text.push('；');
+        text.push_str(&summary);
+    }
+    Some(text)
 }

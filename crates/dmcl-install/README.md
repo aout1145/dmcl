@@ -44,8 +44,8 @@ io.rs         原子写盘（同目录临时文件 + rename）
 三种加载器各有自己的安装步骤，但都只**返回 `dmcl_mcpatch::VersionJsonPatch`**，不直接改写
 版本 JSON。Forge 与 NeoForge 的安装器档案分别建模；Forge 同时兼容现代式与经典式安装器，
 NeoForge 只有现代式。需要跑 processor 时，由安装图按需选择 Java，JRE 下载复用同一份下载
-上下文与全局进度。没有加载器的原版安装也会在写盘前把原版文档记为 `dmcl-patches[0]`，让
-识别流程能直接读到版本 id。
+上下文与全局进度。没有加载器的原版安装也会写出一份空 `applied` 的
+`.dmcl/patches.json`，让识别流程能直接读到版本 id。
 
 ### OptiFine
 
@@ -69,8 +69,8 @@ Dacite 暂不支持自动安装这个组合，安装时直接报错。1.13.x、1
 ### 补丁依赖
 
 加载器与内置补丁都用声明式的 `requires` / `conflicts` 元数据描述依赖，生成
-`VersionJsonPatch` 时写进 patch JSON，使 `dmcl-patches` 自描述。`PatchMeta` 统一汇总待
-校验的补丁，`validate_patch_metas` 对照 `dmcl-patches[0]` 原版快照检查；内置补丁始终用较宽
+`VersionJsonPatch` 时写进 patch，使安装历史自描述。`PatchMeta` 统一汇总待
+校验的补丁，`validate_patch_metas` 对照历史里的原版快照检查；内置补丁始终用较宽
 的适用性要求校验，写入 / 复用 patch 时才换成按原版快照算出的具体依赖：
 
 - Minecraft 版本约束与 `released` 发布时间范围；
@@ -111,7 +111,7 @@ LWJGL 2.9.x 换成改写过的副本，让 Windows / Linux 上输入法提交的
 实际生成的 patch 会把具体命中的版本写进自身依赖，而不是保留适用性列表：例如原版是
 1.7.10 + LWJGL 2.9.1 时写 `minecraft` 版本 `1.7.10` 与库版本 `2.9.1`；1.8.9 +
 LWJGL 2.9.4-nightly 时则写对应的 `1.8.9` 与 `2.9.4-nightly-20150209`，因此不同原版版本
-生成的 `dmcl-patches` JSON 不同。
+生成的 patch 历史不同。
 
 生成逻辑在上游统一的 installer jar 里，`dmcl-lwjgl2-ime-fix` 在构建时取回并整体嵌入。安装时：
 
@@ -138,16 +138,16 @@ LWJGL 2.9.4-nightly 时则写对应的 `1.8.9` 与 `2.9.4-nightly-20150209`，�
 
 ### 调整已安装实例的补丁
 
-`update_patches_task` 只支持由 Dacite 安装的实例：版本 JSON 的 `dmcl-patches[0]` 是原版快照，
-其后是按顺序排列的 patch。任务先按统一元数据校验 Minecraft、libraries 与补丁间依赖并稳定
+`update_patches_task` 只支持由 Dacite 安装的实例：`.dmcl/patches.json` 里保存原版快照与
+按顺序排列的 patch。任务先按统一元数据校验 Minecraft、libraries 与补丁间依赖并稳定
 排序，再以该快照为基底重建：加载器与内置补丁复用版本一致的已存 patch 并补齐依赖元数据，
 新增或版本变化时重新安装；其余 patch 原样应用，不再适用于当前版本的内置补丁直接移除。
 OptiFine 的 Forge 依赖变化时也会重新生成。`update_loaders_task` 是只调整加载器的变体：
 保留现有 patch 的顺序，只增删 / 更新加载器项，新加载器插入到最后一个加载器之后（没有加载器
-时放在最前）。更新任务先取得实例锁再读取版本 JSON 并构图，保证与后台静默任务和启动链
+时放在最前）。更新任务先取得实例锁再读取历史并构图，保证与后台静默任务和启动链
 串行。
-任务只写版本 JSON，库文件继续作为共享缓存保留；版本 JSON 通过临时文件加 `rename` 原子写入，
-失败时不会留下半截文件。
+任务写版本 JSON 与 `.dmcl/patches.json`，库文件继续作为共享缓存保留；两个文件都通过临时文件
+加 `rename` 原子写入，第二个文件写入失败时会把第一个恢复成旧内容。
 
 ### 安装参数
 

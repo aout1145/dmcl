@@ -1,6 +1,6 @@
 //! 补丁依赖：声明式地描述对 Minecraft、libraries 与其他补丁的要求。
 //!
-//! 依赖统一对照 `dmcl-patches[0]` 的原版快照判断：Minecraft 版本与 libraries 版本使用
+//! 依赖统一对照安装历史里的原版快照判断：Minecraft 版本与 libraries 版本使用
 //! 统一的 `version` 约束（精确版本、版本列表或 `min`/`max` 范围），也可以给 Minecraft
 //! 指定发布时间范围 `released`。Minecraft 的 `version` 范围虽然允许，但快照、预发布版
 //! 和远古版本的版本号不一定能按版本号比较，跨较大范围时建议使用 `released` 发布时间。
@@ -18,8 +18,8 @@ use time::format_description::well_known::{Iso8601, Rfc3339};
 use time::{Date, OffsetDateTime, UtcOffset};
 use version_compare::Cmp;
 
+use crate::history::PatchHistory;
 use crate::patch::VersionJsonPatch;
-use crate::version_json::VersionJson;
 
 /// 补丁依赖里的版本范围：`min <= version < max`。
 ///
@@ -138,6 +138,7 @@ impl VersionConstraint {
 
 /// 对 Minecraft 版本的要求。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MinecraftRequirement {
     /// 版本约束；跨较大范围时建议改用 `released`，避免快照 / 预发布版无法比较。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,6 +150,7 @@ pub struct MinecraftRequirement {
 
 /// Minecraft 版本发布时间范围（闭区间）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReleaseRange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
@@ -178,6 +180,7 @@ impl ReleaseRange {
 
 /// 对原版 libraries 中某个库的依赖。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LibraryRequirement {
     /// Maven 坐标的 `group:artifact`，不含版本与 classifier。
     pub name: String,
@@ -188,6 +191,7 @@ pub struct LibraryRequirement {
 
 /// 对另一个补丁的依赖。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PatchReference {
     pub id: String,
     /// 版本约束；省略表示任意版本。
@@ -197,7 +201,7 @@ pub struct PatchReference {
 
 /// 一条补丁依赖 / 冲突声明；JSON 中用 `kind` 区分目标类型。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PatchRequirement {
     Minecraft(MinecraftRequirement),
     Library(LibraryRequirement),
@@ -495,24 +499,13 @@ pub fn check_and_order_patches(
     Ok(order)
 }
 
-/// 检查一份 `dmcl-patches` 文档的依赖、冲突与依赖顺序。
-///
-/// 不是 Dacite 创建的版本（没有 patch 历史）返回空列表。
-pub fn check_document_patches(document: &VersionJson) -> Vec<String> {
-    if document.patches.is_empty() {
-        return Vec::new();
-    }
-    let base = match document.base() {
-        Ok(base) => base,
-        Err(err) => return vec![format!("无法解析原版快照：{err:#}")],
-    };
-    let patches = match document.applied_patches() {
-        Ok(patches) => patches,
-        Err(err) => return vec![format!("无法解析补丁历史：{err:#}")],
-    };
+/// 检查一份补丁历史的依赖、冲突与依赖顺序。
+pub fn check_history_patches(history: &PatchHistory) -> Vec<String> {
+    let base = &history.base;
+    let patches = &history.applied;
     let views: Vec<PatchDependencyView<'_>> =
         patches.iter().map(PatchDependencyView::from).collect();
-    let order = match check_and_order_patches(&base, &views) {
+    let order = match check_and_order_patches(base, &views) {
         Ok(order) => order,
         Err(issues) => return issues,
     };
@@ -917,6 +910,13 @@ mod tests {
         );
     }
 
+    fn history(base: serde_json::Value, patches: serde_json::Value) -> PatchHistory {
+        PatchHistory::new(
+            serde_json::from_value(base).unwrap(),
+            serde_json::from_value(patches).unwrap(),
+        )
+    }
+
     #[test]
     fn document_dependency_problems_are_reported() {
         let base = json!({
@@ -924,19 +924,16 @@ mod tests {
             "releaseTime": "2017-09-18T11:20:00+00:00",
             "libraries": []
         });
-        let document = VersionJson {
-            version: Default::default(),
-            patches: vec![
-                base,
-                json!({
-                    "id": "custom",
-                    "name": "Custom",
-                    "version": "1",
-                    "requires": [{"kind": "minecraft", "version": "1.20.1"}]
-                }),
-            ],
-        };
-        let issues = check_document_patches(&document);
+        let history = history(
+            base,
+            json!([{
+                "id": "custom",
+                "name": "Custom",
+                "version": "1",
+                "requires": [{"kind": "minecraft", "version": "1.20.1"}]
+            }]),
+        );
+        let issues = check_history_patches(&history);
         assert_eq!(issues.len(), 1, "{issues:?}");
         assert!(issues[0].contains("1.20.1"), "{issues:?}");
     }
@@ -962,44 +959,42 @@ mod tests {
             "releaseTime": "2017-09-18T11:20:00+00:00",
             "libraries": []
         });
-        let out_of_order = VersionJson {
-            version: Default::default(),
-            patches: vec![
-                base.clone(),
-                json!({
+        let out_of_order = history(
+            base.clone(),
+            json!([
+                {
                     "id": "dependent",
                     "name": "Dependent",
                     "version": "1",
                     "requires": [{"kind": "patch", "id": "base-patch"}]
-                }),
-                json!({"id": "base-patch", "name": "Base Patch", "version": "1"}),
-            ],
-        };
-        let issues = check_document_patches(&out_of_order);
+                },
+                {"id": "base-patch", "name": "Base Patch", "version": "1"}
+            ]),
+        );
+        let issues = check_history_patches(&out_of_order);
         assert!(
             issues.iter().any(|issue| issue.contains("排在后面")),
             "{issues:?}"
         );
 
-        let cyclic = VersionJson {
-            version: Default::default(),
-            patches: vec![
-                base,
-                json!({
+        let cyclic = history(
+            base,
+            json!([
+                {
                     "id": "one",
                     "name": "One",
                     "version": "1",
                     "requires": [{"kind": "patch", "id": "two"}]
-                }),
-                json!({
+                },
+                {
                     "id": "two",
                     "name": "Two",
                     "version": "1",
                     "requires": [{"kind": "patch", "id": "one"}]
-                }),
-            ],
-        };
-        let issues = check_document_patches(&cyclic);
+                }
+            ]),
+        );
+        let issues = check_history_patches(&cyclic);
         assert!(
             issues.iter().any(|issue| issue.contains("循环")),
             "{issues:?}"

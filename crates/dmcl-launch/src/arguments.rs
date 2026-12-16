@@ -532,7 +532,8 @@ mod tests {
         ResolvedVersion {
             reference: VersionRef::new(root, "1.0"),
             json,
-            patches: Vec::new(),
+            history: None,
+            history_error: None,
         }
     }
 

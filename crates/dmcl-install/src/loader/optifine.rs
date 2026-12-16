@@ -6,7 +6,6 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use dmcl_download::DownloadContext;
 use dmcl_game::{base_name, download_planned, PlannedFile, ResolvedVersion};
-use dmcl_mcmeta::json::JsonMap;
 use dmcl_mcmeta::layout::libraries_dir;
 use dmcl_mcmeta::maven::lib_name_to_path;
 use dmcl_mcmeta::source::McMetaSource;
@@ -376,7 +375,6 @@ pub fn install_optifine(
         arguments: None,
         requires: requires.to_vec(),
         conflicts: conflicts.to_vec(),
-        extra: JsonMap::new(),
     })
 }
 
@@ -455,7 +453,7 @@ fn validate_launchwrapper_version(version: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dmcl_mcpatch::VersionJson;
+    use dmcl_mcmeta::vanilla::VersionJson;
 
     fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut buffer = Vec::new();
@@ -597,7 +595,7 @@ mod tests {
 
     #[test]
     fn vanilla_optifine_uses_launchwrapper_and_the_tweaker() {
-        let mut json: VersionJson = serde_json::from_str(
+        let json: VersionJson = serde_json::from_str(
             r#"{
                 "id": "1.19",
                 "mainClass": "net.minecraft.client.main.Main",
@@ -623,38 +621,35 @@ mod tests {
             vec![dmcl_mcpatch::PatchRequirement::minecraft_equals("1.19")]
         );
         assert!(dmcl_mcpatch::requires_patch(&patch.conflicts, "forge"));
-        json.apply_patch(&patch).unwrap();
+        let json = dmcl_mcpatch::build_version(json, std::slice::from_ref(&patch)).version;
 
         assert_eq!(
-            json.version.main_class.as_deref(),
+            json.main_class.as_deref(),
             Some("net.minecraft.launchwrapper.Launch")
         );
         assert!(json
-            .version
             .libraries
             .iter()
             .any(|library| library.name == "optifine:OptiFine:1.19_HD_U_H8"));
         assert!(json
-            .version
             .libraries
             .iter()
             .any(|library| library.name == "net.minecraft:launchwrapper:of-2.2"));
         // 原有库原样保留，只在后面追加 OptiFine 的库。
         assert!(json
-            .version
             .libraries
             .iter()
             .any(|library| library.name == "net.sf.jopt-simple:jopt-simple:5.0.4"));
         assert_eq!(
-            json.version.minecraft_arguments.as_deref(),
+            json.minecraft_arguments.as_deref(),
             Some("--username ${auth_player_name} --tweakClass optifine.OptiFineTweaker")
         );
-        assert!(json.version.arguments.is_none());
+        assert!(json.arguments.is_none());
     }
 
     #[test]
     fn vanilla_optifine_can_use_the_installer_launchwrapper_version() {
-        let mut json: VersionJson = serde_json::from_str(
+        let json: VersionJson = serde_json::from_str(
             r#"{
                 "id": "1.12.2",
                 "mainClass": "net.minecraft.client.main.Main",
@@ -674,19 +669,17 @@ mod tests {
             &optifine_conflicts(files.forge != ForgeMode::None),
         )
         .unwrap();
-        json.apply_patch(&patch).unwrap();
+        let json = dmcl_mcpatch::build_version(json, std::slice::from_ref(&patch)).version;
 
         assert_eq!(
-            json.version.main_class.as_deref(),
+            json.main_class.as_deref(),
             Some("net.minecraft.launchwrapper.Launch")
         );
         assert!(json
-            .version
             .libraries
             .iter()
             .any(|library| library.name == "optifine:OptiFine:1.12.2_HD_U_E3"));
         assert!(json
-            .version
             .libraries
             .iter()
             .any(|library| library.name == "net.minecraft:launchwrapper:1.7"));
@@ -694,7 +687,7 @@ mod tests {
 
     #[test]
     fn forge_optifine_on_launchwrapper_adds_the_forge_tweaker() {
-        let mut json: VersionJson = serde_json::from_str(
+        let json: VersionJson = serde_json::from_str(
             r#"{
                 "id": "1.12.2-forge",
                 "mainClass": "net.minecraft.launchwrapper.Launch",
@@ -716,26 +709,25 @@ mod tests {
         .unwrap();
         assert!(dmcl_mcpatch::requires_patch(&patch.requires, "forge"));
         assert!(!dmcl_mcpatch::requires_patch(&patch.conflicts, "forge"));
-        json.apply_patch(&patch).unwrap();
+        let json = dmcl_mcpatch::build_version(json, std::slice::from_ref(&patch)).version;
 
         assert_eq!(
-            json.version.main_class.as_deref(),
+            json.main_class.as_deref(),
             Some("net.minecraft.launchwrapper.Launch")
         );
         assert!(json
-            .version
             .libraries
             .iter()
             .any(|library| library.name == "optifine:OptiFine:1.12.2_HD_U_E3"));
         assert_eq!(
-            json.version.minecraft_arguments.as_deref(),
+            json.minecraft_arguments.as_deref(),
             Some("--username ${auth_player_name} --tweakClass optifine.OptiFineForgeTweaker")
         );
     }
 
     #[test]
     fn forge_optifine_on_modlauncher_classpath_adds_only_the_library() {
-        let mut json: VersionJson = serde_json::from_str(
+        let json: VersionJson = serde_json::from_str(
             r#"{
                 "id": "1.16.5-forge",
                 "mainClass": "cpw.mods.modlauncher.Launcher",
@@ -755,32 +747,23 @@ mod tests {
             &optifine_conflicts(files.forge != ForgeMode::None),
         )
         .unwrap();
-        json.apply_patch(&patch).unwrap();
+        let json = dmcl_mcpatch::build_version(json, std::slice::from_ref(&patch)).version;
 
         assert_eq!(
-            json.version.main_class.as_deref(),
+            json.main_class.as_deref(),
             Some("cpw.mods.modlauncher.Launcher")
         );
         assert!(json
-            .version
             .libraries
             .iter()
             .any(|library| library.name == "optifine:OptiFine:1.16.5_HD_U_G8"));
         assert!(!json
-            .version
             .libraries
             .iter()
             .any(|library| library.name.starts_with("net.minecraft:launchwrapper")));
 
         // 只加库：不改游戏参数，也不加 tweaker。
-        let game = json
-            .version
-            .arguments
-            .as_ref()
-            .unwrap()
-            .game
-            .as_ref()
-            .unwrap();
+        let game = json.arguments.as_ref().unwrap().game.as_ref().unwrap();
         assert_eq!(game.len(), 2);
     }
 

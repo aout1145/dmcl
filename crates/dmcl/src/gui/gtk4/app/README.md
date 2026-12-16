@@ -9,7 +9,7 @@
 mod.rs            根组件：只做组装，连接标题栏、任务对话框与各页面
 background_tasks.rs      启动后运行的后台任务（目前是静默升级内置补丁）
 config_store.rs   整个前端唯一的共享配置
-config_warning.rs 配置修复结果弹窗
+config_warning.rs 配置恢复结果弹窗
 page_host.rs      一次性 / 常驻页面的宿主
 renderer.rs       按配置在 GTK 初始化前选定渲染器
 shell.rs          通用任务与提示服务
@@ -43,8 +43,9 @@ root 的主页、处理标签关闭、退出前把关闭请求交给任务对话
   页面不各自订阅。
 - `update` 原地修改共享配置，释放写锁后才推进版本号；异步落盘由 `update` 自己负责，调用方
   必须提供保存失败的处理函数。后台任务用 `update_async`，返回的 future 只负责落盘。
-- 启动时的配置修复走 `save_with_backup`：先备份原文件为同目录的 `dmcl.old.json`，再写入
-  修复后的配置。
+- 配置加载发生恢复时，`config_warning.rs` 弹窗说明无法解析的字段 / 条目、使用的默认值（或
+  全局值）、备份与写回结果；恢复前把原文件备份为同目录的 `dmcl.json.bak-*`，备份成功后写回
+  修复后的配置（无法恢复时写回默认配置），备份失败时不覆盖原文件。
 - 读 guard 要短命，持着 guard 调 `update` 会自锁。
 - 根目录列表只增不减：新增 root 补建常驻主页，删除 root 不销毁页面、只从标题栏菜单移除；
   同名 root 改路径不热更新。

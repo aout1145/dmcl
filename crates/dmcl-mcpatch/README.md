@@ -1,49 +1,64 @@
 # dmcl-mcpatch
 
-Dacite 对版本 JSON 的扩展：加载器 patch、patch 历史与 `versions/<name>/<name>.json`
-的读写。Mojang 的元数据停在 `dmcl-mcmeta`；这里只放 Dacite 自己加的那一层。
+Dacite 的加载器 patch、补丁依赖与安装历史。Mojang 的元数据停在 `dmcl-mcmeta`；这里只放
+Dacite 自己加的那一层。版本 JSON 保持标准 Minecraft 格式，安装历史单独存放。
 
 ## 职责
 
 - **patch 文档**（`VersionJsonPatch`）：一次要做的版本改动，包含稳定的 `id`、展示用的
   `name`、库、主类、启动参数、tweaker，依赖与冲突声明 `requires` / `conflicts`，以及只用于
-  显示的 `type` / `releaseTime`。`id` 用来区分与匹配 patch，`name` 不参与匹配。
+  显示的 `type` / `releaseTime`。`id` 用来区分与匹配 patch，`name` 不参与匹配。解析严格，
+  未知字段直接报错。
 - **补丁依赖**（`deps.rs`）：声明对 Minecraft 版本 / 发布时间、原版 libraries 与其他补丁的
-  要求；统一对照 `dmcl-patches[0]` 校验并给出问题列表，补丁间依赖还负责稳定拓扑排序。
-- **应用规则**：把 patch 按顺序叠加到原版版本 JSON；同键 + 同 rules 的库按 maven
-  版本号高者胜出，版本相同或无法比较时以**后应用的 patch** 为准，不同 rules 的变体共存。
-- **patch 历史**：应用过的 patch 写进 `dmcl-patches`，`[0]` 永远是应用前的原版快照。
-  没有这条历史就说明版本不是 Dacite 安装的；字段无法解析成数组时也按没有历史处理。
-- **版本文档**（`VersionJson`）：原版版本 JSON + `dmcl-patches` 的落盘形态，
-  并负责 `inheritsFrom` 链的读取与合并。
+  要求；统一对照原版快照校验并给出问题列表，补丁间依赖还负责稳定拓扑排序。
+- **应用规则**（`patch.rs`）：把 patch 按顺序叠加到原版版本 JSON，产出最终文档和对应的
+  `PatchHistory`；同键 + 同 rules 的库按 maven 版本号高者胜出，版本相同或无法比较时以
+  **后应用的 patch** 为准，不同 rules 的变体共存。
+- **安装历史**（`history.rs`）：原版快照与已应用的 patch 写进
+  `versions/<name>/.dmcl/patches.json`，带 `format` 版本字段；先校验 `format`，再严格解析其余
+  字段；文件不存在表示不是 Dacite 安装的版本。
+- **版本文档**（`version.rs`）：读取 `versions/<name>/<name>.json`，沿 `inheritsFrom`
+  合并原版字段；历史只属于叶子版本自己的 `.dmcl/`，读不出来时记入原因，不阻止启动。
 
 ## 文件布局
 
 ```text
 src/lib.rs       公开类型与模块入口
 src/deps.rs      依赖 / 冲突声明、Minecraft 与 libraries 校验、补丁排序
-src/patch.rs     VersionJsonPatch、apply_patch(es) 与参数 / tweaker 合并
-src/version_json.rs  VersionJson、路径读取、继承链解析、URL 归一化
+src/patch.rs     VersionJsonPatch、build_version 与参数 / tweaker 合并
+src/history.rs   PatchHistory、历史文件路径与读取、格式版本检查
+src/version.rs   版本 JSON 读取与继承链解析
 ```
 
 ## 设计意图
 
+### 历史放在 `.dmcl/patches.json`
+
+版本 JSON 只保留已经应用好的标准 Minecraft 文档，启动游戏不依赖 Dacite 私有字段。原版快照
+与 patch 列表属于可丢弃的安装元数据，放在 `versions/<name>/.dmcl/patches.json`：
+
+```json
+{
+  "format": 1,
+  "base": { "id": "1.20.1", "libraries": [] },
+  "applied": [{ "id": "forge", "name": "Forge", "version": "47.2.0" }]
+}
+```
+
+`format` 只用于大版本迁移；nightly 的结构变化直接靠严格解析失败暴露，历史不可用时不影响
+版本 JSON 读取与游戏启动，调用方提示后按库信息识别加载器。写出的 patch 列表按应用顺序排列，
+历史不再合并继承链。
+
 ### 为什么不放在 dmcl-mcmeta
 
 `dmcl-mcmeta` 的定位是「Minecraft 是什么」：版本文档、清单、资源索引、镜像与布局。
-`dmcl-patches` 是 Dacite 自己的约定，不属于任何 Mojang 文档；把它留在 `vanilla/` 会让
-「原版文档」和「启动器扩展」混在一起，也容易误用 `extra` 的 flatten 语义存私有字段。
-独立 crate 后，`dmcl_mcmeta::vanilla::VersionJson` 只映射 Mojang 的字段，扩展字段由
-`dmcl_mcpatch::VersionJson` 承载。
+`VersionJsonPatch` 与安装历史是 Dacite 自己的约定，不属于任何 Mojang 文档；独立 crate 后，
+`dmcl_mcmeta::vanilla::VersionJson` 只映射 Mojang 的字段，不会混入启动器私有结构。
 
 ### patch 与应用
 
-加载器不改写版本 JSON，而是产出 `VersionJsonPatch`，由安装流程最后一步统一应用。
-这样安装图里的各个加载器步骤可以并行，也不会互相看到对方改到一半的文档。
-
-`dmcl-patches` 这个键刻意避开 `patches`：HMCL 会在版本 JSON 里写同名字段，两者不能
-互相覆盖。读取时 `VersionJson` 只认 `dmcl-patches`，其它同名字段留在原版文档的
-`extra` 里。
+加载器不改写版本 JSON，而是产出 `VersionJsonPatch`，由安装流程最后一步统一应用。这样安装图
+里的各个加载器步骤可以并行，也不会互相看到对方改到一半的文档。
 
 ### 补丁依赖
 
@@ -71,10 +86,10 @@ src/version_json.rs  VersionJson、路径读取、继承链解析、URL 归一�
 Minecraft 也允许 `version` 范围，但快照、预发布版和远古版本的版本号不一定能按版本号比较，
 跨较大范围时建议改用 `released` 发布时间范围。`released` 的 `since` / `until` 都是闭区间。
 
-`libraries` 依赖只对照原版快照 `dmcl-patches[0]` 的 libraries 判断，按 `group:artifact`
-匹配坐标，任一匹配条目满足版本条件即可；其他补丁提供的库用补丁间依赖表达。补丁间依赖要求
-目标补丁存在且版本满足，并按稳定拓扑顺序把依赖排在依赖者之前。依赖不满足、冲突或循环都
-返回具体问题，由调用方阻止安装 / 更新。
+`libraries` 依赖只对照历史里的原版快照 libraries 判断，按 `group:artifact` 匹配坐标，任一
+匹配条目满足版本条件即可；其他补丁提供的库用补丁间依赖表达。补丁间依赖要求目标补丁存在且
+版本满足，并按稳定拓扑顺序把依赖排在依赖者之前。依赖不满足、冲突或循环都返回具体问题，由
+调用方阻止安装 / 更新。
 
 ### 同版本覆盖
 
@@ -85,9 +100,9 @@ Minecraft 也允许 `version` 范围，但快照、预发布版和远古版本�
 
 ### 继承链
 
-`read_resolved_version_json` 沿 `inheritsFrom` 从根祖先逐层合并到叶子；原版字段
-复用 `dmcl_mcmeta::vanilla::VersionJson::merge`，`dmcl-patches` 不合并历史、只采用叶子文档的值。完全解析后
-清空 `inheritsFrom`，没有 `jar` 时回退到根祖先的版本名。
+`read_resolved_version_json` 沿 `inheritsFrom` 从根祖先逐层合并到叶子，复用
+`dmcl_mcmeta::vanilla::VersionJson::merge`；完全解析后清空 `inheritsFrom`，没有 `jar` 时
+回退到根祖先的版本名。
 
 ## 相关文档
 

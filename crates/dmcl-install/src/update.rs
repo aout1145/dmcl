@@ -1,20 +1,18 @@
 //! 调整已安装实例的补丁。
 //!
-//! 只处理由 Dacite 安装的实例：版本 JSON 的 `dmcl-patches[0]` 是未修改的原版快照，
-//! 其后的 patch 按应用顺序排列。更新时以该快照为基底按目标列表重放：加载器与内置
-//! 补丁按需复用或重新安装，原始 patch 原样应用；更新图先取得实例锁再读取与写盘。
+//! 只处理由 Dacite 安装的实例：`.dmcl/patches.json` 保存原版快照与已应用的 patch，
+//! 更新时以该快照为基底按目标列表重放：加载器与内置补丁按需复用或重新安装，原始
+//! patch 原样应用；更新图先取得实例锁再读取与写盘。
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use dmcl_game::{hold_instance_lock_task, InstanceLock, ResolvedVersion, VersionRef};
-use dmcl_mcmeta::layout::version_json_path;
-use dmcl_mcpatch::{PatchVersion, VersionJson, VersionJsonPatch};
+use dmcl_mcpatch::{read_patch_history_sync, PatchHistory, PatchVersion, VersionJsonPatch};
 use dmcl_task::{task_fn, TaskGraph, TaskGraphBuilder};
 
-use crate::io::write_json_safe;
 use crate::loader::fabric::add_fabric_install;
 use crate::loader::forge::add_forge_install;
 use crate::loader::neoforge::add_neoforge_install;
@@ -24,7 +22,7 @@ use crate::patch::{
     issues_to_error, validate_patch_metas, BuiltinPatch, BuiltinPatchContext, PatchMeta,
 };
 use crate::spec::{
-    download_client_jar_step, download_libraries_step, finish_version_json, InstallOutcome,
+    download_client_jar_step, download_libraries_step, write_version_and_history, InstallOutcome,
     LoaderKind, LoaderRequest,
 };
 
@@ -68,7 +66,7 @@ enum PlannedPatch {
     Builtin(&'static BuiltinPatch),
 }
 
-/// 构图前从版本 JSON 读出的更新计划。
+/// 构图前从补丁历史读出的更新计划。
 struct UpdatePlan {
     base: ResolvedVersion,
     mc_version: String,
@@ -78,21 +76,21 @@ struct UpdatePlan {
 
 /// 调整某个已安装实例的补丁列表，返回可直接运行的任务图。
 ///
-/// 实例必须带 `dmcl-patches`，否则报错。先取得实例锁再读取版本 JSON、构图；运行期间
-/// 只写 `versions/<名称>/<名称>.json`，下载的库作为共享缓存保留。
+/// 实例必须带 `.dmcl/patches.json` 历史，否则报错。先取得实例锁再读取历史、构图；运行期间
+/// 重写版本 JSON 与 `.dmcl/patches.json`，下载的库作为共享缓存保留。
 pub async fn update_patches_task(
     options: Arc<InstallOptions>,
     update: PatchUpdate,
 ) -> Result<TaskGraph<InstallOutcome>> {
     let reference = VersionRef::new(options.root_path.clone(), update.version_name.clone());
     let lock = InstanceLock::acquire(&reference).await;
-    let document = read_version_json(&options.root_path, &update.version_name)?;
+    let history = read_history(&options.root_path, &update.version_name)?;
     let name = format!("调整 {} 的补丁", update.version_name);
     update_task(
         options,
         update.version_name,
         &update.patches,
-        &document,
+        &history,
         lock,
         name,
     )
@@ -106,13 +104,13 @@ pub async fn update_loaders_task(
     let reference = VersionRef::new(options.root_path.clone(), update.version_name.clone());
     let lock = InstanceLock::acquire(&reference).await;
     let name = format!("调整 {} 的加载器", update.version_name);
-    let document = read_version_json(&options.root_path, &update.version_name)?;
-    let requests = loader_patch_requests(&document, &update.version_name, &update.loaders)?;
+    let history = read_history(&options.root_path, &update.version_name)?;
+    let requests = loader_patch_requests(&history, &update.loaders)?;
     update_task(
         options,
         update.version_name,
         &requests,
-        &document,
+        &history,
         lock,
         name,
     )
@@ -121,8 +119,8 @@ pub async fn update_loaders_task(
 /// 检查实例的内置补丁；有落后或不再适用的项时返回静默处理用的任务图，否则返回 `None`。
 ///
 /// 只处理历史里已经启用的内置补丁：版本落后时重新安装，不再适用于当前版本时移除；
-/// 不新增未启用的内置补丁，其余 patch 保持原顺序与原样。实例不是 Dacite 创建的或版本
-/// JSON 读不出来时返回错误，由调用方决定是否忽略。
+/// 不新增未启用的内置补丁，其余 patch 保持原顺序与原样。实例不是 Dacite 创建的或补丁
+/// 历史读不出来时返回错误，由调用方决定是否忽略。
 pub async fn upgrade_builtin_patches_task(
     options: Arc<InstallOptions>,
     version_name: impl Into<String>,
@@ -130,30 +128,28 @@ pub async fn upgrade_builtin_patches_task(
     let version_name = version_name.into();
     let reference = VersionRef::new(options.root_path.clone(), version_name.clone());
     let lock = InstanceLock::acquire(&reference).await;
-    let document = read_version_json(&options.root_path, &version_name)?;
-    if document.patches.is_empty() {
+    let Some(history) = read_patch_history_sync(&options.root_path, &version_name)? else {
         return Ok(None);
-    }
-    let base = document.base()?;
-    let mc_version = base
-        .id
-        .clone()
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("无法从 dmcl-patches[0] 判断 Minecraft 版本"))?;
-    let existing = document.applied_patches()?;
-    let views = patch_versions(&existing);
+    };
+    let base = &history.base;
+    let mc_version = history
+        .mc_version()
+        .map(str::to_string)
+        .ok_or_else(|| anyhow::anyhow!("无法从补丁历史判断 Minecraft 版本"))?;
+    let existing = &history.applied;
+    let views = patch_versions(existing);
 
     let mut requests = Vec::with_capacity(existing.len());
     let mut changed = false;
-    for patch in &existing {
+    for patch in existing {
         if let Some(request) = loader_request_for_patch(&mc_version, patch) {
             requests.push(PatchRequest::Loader(request));
         } else if let Some(builtin) = crate::patch::builtin_patch(&patch.id) {
-            if !builtin.applies(&base, &views) {
+            if !builtin.applies(base, &views) {
                 changed = true;
                 continue;
             }
-            let meta = PatchMeta::builtin_for_base(builtin, &base);
+            let meta = PatchMeta::builtin_for_base(builtin, base);
             if patch.version != builtin.version
                 || patch.requires != meta.patch_requires
                 || patch.conflicts != meta.conflicts
@@ -169,7 +165,7 @@ pub async fn upgrade_builtin_patches_task(
         return Ok(None);
     }
     let name = format!("调整 {version_name} 的补丁");
-    update_task(options, version_name, &requests, &document, lock, name).map(Some)
+    update_task(options, version_name, &requests, &history, lock, name).map(Some)
 }
 
 fn patch_versions(patches: &[VersionJsonPatch]) -> Vec<PatchVersion<'_>> {
@@ -182,12 +178,10 @@ fn patch_versions(patches: &[VersionJsonPatch]) -> Vec<PatchVersion<'_>> {
         .collect()
 }
 
-/// 读取实例的版本 JSON；所有更新流程都以同一份文档作为计划依据。
-fn read_version_json(root: &Path, version_name: &str) -> Result<VersionJson> {
-    let path = version_json_path(root, version_name);
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("无法读取版本 JSON {}", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("无法解析版本 JSON {}", path.display()))
+/// 读取实例的补丁历史；所有更新流程都以同一份历史作为计划依据。
+fn read_history(root: &Path, version_name: &str) -> Result<PatchHistory> {
+    read_patch_history_sync(root, version_name)?
+        .ok_or_else(|| anyhow::anyhow!("实例「{version_name}」不是由 Dacite 创建的，无法调整补丁"))
 }
 
 /// 已有的加载器 patch → 加载器安装请求；版本按 patch 里保存的值反推。
@@ -206,8 +200,7 @@ fn loader_request_for_patch(mc_version: &str, patch: &VersionJsonPatch) -> Optio
 
 /// 把「实例当前 patch 顺序 + 新加载器选择」翻译成完整的目标补丁列表。
 fn loader_patch_requests(
-    document: &VersionJson,
-    version_name: &str,
+    history: &PatchHistory,
     loaders: &[LoaderRequest],
 ) -> Result<Vec<PatchRequest>> {
     let mut requested = HashSet::new();
@@ -217,19 +210,13 @@ fn loader_patch_requests(
         }
     }
 
-    if document.patches.is_empty() {
-        bail!("实例「{version_name}」不是由 Dacite 创建的，无法调整加载器");
-    }
-
-    let base = document
-        .base()
-        .with_context(|| format!("无法解析实例「{version_name}」的 dmcl-patches[0]"))?;
-    let existing = document.applied_patches()?;
-    let views = patch_versions(&existing);
+    let base = &history.base;
+    let existing = &history.applied;
+    let views = patch_versions(existing);
 
     let mut requests = Vec::new();
     let mut included = HashSet::new();
-    for patch in &existing {
+    for patch in existing {
         if let Some(kind) = LoaderKind::from_patch_id(&patch.id) {
             if let Some(request) = loaders.iter().find(|request| request.kind == kind) {
                 if included.insert(kind) {
@@ -237,7 +224,7 @@ fn loader_patch_requests(
                 }
             }
         } else if let Some(builtin) = crate::patch::builtin_patch(&patch.id) {
-            if builtin.applies(&base, &views) {
+            if builtin.applies(base, &views) {
                 requests.push(PatchRequest::Builtin(builtin));
             }
         } else {
@@ -258,7 +245,7 @@ fn loader_patch_requests(
     Ok(requests)
 }
 
-/// 更新任务「写入版本 JSON」节点的输入。
+/// 更新任务「写入版本 JSON 与补丁历史」节点的输入。
 type UpdateFinishInput = (Arc<ResolvedVersion>, Vec<Arc<VersionJsonPatch>>);
 
 /// 构图：读取原版快照、整理复用项并为需要安装的补丁创建任务。
@@ -266,11 +253,11 @@ fn update_task(
     options: Arc<InstallOptions>,
     version_name: String,
     requests: &[PatchRequest],
-    document: &VersionJson,
+    history: &PatchHistory,
     lock: InstanceLock,
     task_name: String,
 ) -> Result<TaskGraph<InstallOutcome>> {
-    let plan = plan_update(&options.root_path, &version_name, document, requests)?;
+    let plan = plan_update(&options.root_path, &version_name, history, requests)?;
     let mut builder = TaskGraphBuilder::new(task_name);
     let mc_version = plan.mc_version.clone();
     let has_forge = plan.has_forge;
@@ -403,11 +390,10 @@ fn update_task(
     let finish = builder.step("完成");
     let sink = builder.add(
         finish,
-        "写入版本 JSON",
+        "写入版本 JSON 与补丁历史",
         (base, generated),
         task_fn(move |(base, generated): UpdateFinishInput, ctx| {
             let prepared_patches = Arc::clone(&prepared_patches);
-            let version_name = version_name.clone();
             async move {
                 let mut generated = generated.into_iter();
                 let mut patches = Vec::with_capacity(prepared_patches.len());
@@ -423,13 +409,7 @@ fn update_task(
                     };
                     patches.push(patch);
                 }
-                let mut document = VersionJson {
-                    version: base.json.clone(),
-                    patches: Vec::new(),
-                };
-                document.apply_patches(&patches)?;
-                finish_version_json(&mut document, &version_name);
-                write_json_safe(&base.reference.json_path(), &document).await?;
+                write_version_and_history(&base.reference, base.json.clone(), &patches).await?;
                 ctx.log(format!("补丁已更新（{} 个 patch）", patches.len()));
                 Ok(InstallOutcome {
                     version: base.reference.clone(),
@@ -440,30 +420,23 @@ fn update_task(
     builder.build(sink).map_err(Into::into)
 }
 
-/// 读取实例版本 JSON，算出按目标顺序排列的复用 / 重新安装计划。
+/// 读取实例补丁历史，算出按目标顺序排列的复用 / 重新安装计划。
 fn plan_update(
     root: &Path,
     version_name: &str,
-    document: &VersionJson,
+    history: &PatchHistory,
     requests: &[PatchRequest],
 ) -> Result<UpdatePlan> {
-    if document.patches.is_empty() {
-        bail!("实例「{}」不是由 Dacite 创建的，无法调整补丁", version_name);
-    }
-
-    let base = document
-        .base()
-        .with_context(|| format!("无法解析实例「{version_name}」的 dmcl-patches[0]"))?;
-    let mc_version = base
-        .id
-        .clone()
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("无法从 dmcl-patches[0] 判断 Minecraft 版本"))?;
-    let existing = document.applied_patches()?;
+    let base = history.base.clone();
+    let mc_version = history
+        .mc_version()
+        .map(str::to_string)
+        .ok_or_else(|| anyhow::anyhow!("无法从补丁历史判断 Minecraft 版本"))?;
+    let existing = &history.applied;
 
     let mut existing_ids = HashSet::new();
     let mut existing_loader_kinds = HashSet::new();
-    for patch in &existing {
+    for patch in existing {
         if patch.id.trim().is_empty() {
             bail!("实例的 patch 历史里有缺少 id 的 patch");
         }
@@ -567,7 +540,8 @@ fn plan_update(
         base: ResolvedVersion {
             reference: VersionRef::new(root, version_name),
             json: base,
-            patches: Vec::new(),
+            history: None,
+            history_error: None,
         },
         mc_version,
         has_forge,
@@ -579,7 +553,7 @@ fn patch_requires_forge(patch: &VersionJsonPatch) -> bool {
     dmcl_mcpatch::requires_patch(&patch.requires, "forge")
 }
 
-/// 复用旧 patch 时补齐依赖元数据，让写回的 `dmcl-patches` 自描述。
+/// 复用旧 patch 时补齐依赖元数据，让写回的安装历史自描述。
 fn backfill_meta(mut patch: VersionJsonPatch, meta: &PatchMeta) -> VersionJsonPatch {
     patch.requires = meta.patch_requires.clone();
     patch.conflicts = meta.conflicts.clone();
@@ -595,6 +569,7 @@ mod tests {
     use dmcl_mcmeta::layout::version_dir;
     use dmcl_mcmeta::os::Arch;
     use dmcl_mcmeta::source::official_source;
+    use dmcl_mcpatch::patch_history_path;
     use serde_json::json;
 
     fn root(tag: &str) -> std::path::PathBuf {
@@ -619,17 +594,35 @@ mod tests {
         ))
     }
 
-    fn document(root: &Path) -> VersionJson {
-        read_version_json(root, "inst").unwrap()
+    fn load_history(root: &Path) -> PatchHistory {
+        read_patch_history_sync(root, "inst")
+            .unwrap()
+            .expect("应当存在补丁历史")
     }
 
     fn write_instance(root: &Path, patches: serde_json::Value) {
-        let path = version_json_path(root, "inst");
+        let path = dmcl_mcmeta::layout::version_json_path(root, "inst");
         std::fs::write(
             &path,
+            serde_json::to_string(&json!({"id": "inst"})).unwrap(),
+        )
+        .unwrap();
+        let history_path = patch_history_path(root, "inst");
+        let serde_json::Value::Array(mut entries) = patches else {
+            panic!("patches 需要是数组");
+        };
+        if entries.is_empty() {
+            let _ = std::fs::remove_file(history_path);
+            return;
+        }
+        let base = entries.remove(0);
+        std::fs::create_dir_all(history_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &history_path,
             serde_json::to_string(&json!({
-                "id": "inst",
-                "dmcl-patches": patches,
+                "format": dmcl_mcpatch::HISTORY_FORMAT,
+                "base": base,
+                "applied": serde_json::Value::Array(entries),
             }))
             .unwrap(),
         )
@@ -696,8 +689,8 @@ mod tests {
             request(LoaderKind::Forge, "1.20.1-47.2.0"),
             request(LoaderKind::OptiFine, "HD_U_I6"),
         ];
-        let requests = loader_patch_requests(&document(&root), "inst", &loaders).unwrap();
-        let plan = plan_update(&root, "inst", &document(&root), &requests).unwrap();
+        let requests = loader_patch_requests(&load_history(&root), &loaders).unwrap();
+        let plan = plan_update(&root, "inst", &load_history(&root), &requests).unwrap();
         assert_eq!(planned(&plan), ["reuse:forge", "reuse:optifine"]);
         assert!(plan.has_forge);
 
@@ -719,8 +712,8 @@ mod tests {
             request(LoaderKind::Forge, "1.20.1-47.3.0"),
             request(LoaderKind::OptiFine, "HD_U_I6"),
         ];
-        let requests = loader_patch_requests(&document(&root), "inst", &loaders).unwrap();
-        let plan = plan_update(&root, "inst", &document(&root), &requests).unwrap();
+        let requests = loader_patch_requests(&load_history(&root), &loaders).unwrap();
+        let plan = plan_update(&root, "inst", &load_history(&root), &requests).unwrap();
         assert_eq!(planned(&plan), ["loader:forge", "reuse:optifine"]);
 
         std::fs::remove_dir_all(&root).unwrap();
@@ -738,8 +731,8 @@ mod tests {
             ]),
         );
         let loaders = vec![request(LoaderKind::OptiFine, "HD_U_I6")];
-        let requests = loader_patch_requests(&document(&root), "inst", &loaders).unwrap();
-        let plan = plan_update(&root, "inst", &document(&root), &requests).unwrap();
+        let requests = loader_patch_requests(&load_history(&root), &loaders).unwrap();
+        let plan = plan_update(&root, "inst", &load_history(&root), &requests).unwrap();
         assert_eq!(planned(&plan), ["loader:optifine"]);
         assert!(!plan.has_forge);
 
@@ -757,8 +750,8 @@ mod tests {
             ]),
         );
         let loaders = vec![request(LoaderKind::Fabric, "0.15.0")];
-        let requests = loader_patch_requests(&document(&root), "inst", &loaders).unwrap();
-        let plan = plan_update(&root, "inst", &document(&root), &requests).unwrap();
+        let requests = loader_patch_requests(&load_history(&root), &loaders).unwrap();
+        let plan = plan_update(&root, "inst", &load_history(&root), &requests).unwrap();
         assert_eq!(planned(&plan), ["loader:fabric", "reuse:custom"]);
 
         write_instance(&root, json!([]));
@@ -788,7 +781,7 @@ mod tests {
             request(LoaderKind::OptiFine, "HD_U_I6"),
             request(LoaderKind::Fabric, "0.15.0"),
         ];
-        let requests = loader_patch_requests(&document(&root), "inst", &loaders).unwrap();
+        let requests = loader_patch_requests(&load_history(&root), &loaders).unwrap();
         let keys: Vec<&str> = requests
             .iter()
             .map(|request| match request {
@@ -805,7 +798,7 @@ mod tests {
             json!([{"id": "1.20.1", "releaseTime": "2023-06-12T13:00:00+00:00"}, patch("custom", "Custom", "1")]),
         );
         let loaders = vec![request(LoaderKind::Fabric, "0.15.0")];
-        let requests = loader_patch_requests(&document(&root), "inst", &loaders).unwrap();
+        let requests = loader_patch_requests(&load_history(&root), &loaders).unwrap();
         let keys: Vec<&str> = requests
             .iter()
             .map(|request| match request {
@@ -966,7 +959,7 @@ mod tests {
                 patch("custom", "Custom", "1")
             ]),
         );
-        let requests = loader_patch_requests(&document(&root), "inst", &[]).unwrap();
+        let requests = loader_patch_requests(&load_history(&root), &[]).unwrap();
         let keys: Vec<&str> = requests
             .iter()
             .map(|request| match request {
@@ -1009,7 +1002,8 @@ mod tests {
             .unwrap();
 
         let document: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(version_json_path(&root, "inst")).unwrap(),
+            &std::fs::read_to_string(dmcl_mcmeta::layout::version_json_path(&root, "inst"))
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(document["id"], "inst");
@@ -1018,11 +1012,12 @@ mod tests {
             document["mainClass"],
             "net.fabricmc.loader.impl.launch.knot.KnotClient"
         );
-        let patches = document["dmcl-patches"].as_array().unwrap();
-        assert_eq!(patches.len(), 2);
-        assert_eq!(patches[0]["id"], "1.20.1");
-        assert_eq!(patches[1]["id"], "fabric");
-        assert_eq!(patches[1]["name"], "Fabric");
+        assert!(document.get("dmcl-patches").is_none());
+        let history = load_history(&root);
+        assert_eq!(history.applied.len(), 1);
+        assert_eq!(history.mc_version(), Some("1.20.1"));
+        assert_eq!(history.applied[0].id, "fabric");
+        assert_eq!(history.applied[0].name, "Fabric");
 
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1150,9 +1145,12 @@ mod tests {
             .expect("不适用时应生成清理任务");
         graph.run(|_| {}).await.unwrap();
 
-        let document: VersionJson = read_version_json(&root, "inst").unwrap();
-        let patches = document.applied_patches().unwrap();
-        let ids: Vec<&str> = patches.iter().map(|patch| patch.id.as_str()).collect();
+        let history = load_history(&root);
+        let ids: Vec<&str> = history
+            .applied
+            .iter()
+            .map(|patch| patch.id.as_str())
+            .collect();
         assert_eq!(ids, ["custom"]);
 
         std::fs::remove_dir_all(&root).unwrap();
@@ -1185,13 +1183,13 @@ mod tests {
             .await
             .unwrap();
 
-        let document: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(version_json_path(&root, "inst")).unwrap(),
-        )
-        .unwrap();
-        let patches = document["dmcl-patches"].as_array().unwrap();
-        assert_eq!(patches[1]["id"], "two");
-        assert_eq!(patches[2]["id"], "one");
+        let history = load_history(&root);
+        let ids: Vec<&str> = history
+            .applied
+            .iter()
+            .map(|patch| patch.id.as_str())
+            .collect();
+        assert_eq!(ids, ["two", "one"]);
 
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1312,13 +1310,8 @@ mod tests {
             .await
             .unwrap();
 
-        let document: VersionJson = read_version_json(&root, "inst").unwrap();
-        let ids: Vec<String> = document
-            .applied_patches()
-            .unwrap()
-            .into_iter()
-            .map(|patch| patch.id)
-            .collect();
+        let history = load_history(&root);
+        let ids: Vec<String> = history.applied.into_iter().map(|patch| patch.id).collect();
         assert_eq!(ids, ["two", "one"]);
 
         std::fs::remove_dir_all(&root).unwrap();

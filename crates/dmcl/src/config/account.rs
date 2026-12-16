@@ -9,7 +9,6 @@ use dmcl_account::{
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::{Config, ConfigWarning, ConfigWarningAction, LaunchConfig};
 
@@ -162,14 +161,6 @@ pub(super) fn default_accounts() -> IndexMap<String, AccountConfig> {
     IndexMap::new()
 }
 
-/// 解析 `accounts` 表：条目逐个校验，坏条目丢弃；表整体替换默认表。
-pub(super) fn parse_accounts(
-    body: Value,
-    warnings: &mut Vec<ConfigWarning>,
-) -> IndexMap<String, AccountConfig> {
-    super::parse_table("accounts", body, default_accounts(), warnings)
-}
-
 /// `launch.account` 指向不存在的账户时回退为 `null`。
 pub(super) fn validate_selection(
     launch: &mut LaunchConfig,
@@ -246,6 +237,7 @@ mod tests {
     #[test]
     fn accounts_keep_the_file_order() {
         let text = r#"{
+            "format": 1,
             "launch": { "account": "a" },
             "accounts": {
                 "b": { "type": "offline", "username": "B" },
@@ -281,6 +273,7 @@ mod tests {
         let uuid = "069a79f444e94726a5befca90e38aaf5";
         let text = format!(
             r#"{{
+                "format": 1,
                 "launch": {{ "account": "steve" }},
                 "accounts": {{
                     "steve": {{ "type": "microsoft", "username": "Steve", "uuid": "{uuid}" }}
@@ -327,6 +320,7 @@ mod tests {
     fn bad_account_entries_are_dropped() {
         let (config, warnings) = Config::parse(
             r#"{
+                "format": 1,
                 "launch": { "account": "steve" },
                 "accounts": {
                     "steve": { "type": "offline", "username": "Steve" },
@@ -352,7 +346,7 @@ mod tests {
     #[test]
     fn empty_account_table_clears_the_selection() {
         let (config, warnings) =
-            Config::parse(r#"{"launch": {"account": "player"}, "accounts": {}}"#);
+            Config::parse(r#"{"format":1,"launch": {"account": "player"}, "accounts": {}}"#);
         assert!(config.accounts.is_empty());
         assert_eq!(config.launch.account, None);
         assert_eq!(warnings.len(), 1);

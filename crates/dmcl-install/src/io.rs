@@ -46,6 +46,48 @@ pub async fn write_json_safe<T: serde::Serialize>(path: impl AsRef<Path>, value:
     write_safe(path, text.as_bytes()).await
 }
 
+/// 依次原子写两个 JSON 文件；第二个文件写入失败时，把第一个恢复成写入前的内容。
+pub async fn write_json_pair_with_rollback<A, B>(
+    first_path: impl AsRef<Path>,
+    first: &A,
+    second_path: impl AsRef<Path>,
+    second: &B,
+) -> Result<()>
+where
+    A: serde::Serialize,
+    B: serde::Serialize,
+{
+    let first_path = absolute(first_path.as_ref());
+    let second_path = absolute(second_path.as_ref());
+    let first_text = serde_json::to_string(first)?;
+    let second_text = serde_json::to_string(second)?;
+    let previous = match tokio::fs::read(&first_path).await {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err).with_context(|| format!("无法读取 {}", first_path.display())),
+    };
+
+    write_safe(&first_path, first_text.as_bytes()).await?;
+    if let Err(err) = write_safe(&second_path, second_text.as_bytes()).await {
+        let rollback = match previous {
+            Some(bytes) => write_safe(&first_path, &bytes).await,
+            None => match tokio::fs::remove_file(&first_path).await {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err.into()),
+            },
+        };
+        return match rollback {
+            Ok(()) => Err(err),
+            Err(rollback_err) => Err(err.context(format!(
+                "回滚 {} 失败：{rollback_err:#}",
+                first_path.display()
+            ))),
+        };
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +128,40 @@ mod tests {
                 entry.path().display()
             );
         }
+
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pair_write_restores_the_first_file_when_the_second_fails() {
+        let dir = std::env::temp_dir().join(format!("dmcl-install-pair-{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let first = dir.join("version.json");
+        let second = dir.join("history.json");
+        tokio::fs::create_dir_all(&second).await.unwrap();
+        tokio::fs::write(second.join("child"), b"x").await.unwrap();
+
+        write_safe(&first, b"old").await.unwrap();
+        assert!(write_json_pair_with_rollback(
+            &first,
+            &serde_json::json!({"new": true}),
+            &second,
+            &serde_json::json!({"a": 1})
+        )
+        .await
+        .is_err());
+        assert_eq!(tokio::fs::read_to_string(&first).await.unwrap(), "old");
+
+        let missing_first = dir.join("missing.json");
+        assert!(write_json_pair_with_rollback(
+            &missing_first,
+            &serde_json::json!({"new": true}),
+            &second,
+            &serde_json::json!({"a": 1})
+        )
+        .await
+        .is_err());
+        assert!(!missing_first.exists());
 
         tokio::fs::remove_dir_all(&dir).await.unwrap();
     }

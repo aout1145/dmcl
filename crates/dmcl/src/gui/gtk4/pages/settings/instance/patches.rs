@@ -3,7 +3,7 @@
 //! JSON。
 //!
 //! 第一行 Minecraft 固定不可拖动；其余行通过 [`drag_list`] 调整顺序，补丁间依赖只约束
-//! 相对先后，违反依赖顺序的拖动会被忽略。列表内容来自版本 JSON 的 `dmcl-patches`，开关与
+//! 相对先后，违反依赖顺序的拖动会被忽略。列表内容来自 `.dmcl/patches.json` 历史，开关与
 //! 顺序的改动先在页面内累积，点「应用」时交给 [`dmcl_install::update_patches_task`] 按顺序
 //! 重放并写盘。
 
