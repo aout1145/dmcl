@@ -174,6 +174,7 @@ pub(crate) struct ContentPage {
     providers: Arc<Providers>,
     list: Controller<ContentList>,
     upgrade_all_button: gtk::Button,
+    refresh_indicator: gtk::Box,
     rows: Vec<RowInfo>,
     /// 最近一次扫描得到的已装内容索引，升级规划复用它避免重新扫描。
     installed: InstalledIndex,
@@ -343,7 +344,20 @@ impl SimpleComponent for ContentPage {
             let sender = sender.clone();
             move |_| sender.input(ContentMsg::OpenFolder)
         });
+        let refresh_indicator = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        refresh_indicator.append(&adw::Spinner::new());
+        let refresh_label = gtk::Label::new(Some("正在刷新…"));
+        refresh_label.add_css_class("dim-label");
+        refresh_label.add_css_class("caption");
+        refresh_indicator.append(&refresh_label);
+
         let header_suffix = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        header_suffix.append(&refresh_indicator);
         header_suffix.append(&download);
         header_suffix.append(&upgrade_all);
         header_suffix.append(&open_folder);
@@ -379,6 +393,7 @@ impl SimpleComponent for ContentPage {
             providers,
             list,
             upgrade_all_button,
+            refresh_indicator,
             rows: Vec::new(),
             installed: InstalledIndex::default(),
             has_items: false,
@@ -1028,6 +1043,8 @@ impl ContentPage {
     }
 
     fn sync_upgrade_controls(&self) {
+        self.refresh_indicator
+            .set_visible(self.loading && self.has_items);
         let global_blocked = self.loading
             || self.toggle_pending
             || self.upgrade_running
