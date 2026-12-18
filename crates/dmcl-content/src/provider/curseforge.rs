@@ -319,12 +319,13 @@ impl Provider for CurseForge {
                     &json!({ "fingerprints": chunk }),
                 )
                 .await?;
-            for hit in found.data.exact_matches {
-                out.push(HashMatch {
-                    hash: format!("{:08x}", hit.file.file_fingerprint),
-                    version: identified(hit.file),
-                });
-            }
+            out.extend(
+                found
+                    .data
+                    .exact_matches
+                    .into_iter()
+                    .filter_map(fingerprint_match),
+            );
         }
         Ok(out)
     }
@@ -713,6 +714,17 @@ fn version_name(wire: &WireFile) -> String {
     }
 }
 
+/// 指纹反查会返回已下架项目的文件，这类匹配不能用于识别和升级。
+fn fingerprint_match(hit: WireFingerprintMatch) -> Option<HashMatch> {
+    if !hit.file.is_available {
+        return None;
+    }
+    Some(HashMatch {
+        hash: format!("{:08x}", hit.file.file_fingerprint),
+        version: identified(hit.file),
+    })
+}
+
 /// 识别只需要项目归属和版本号，不解析依赖、发布时间和文件列表。
 fn identified(wire: WireFile) -> IdentifiedVersion {
     IdentifiedVersion {
@@ -869,6 +881,7 @@ struct WireCategory {
 struct WireFile {
     id: u64,
     mod_id: u64,
+    is_available: bool,
     #[serde(default)]
     display_name: String,
     file_name: String,
@@ -926,6 +939,7 @@ mod tests {
         WireFile {
             id: 42,
             mod_id: 7,
+            is_available: true,
             display_name: "1.0.0".to_string(),
             file_name: "example-1.0.0.jar".to_string(),
             release_type: 2,
@@ -969,12 +983,22 @@ mod tests {
     #[test]
     fn fingerprint_match_uses_file_fingerprint_instead_of_mod_id() {
         let found: Envelope<WireFingerprints> = serde_json::from_str(
-            r#"{"data":{"exactMatches":[{"id":227639,"file":{"id":7797302,"modId":227639,"fileName":"twilightforest.jar","fileFingerprint":2159169685}}]}}"#,
+            r#"{"data":{"exactMatches":[{"id":227639,"file":{"id":7797302,"modId":227639,"isAvailable":true,"fileName":"twilightforest.jar","fileFingerprint":2159169685}}]}}"#,
         )
         .unwrap();
         let hit = found.data.exact_matches.into_iter().next().unwrap();
-        assert_eq!(format!("{:08x}", hit.file.file_fingerprint), "80b25095");
-        assert_eq!(identified(hit.file).project.id, "227639");
+        let matched = fingerprint_match(hit).unwrap();
+        assert_eq!(matched.hash, "80b25095");
+        assert_eq!(matched.version.project.id, "227639");
+    }
+
+    #[test]
+    fn fingerprint_match_skips_unavailable_files() {
+        let found: Envelope<WireFingerprints> = serde_json::from_str(
+            r#"{"data":{"exactMatches":[{"id":737449,"file":{"id":4178295,"modId":737449,"isAvailable":false,"fileName":"OptiFine_1.8.9_HD_U_M5.jar","fileFingerprint":2062432763}}]}}"#,
+        )
+        .unwrap();
+        assert!(fingerprint_match(found.data.exact_matches.into_iter().next().unwrap()).is_none());
     }
 
     #[test]
