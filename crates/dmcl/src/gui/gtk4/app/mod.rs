@@ -641,7 +641,10 @@ impl AppModel {
             }
             InstanceOut::Deleted { name } => {
                 let key = (root.to_string(), name.clone());
-                if let Some(entry) = self.instance_tabs.borrow_mut().remove(&key) {
+                // close_page 会同步触发 close-page 回调，回调里要再借用这两个表，
+                // 所以必须先释放借用的 guard 再关标签。
+                let entry = self.instance_tabs.borrow_mut().remove(&key);
+                if let Some(entry) = entry {
                     entry.dirty.set(false);
                     self.tab_view.close_page(&entry.tab);
                 }
@@ -654,7 +657,8 @@ impl AppModel {
                     .collect();
                 for kind in kinds {
                     let key = (root.to_string(), name.clone(), kind);
-                    if let Some(entry) = self.content_tabs.borrow_mut().remove(&key) {
+                    let entry = self.content_tabs.borrow_mut().remove(&key);
+                    if let Some(entry) = entry {
                         entry.pending_dirty.set(false);
                         self.tab_view.close_page(&entry.tab);
                     }
