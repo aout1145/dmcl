@@ -17,12 +17,12 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::{
-    Category, HashMatch, LatestChannelPicker, Provider, SearchPage, SearchQuery, Sort,
-    VersionFilter, dedup, encode_component,
+    Category, HashMatch, LatestChannelPicker, Provider, SearchPage, SearchQuery, VersionFilter,
+    dedup, encode_component,
 };
 use crate::model::{
     Channel, ContentType, HashKind, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef,
-    ProjectSummary, ProjectVersion, ProviderId, Relation, RelationKind, VersionSummary,
+    ProjectSummary, ProjectVersion, ProviderId, Relation, RelationKind, SortTag, VersionSummary,
 };
 
 const BASE: &str = "https://api.curseforge.com/v1";
@@ -36,6 +36,14 @@ const MAX_INDEX: u32 = 10_000;
 const MAX_FINGERPRINTS: usize = 1000;
 /// 文件哈希里的 SHA1。
 const HASH_SHA1: u8 = 1;
+/// 平台排序项：id 与中文展示名；第一项是默认排序。
+const SORTS: [(&str, &str); 5] = [
+    ("popularity", "热门"),
+    ("featured", "精选"),
+    ("updated", "最近更新"),
+    ("name", "名称"),
+    ("downloads", "下载量"),
+];
 
 /// 编译时嵌入的 CurseForge API key。
 ///
@@ -79,7 +87,7 @@ impl Provider for CurseForge {
             format!("classId={}", class_id(query.kind)),
             format!("index={}", query.offset.min(MAX_INDEX)),
             format!("pageSize={}", query.limit.clamp(1, MAX_PAGE_SIZE)),
-            format!("sortField={}", sort_field(query.sort)),
+            format!("sortField={}", sort_field(&query.sort)?),
             "sortOrder=desc".to_string(),
         ];
         if !query.text.is_empty() {
@@ -284,6 +292,13 @@ impl Provider for CurseForge {
             .into_iter()
             .map(loader_tag)
             .collect())
+    }
+
+    fn sorts(&self) -> Vec<SortTag> {
+        SORTS
+            .iter()
+            .map(|(id, name)| SortTag::new(*id, *name))
+            .collect()
     }
 
     fn hash_kind(&self) -> HashKind {
@@ -568,13 +583,14 @@ fn page_url(kind: ContentType, slug: &str) -> String {
     format!("https://www.curseforge.com/minecraft/{section}/{slug}")
 }
 
-fn sort_field(sort: Sort) -> u32 {
+fn sort_field(sort: &str) -> Result<u32> {
     match sort {
-        // CurseForge 没有「相关度」，用 Featured 代替。
-        Sort::Relevance => 1,
-        Sort::Downloads => 6,
-        Sort::Updated => 3,
-        Sort::Name => 4,
+        "featured" => Ok(1),
+        "popularity" => Ok(2),
+        "updated" => Ok(3),
+        "name" => Ok(4),
+        "downloads" => Ok(6),
+        other => bail!("不支持的排序：{other}"),
     }
 }
 
@@ -805,7 +821,7 @@ impl WireMod {
         let loaders = dedup(
             self.latest_files_indexes
                 .iter()
-                .filter_map(|index| index.mod_loader_type)
+                .filter_map(|index| index.mod_loader)
                 .filter_map(loader_from_type)
                 .map(loader_tag)
                 .collect(),
@@ -831,7 +847,7 @@ struct WireFileIndex {
     #[serde(default)]
     game_version: Option<String>,
     #[serde(default)]
-    mod_loader_type: Option<u32>,
+    mod_loader: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -992,15 +1008,15 @@ mod tests {
             latest_files_indexes: vec![
                 WireFileIndex {
                     game_version: Some("1.20.1".to_string()),
-                    mod_loader_type: Some(4),
+                    mod_loader: Some(4),
                 },
                 WireFileIndex {
                     game_version: Some("1.20.1".to_string()),
-                    mod_loader_type: Some(6),
+                    mod_loader: Some(6),
                 },
                 WireFileIndex {
                     game_version: Some("1.19.2".to_string()),
-                    mod_loader_type: Some(99),
+                    mod_loader: Some(99),
                 },
             ],
             logo: None,
@@ -1019,6 +1035,14 @@ mod tests {
     }
 
     #[test]
+    fn sort_options_map_to_curseforge_fields() {
+        for (id, _) in SORTS {
+            assert!(sort_field(id).is_ok(), "{id}");
+        }
+        assert!(sort_field("relevance").is_err());
+    }
+
+    #[test]
     fn loaders_map_to_mod_loader_types() {
         assert_eq!(loader_type("fabric"), Some(4));
         assert_eq!(loader_type("neoforge"), Some(6));
@@ -1026,6 +1050,14 @@ mod tests {
         assert_eq!(loader_from_type(40), None);
         assert_eq!(loader_from_name("NeoForge"), Some("neoforge"));
         assert_eq!(loader_from_name("4"), None);
+    }
+
+    #[test]
+    fn file_index_reads_mod_loader_field() {
+        let index: WireFileIndex =
+            serde_json::from_str(r#"{"gameVersion":"1.21.1","modLoader":6}"#).unwrap();
+        assert_eq!(index.game_version.as_deref(), Some("1.21.1"));
+        assert_eq!(index.mod_loader, Some(6));
     }
 
     #[test]

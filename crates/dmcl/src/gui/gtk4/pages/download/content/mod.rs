@@ -26,7 +26,7 @@ use dmcl_content::provider::curseforge::{CURSEFORGE_API_KEY, CurseForge};
 use dmcl_content::provider::modrinth::Modrinth;
 use dmcl_content::{
     Category, ContentType, Loader, LoaderTag, ProjectSummary, ProviderId, Providers,
-    ResolvedContent, SearchPage, SearchQuery, Sort, add_with_dependencies,
+    ResolvedContent, SearchPage, SearchQuery, SortTag, add_with_dependencies,
 };
 use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mirror::Source;
@@ -100,7 +100,8 @@ pub(crate) struct ContentDownloadPage {
     category: Option<String>,
     loader_options: Vec<Option<LoaderTag>>,
     loader: Option<String>,
-    sort: Sort,
+    sort_options: Vec<SortTag>,
+    sort: String,
     text: String,
 
     // 检索控件（用 syncing 屏蔽程序更新选项时的信号）。
@@ -540,13 +541,17 @@ impl SimpleComponent for ContentDownloadPage {
             true,
         );
 
+        let sort_options = provider_sorts(&providers, provider);
+        let sort = sort_options
+            .first()
+            .map(|option| option.id.clone())
+            .unwrap_or_default();
+        let sort_labels: Vec<String> = sort_options
+            .iter()
+            .map(|option| option.name.clone())
+            .collect();
         let sort_dropdown = filter_dropdown(
-            &[
-                "相关度".to_string(),
-                "下载量".to_string(),
-                "最近更新".to_string(),
-                "名称".to_string(),
-            ],
+            &sort_labels,
             0,
             &sender,
             &syncing,
@@ -644,7 +649,8 @@ impl SimpleComponent for ContentDownloadPage {
             category: None,
             loader_options,
             loader,
-            sort: Sort::Relevance,
+            sort_options,
+            sort,
             text: String::new(),
             syncing,
             provider_dropdown,
@@ -884,6 +890,19 @@ impl SimpleComponent for ContentDownloadPage {
                 self.category = None;
                 self.categories = vec![None];
                 self.sync_category_dropdown();
+                self.sort_options = provider_sorts(&self.providers, provider);
+                if !self
+                    .sort_options
+                    .iter()
+                    .any(|option| option.id == self.sort)
+                {
+                    self.sort = self
+                        .sort_options
+                        .first()
+                        .map(|option| option.id.clone())
+                        .unwrap_or_default();
+                }
+                self.sync_sort_dropdown();
                 self.load_provider_options(&sender);
                 self.start_search(&sender);
             }
@@ -904,12 +923,10 @@ impl SimpleComponent for ContentDownloadPage {
                 self.start_search(&sender);
             }
             ContentMsg::SortSelected(index) => {
-                self.sort = match index {
-                    1 => Sort::Downloads,
-                    2 => Sort::Updated,
-                    3 => Sort::Name,
-                    _ => Sort::Relevance,
+                let Some(sort) = self.sort_options.get(index as usize).cloned() else {
+                    return;
                 };
+                self.sort = sort.id;
                 self.start_search(&sender);
             }
             ContentMsg::LoaderSelected(index) => {
@@ -1135,6 +1152,20 @@ impl ContentDownloadPage {
         sync_dropdown(&self.loader_dropdown, &labels, selected, &self.syncing);
     }
 
+    fn sync_sort_dropdown(&self) {
+        let labels: Vec<String> = self
+            .sort_options
+            .iter()
+            .map(|option| option.name.clone())
+            .collect();
+        let selected = self
+            .sort_options
+            .iter()
+            .position(|option| option.id == self.sort)
+            .unwrap_or(0) as u32;
+        sync_dropdown(&self.sort_dropdown, &labels, selected, &self.syncing);
+    }
+
     fn search_query(&self, offset: u32) -> SearchQuery {
         SearchQuery {
             text: self.text.trim().to_string(),
@@ -1146,7 +1177,7 @@ impl ContentDownloadPage {
                 None
             },
             category: self.category.clone(),
-            sort: self.sort,
+            sort: self.sort.clone(),
             offset,
             limit: SEARCH_LIMIT,
         }
@@ -1325,6 +1356,13 @@ fn sync_dropdown(
     dropdown.set_model(Some(&string_list(labels)));
     dropdown.set_selected(selected);
     syncing.set(false);
+}
+
+fn provider_sorts(providers: &Providers, provider: ProviderId) -> Vec<SortTag> {
+    providers
+        .get(provider)
+        .map(|provider| provider.sorts())
+        .unwrap_or_default()
 }
 
 pub(crate) fn content_providers(

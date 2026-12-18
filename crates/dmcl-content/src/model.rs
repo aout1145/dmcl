@@ -84,6 +84,22 @@ impl Category {
     }
 }
 
+/// 平台排序项：原始 id + 展示名。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SortTag {
+    pub id: String,
+    pub name: String,
+}
+
+impl SortTag {
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+}
+
 /// 一个平台上的项目，id 是该平台自己的项目 id，不做跨平台映射。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProjectRef {

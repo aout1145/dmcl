@@ -17,7 +17,7 @@ pub use curseforge::{CURSEFORGE_API_KEY, CurseForge};
 pub use crate::model::Category;
 use crate::model::{
     Channel, ContentType, HashKind, IdentifiedVersion, Loader, LoaderTag, ProjectRef,
-    ProjectSummary, ProjectVersion, ProviderId, VersionSummary,
+    ProjectSummary, ProjectVersion, ProviderId, SortTag, VersionSummary,
 };
 
 /// 渠道回退选择：优先最新正式版，没有则最新测试版，再没有则最新内测版。
@@ -108,6 +108,8 @@ pub trait Provider: Send + Sync {
     async fn categories(&self, kind: ContentType) -> Result<Vec<Category>>;
     /// 平台支持用于筛选的加载器（id + 展示名）。
     async fn loaders(&self, kind: ContentType) -> Result<Vec<LoaderTag>>;
+    /// 平台支持的排序项（id + 中文展示名），按展示顺序排列，第一项为默认排序。
+    fn sorts(&self) -> Vec<SortTag>;
     /// 识别本地文件时使用的哈希算法。
     fn hash_kind(&self) -> HashKind;
     /// 用本地文件哈希反查版本；返回的 `hash` 原样带回。
@@ -263,7 +265,8 @@ pub struct SearchQuery {
     /// 只要支持这个加载器 id 的项目。
     pub loader: Option<String>,
     pub category: Option<String>,
-    pub sort: Sort,
+    /// 平台排序项 id。
+    pub sort: String,
     pub offset: u32,
     pub limit: u32,
 }
@@ -286,14 +289,6 @@ pub struct VersionFilter {
     pub channel: Option<Channel>,
     /// 按发布时间从新到旧，最多返回多少条；安装时通常传 1。
     pub limit: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sort {
-    Relevance,
-    Downloads,
-    Updated,
-    Name,
 }
 
 /// 查询参数里的值做百分号编码。
@@ -386,6 +381,10 @@ mod tests {
 
         async fn loaders(&self, _kind: ContentType) -> Result<Vec<LoaderTag>> {
             unimplemented!()
+        }
+
+        fn sorts(&self) -> Vec<SortTag> {
+            Vec::new()
         }
 
         fn hash_kind(&self) -> HashKind {

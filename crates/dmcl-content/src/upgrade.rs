@@ -369,7 +369,7 @@ mod tests {
     use super::*;
     use crate::model::{
         Category, Channel, ContentType, HashKind, LoaderTag, PackageFile, ProviderId, Relation,
-        RelationKind,
+        RelationKind, SortTag,
     };
     use crate::provider::{HashMatch, Provider, SearchPage, SearchQuery, VersionFilter};
 
@@ -458,6 +458,10 @@ mod tests {
 
         async fn loaders(&self, _kind: ContentType) -> Result<Vec<LoaderTag>> {
             Ok(Vec::new())
+        }
+
+        fn sorts(&self) -> Vec<SortTag> {
+            Vec::new()
         }
 
         fn hash_kind(&self) -> HashKind {

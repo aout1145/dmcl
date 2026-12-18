@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use dmcl_mirror::{RequestOptions, Source};
 use serde::Deserialize;
@@ -13,17 +13,24 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::{
-    Category, HashMatch, LatestChannelPicker, Provider, SearchPage, SearchQuery, Sort,
-    VersionFilter, dedup, encode_component, json_array,
+    Category, HashMatch, LatestChannelPicker, Provider, SearchPage, SearchQuery, VersionFilter,
+    dedup, encode_component, json_array,
 };
 use crate::model::{
     Channel, ContentType, HashKind, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef,
-    ProjectSummary, ProjectVersion, ProviderId, Relation, RelationKind, VersionSummary,
+    ProjectSummary, ProjectVersion, ProviderId, Relation, RelationKind, SortTag, VersionSummary,
 };
 
 const BASE: &str = "https://api.modrinth.com/v2";
 /// Modrinth 单页最多返回 100 条。
 const MAX_LIMIT: u32 = 100;
+/// 平台排序项：id 与中文展示名；第一项是默认排序。
+const SORTS: [(&str, &str); 4] = [
+    ("relevance", "相关度"),
+    ("downloads", "下载量"),
+    ("updated", "最近更新"),
+    ("newest", "最新发布"),
+];
 
 pub struct Modrinth {
     source: Source,
@@ -179,7 +186,7 @@ impl Provider for Modrinth {
             "{BASE}/search?query={}&facets={}&index={}&offset={}&limit={}",
             encode_component(&query.text),
             encode_component(&facets),
-            sort_index(query.sort),
+            sort_index(&query.sort)?,
             query.offset,
             query.limit.clamp(1, MAX_LIMIT),
         );
@@ -339,6 +346,13 @@ impl Provider for Modrinth {
             .collect())
     }
 
+    fn sorts(&self) -> Vec<SortTag> {
+        SORTS
+            .iter()
+            .map(|(id, name)| SortTag::new(*id, *name))
+            .collect()
+    }
+
     fn hash_kind(&self) -> HashKind {
         HashKind::Sha1
     }
@@ -387,12 +401,13 @@ fn page_url(kind: ContentType, slug: &str) -> String {
     format!("https://modrinth.com/{}/{slug}", project_type(kind))
 }
 
-fn sort_index(sort: Sort) -> &'static str {
-    // Modrinth 没有按名字排序，退回相关度。
+fn sort_index(sort: &str) -> Result<&'static str> {
     match sort {
-        Sort::Relevance | Sort::Name => "relevance",
-        Sort::Downloads => "downloads",
-        Sort::Updated => "updated",
+        "relevance" => Ok("relevance"),
+        "downloads" => Ok("downloads"),
+        "updated" => Ok("updated"),
+        "newest" => Ok("newest"),
+        other => bail!("不支持的排序：{other}"),
     }
 }
 
@@ -835,6 +850,14 @@ mod tests {
             summary.loaders,
             [loader_tag("fabric"), loader_tag("neoforge")]
         );
+    }
+
+    #[test]
+    fn sort_options_map_to_modrinth_values() {
+        for (id, _) in SORTS {
+            assert!(sort_index(id).is_ok(), "{id}");
+        }
+        assert!(sort_index("name").is_err());
     }
 
     #[test]

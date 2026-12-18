@@ -31,7 +31,9 @@ src/
   提供方查询版本，不做跨平台 id 映射。
 - 平台差异只出现在 `provider/` 的实现里；对外统一用 `model.rs` 的类型。平台项目页链接、
   版本详情页链接（`Provider::version_page_url`）、内容类型映射、分页和排序都由实现自己
-  处理。
+  处理。排序项由 `Provider::sorts` 返回字符串 id + 中文展示名，第一项是该平台的默认排序；
+  `SearchQuery::sort` 传排序 id。Modrinth 提供相关度（默认）/ 下载量 / 最近更新 / 最新发布，
+  CurseForge 提供热门（默认）/ 精选 / 最近更新 / 名称 / 下载量。
 - CurseForge 需要 API key：编译时读取 `DMCL_CURSEFORGE_API_KEY` 作为内置值，调用方也可以
   传入自定义 key；没有可用的 key 时不应把 CurseForge 注册进 `Providers`。识别用 Murmur2
   指纹（去掉空白字节、seed 1，按 u32 的小写十六进制与平台交换）。
@@ -61,7 +63,7 @@ src/
 - 项目摘要带平台类别 (`Category`) 和支持的加载器 (`LoaderTag`)，都同时携带 id 与展示名：
   Modrinth 从搜索命中的 `categories` 按已知类别表拆出类别与加载器 id，类别映射为中文展示名，
   未知标签按加载器 id 原样保留；项目详情直接读 `loaders`。CurseForge 的类别保留数字类别 id
-  并把接口返回的英文 `name` 映射成中文，加载器读 `latestFilesIndexes` 的 `modLoaderType`，
+  并把接口返回的英文 `name` 映射成中文，加载器读 `latestFilesIndexes` 的 `modLoader`，
   生成小写加载器 id。
 - `Provider::game_versions` 返回项目支持的 Minecraft 游戏版本列表：Modrinth 读项目详情的
   `game_versions`，CurseForge 读 `latestFilesIndexes` 里的 `gameVersion`。版本列表只用于
