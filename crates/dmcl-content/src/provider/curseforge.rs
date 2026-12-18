@@ -321,7 +321,7 @@ impl Provider for CurseForge {
                 .await?;
             for hit in found.data.exact_matches {
                 out.push(HashMatch {
-                    hash: format!("{:08x}", hit.id),
+                    hash: format!("{:08x}", hit.file.file_fingerprint),
                     version: identified(hit.file),
                 });
             }
@@ -880,6 +880,9 @@ struct WireFile {
     file_length: u64,
     #[serde(default)]
     download_url: Option<String>,
+    /// 文件 Murmur2 指纹；`exactMatches[].id` 是项目 id，不是指纹。
+    #[serde(default)]
+    file_fingerprint: u32,
     #[serde(default)]
     game_versions: Vec<String>,
     #[serde(default)]
@@ -910,8 +913,6 @@ struct WireFingerprints {
 
 #[derive(Deserialize)]
 struct WireFingerprintMatch {
-    /// 指纹本身。
-    id: u32,
     file: WireFile,
 }
 
@@ -931,6 +932,7 @@ mod tests {
             file_date: Some("2024-05-01T00:00:00Z".to_string()),
             file_length: 123,
             download_url: Some("https://example.com/example.jar".to_string()),
+            file_fingerprint: 0x80b2_5095,
             game_versions: vec!["1.20.1".to_string(), "Fabric".to_string()],
             hashes: vec![
                 WireHash {
@@ -962,6 +964,17 @@ mod tests {
         assert_eq!(version.relations[0].project.id, "9");
         assert_eq!(version.relations[0].kind, RelationKind::Required);
         assert_eq!(version.primary_file().unwrap().sha1.as_deref(), Some("aa"));
+    }
+
+    #[test]
+    fn fingerprint_match_uses_file_fingerprint_instead_of_mod_id() {
+        let found: Envelope<WireFingerprints> = serde_json::from_str(
+            r#"{"data":{"exactMatches":[{"id":227639,"file":{"id":7797302,"modId":227639,"fileName":"twilightforest.jar","fileFingerprint":2159169685}}]}}"#,
+        )
+        .unwrap();
+        let hit = found.data.exact_matches.into_iter().next().unwrap();
+        assert_eq!(format!("{:08x}", hit.file.file_fingerprint), "80b25095");
+        assert_eq!(identified(hit.file).project.id, "227639");
     }
 
     #[test]
