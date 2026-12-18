@@ -21,6 +21,7 @@ use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
 use crate::gui::gtk4::pages::settings::common::{
     details_arch_text, details_title, drag_list, java_summary, JavaProbeCache,
 };
+use crate::gui::gtk4::DIALOG_PADDING;
 
 /// 搜索按钮的常态标题。
 const SEARCH_TITLE: &str = "搜索已安装的 Java";
@@ -555,9 +556,9 @@ fn show(
                     set_visible: false,
                     set_xalign: 0.0,
                     set_wrap: true,
-                    set_margin_start: 18,
-                    set_margin_end: 18,
-                    set_margin_bottom: 18,
+                    set_margin_start: DIALOG_PADDING,
+                    set_margin_end: DIALOG_PADDING,
+                    set_margin_bottom: DIALOG_PADDING,
                 },
             },
         }

@@ -132,7 +132,7 @@ relm4 约定）。
 ## 构建
 
 需要 stable Rust **1.95** 或更新。图形界面由 cargo feature `gtk4` 门控，默认不编译；只构建
-命令行用 `cargo build --release`。图形界面需要 GTK ≥ 4.22 与 libadwaita ≥ 1.9。
+命令行用 `cargo build --release`。图形界面需要 GTK ≥ 4.24 与 libadwaita ≥ 1.10。
 
 依赖安装：
 

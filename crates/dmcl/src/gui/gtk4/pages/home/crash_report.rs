@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::gui::gtk4::DIALOG_PADDING;
 use anyhow::{Context, Result};
 use relm4::adw;
 use relm4::adw::prelude::*;
@@ -69,17 +70,17 @@ pub(crate) fn show(
                     set_orientation: gtk::Orientation::Vertical,
                     set_vexpand: true,
                     set_margin_top: 12,
-                    set_margin_start: 18,
-                    set_margin_end: 18,
+                    set_margin_start: DIALOG_PADDING,
+                    set_margin_end: DIALOG_PADDING,
                 },
 
                 append = &gtk::Box {
                     set_orientation: gtk::Orientation::Horizontal,
                     set_halign: gtk::Align::End,
                     set_margin_top: 12,
-                    set_margin_bottom: 12,
-                    set_margin_start: 12,
-                    set_margin_end: 12,
+                    set_margin_bottom: DIALOG_PADDING,
+                    set_margin_start: DIALOG_PADDING,
+                    set_margin_end: DIALOG_PADDING,
 
                     append: export_button = &gtk::Button {
                         set_label: "导出崩溃日志…",

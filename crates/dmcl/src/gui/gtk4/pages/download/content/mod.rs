@@ -1,0 +1,1480 @@
+//! 通用内容下载页：在线搜索项目、查看详情并解析依赖加入待下载列表。
+//!
+//! 页面按内容类型与目标安装目录构造；游戏版本、加载器由调用方传入默认值，用户可在顶部
+//! 检索选项里修改。详情对话框只取版本列表做展示和选择，点击下载项时再单独取完整版本并
+//! 递归解析 Required 依赖。
+
+mod confirm;
+mod detail;
+mod pending;
+mod resolve;
+mod versions;
+
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use relm4::adw;
+use relm4::adw::prelude::*;
+use relm4::gtk;
+use relm4::gtk::glib;
+use relm4::prelude::*;
+
+use dmcl_content::provider::curseforge::{CurseForge, CURSEFORGE_API_KEY};
+use dmcl_content::provider::modrinth::Modrinth;
+use dmcl_content::provider::Provider;
+use dmcl_content::{
+    Category, ContentType, Loader, LoaderTag, ProjectSummary, ProviderId, Providers, SearchPage,
+    SearchQuery, Sort,
+};
+use dmcl_mcmeta::source::McMetaSource;
+use dmcl_mirror::Source;
+
+use crate::gui::gtk4::app::page_host::{Page, PageInit, TabTitle};
+use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
+use crate::gui::gtk4::widgets::content_list::{
+    ContentList, ContentListEntry, ContentListInit, ContentListItem, ContentListMsg, ContentListOut,
+};
+use crate::gui::gtk4::widgets::online_icon::{icon_cache, IconCache};
+
+use detail::{DetailDialog, DetailInit, DetailOut};
+use pending::{PendingDialog, PendingInit, PendingMsg, PendingOut};
+use resolve::{add_with_dependencies, download_items, download_task, PendingItem};
+
+/// 搜索每页条数。
+const SEARCH_LIMIT: u32 = 40;
+
+pub(crate) const CSS: &str = "\
+.dmcl-content-download-fab { min-width: 48px; min-height: 48px; border-radius: 9999px; \
+box-shadow: 0 2px 8px 0 rgba(0, 0, 0, 0.24); }\
+.dmcl-content-loading-more { padding: 6px 12px; border-radius: 9999px; \
+background-color: @card_bg_color; color: @card_fg_color; \
+box-shadow: 0 1px 4px 0 rgba(0, 0, 0, 0.12); }\
+.dmcl-content-filter-row { padding: 8px 0; }\
+.dmcl-content-filter-cell { padding: 2px 10px; }\
+.dmcl-content-filter-title { color: color-mix(in srgb, currentColor 62%, transparent); \
+font-size: 0.9em; }\
+.dmcl-channel-icon { min-width: 20px; min-height: 20px; padding: 2px; border: 2px solid currentColor; \
+border-radius: 9999px; font-weight: 700; font-size: 0.72em; }\
+.dmcl-channel-release { color: #2ec27e; }\
+.dmcl-channel-beta { color: #e66100; }\
+.dmcl-channel-alpha { color: #e01b24; }";
+
+/// 内容下载页的构造参数。
+pub(crate) struct ContentDownloadArgs {
+    /// 所属实例名；显示在下载页标签标题里。
+    pub instance_name: String,
+    /// 内容安装目录（如 `.../mods`）。
+    pub install_dir: PathBuf,
+    pub kind: ContentType,
+    /// 默认检索游戏版本。
+    pub game_version: Option<String>,
+    /// 默认检索加载器；仅模组页使用。
+    pub loader: Option<Loader>,
+    /// 关闭标签前是否需要确认：有待下载项或正在解析依赖时置 true。
+    pub pending_dirty: Rc<Cell<bool>>,
+}
+
+pub(crate) struct ContentDownloadPage {
+    shell: Rc<Shell>,
+    config: ConfigRef,
+    page_toast: PageToast,
+    window: gtk::Window,
+    tab: TabTitle,
+    instance_name: String,
+    install_dir: PathBuf,
+    kind: ContentType,
+    source: Source,
+    providers: Arc<Providers>,
+    provider_ids: Vec<ProviderId>,
+
+    // 检索条件。
+    provider: ProviderId,
+    game_version_options: Vec<Option<String>>,
+    game_version: Option<String>,
+    categories: Vec<Option<Category>>,
+    category: Option<String>,
+    loader_options: Vec<Option<LoaderTag>>,
+    loader: Option<String>,
+    sort: Sort,
+    text: String,
+
+    // 检索控件（用 syncing 屏蔽程序更新选项时的信号）。
+    syncing: Rc<Cell<bool>>,
+    provider_dropdown: gtk::DropDown,
+    game_version_dropdown: gtk::DropDown,
+    category_dropdown: gtk::DropDown,
+    sort_dropdown: gtk::DropDown,
+    loader_dropdown: gtk::DropDown,
+    name_entry: gtk::SearchEntry,
+    options_gen: u64,
+
+    // 搜索结果。
+    search_gen: u64,
+    search_state: SearchState,
+    error: Option<String>,
+    results: Vec<ProjectSummary>,
+    total: Option<u64>,
+    has_more: bool,
+    loading_more: bool,
+    list: Controller<ContentList>,
+    icons: IconCache,
+
+    // 详情 / 待下载列表。
+    detail_dialog: Option<Controller<DetailDialog>>,
+    pending_dialog: Option<Controller<PendingDialog>>,
+    pending: Vec<PendingItem>,
+    pending_busy: bool,
+    pending_dirty: Rc<Cell<bool>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchState {
+    Loading,
+    Ready,
+    Empty,
+    Failed,
+}
+
+impl SearchState {
+    fn stack_page(self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Ready => "list",
+            Self::Empty => "empty",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum ContentMsg {
+    Search,
+    LoadMore,
+    SearchLoaded {
+        gen: u64,
+        result: Result<SearchPage, String>,
+        append: bool,
+    },
+    RowOpen(usize),
+    GameVersionsLoaded(Result<Vec<String>, String>),
+    ProviderOptionsLoaded {
+        gen: u64,
+        provider: ProviderId,
+        result: Result<(Vec<Category>, Vec<LoaderTag>), String>,
+    },
+    ProviderSelected(u32),
+    GameVersionSelected(u32),
+    CategorySelected(u32),
+    SortSelected(u32),
+    LoaderSelected(u32),
+    NameChanged(String),
+    SetInstance {
+        name: String,
+        install_dir: Option<PathBuf>,
+    },
+    DetailOut(DetailOut),
+    AddResolved {
+        result: Result<(Vec<PendingItem>, usize), String>,
+    },
+    FabClicked,
+    PendingOut(PendingOut),
+}
+
+#[relm4::component(pub(crate))]
+impl SimpleComponent for ContentDownloadPage {
+    type Init = PageInit<(Rc<Shell>, adw::ApplicationWindow, ContentDownloadArgs)>;
+    type Input = ContentMsg;
+    type Output = ();
+
+    view! {
+        gtk::Overlay {
+            gtk::ScrolledWindow {
+                set_hscrollbar_policy: gtk::PolicyType::Never,
+                set_vexpand: true,
+
+                gtk::Box {
+                    set_orientation: gtk::Orientation::Vertical,
+                    set_spacing: 12,
+                    set_margin_top: 24,
+                    set_margin_bottom: 96,
+                    set_margin_start: 32,
+                    set_margin_end: 32,
+
+                    gtk::ListBox {
+                        add_css_class: "boxed-list",
+                        set_selection_mode: gtk::SelectionMode::None,
+
+                        gtk::ListBoxRow {
+                            set_activatable: false,
+                            set_selectable: false,
+
+                            gtk::Box {
+                                add_css_class: "dmcl-content-filter-row",
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_homogeneous: true,
+
+                                gtk::Box {
+                                    add_css_class: "dmcl-content-filter-cell",
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 10,
+                                    set_hexpand: true,
+
+                                    gtk::Label {
+                                        set_label: "下载源",
+                                        set_valign: gtk::Align::Center,
+                                        add_css_class: "dmcl-content-filter-title",
+                                    },
+
+                                    #[local_ref]
+                                    provider_dropdown -> gtk::DropDown {},
+                                },
+
+                                gtk::Box {
+                                    add_css_class: "dmcl-content-filter-cell",
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 10,
+                                    set_hexpand: true,
+
+                                    gtk::Label {
+                                        set_label: "游戏版本",
+                                        set_valign: gtk::Align::Center,
+                                        add_css_class: "dmcl-content-filter-title",
+                                    },
+
+                                    #[local_ref]
+                                    game_version_dropdown -> gtk::DropDown {},
+                                },
+
+                                gtk::Box {
+                                    add_css_class: "dmcl-content-filter-cell",
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 10,
+                                    set_hexpand: true,
+
+                                    gtk::Label {
+                                        set_label: "类别",
+                                        set_valign: gtk::Align::Center,
+                                        add_css_class: "dmcl-content-filter-title",
+                                    },
+
+                                    #[local_ref]
+                                    category_dropdown -> gtk::DropDown {},
+                                },
+
+                                gtk::Box {
+                                    add_css_class: "dmcl-content-filter-cell",
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 10,
+                                    set_hexpand: true,
+                                    #[watch]
+                                    set_visible: model.kind == ContentType::Mod,
+
+                                    gtk::Label {
+                                        set_label: "加载器",
+                                        set_valign: gtk::Align::Center,
+                                        add_css_class: "dmcl-content-filter-title",
+                                    },
+
+                                    #[local_ref]
+                                    loader_dropdown -> gtk::DropDown {},
+                                },
+                            },
+                        },
+
+                        gtk::ListBoxRow {
+                            set_activatable: false,
+                            set_selectable: false,
+
+                            gtk::Box {
+                                add_css_class: "dmcl-content-filter-row",
+                                set_orientation: gtk::Orientation::Horizontal,
+
+                                gtk::Box {
+                                    add_css_class: "dmcl-content-filter-cell",
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 10,
+
+                                    gtk::Label {
+                                        set_label: "排序",
+                                        set_valign: gtk::Align::Center,
+                                        add_css_class: "dmcl-content-filter-title",
+                                    },
+
+                                    #[local_ref]
+                                    sort_dropdown -> gtk::DropDown {},
+                                },
+
+                                gtk::Box {
+                                    add_css_class: "dmcl-content-filter-cell",
+                                    set_orientation: gtk::Orientation::Horizontal,
+                                    set_spacing: 10,
+                                    set_hexpand: true,
+
+                                    gtk::Label {
+                                        set_label: "名称",
+                                        set_valign: gtk::Align::Center,
+                                        add_css_class: "dmcl-content-filter-title",
+                                    },
+
+                                    gtk::Box {
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 8,
+                                        set_hexpand: true,
+
+                                        #[local_ref]
+                                        name_entry -> gtk::SearchEntry {
+                                            set_hexpand: true,
+                                        },
+
+                                        gtk::Button::with_label("搜索") {
+                                            add_css_class: "suggested-action",
+                                            set_valign: gtk::Align::Center,
+                                            connect_clicked[sender] => move |_| {
+                                                sender.input(ContentMsg::Search);
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+
+                    gtk::Stack {
+                        set_vexpand: true,
+
+                        add_named[Some("loading")] = &gtk::Box {
+                            set_orientation: gtk::Orientation::Horizontal,
+                            set_spacing: 8,
+                            set_halign: gtk::Align::Center,
+                            set_valign: gtk::Align::Center,
+                            set_height_request: 120,
+
+                            adw::Spinner {
+                                set_valign: gtk::Align::Center,
+                            },
+
+                            gtk::Label {
+                                add_css_class: "dim-label",
+                                set_label: "正在搜索…",
+                            },
+                        },
+
+                        add_named[Some("empty")] = &adw::StatusPage {
+                            set_icon_name: Some("edit-find-symbolic"),
+                            set_title: "没有找到内容",
+                            set_description: Some("可以换个名称或放宽检索条件后再试。"),
+                        },
+
+                        add_named[Some("failed")] = &adw::StatusPage {
+                            set_icon_name: Some("dialog-error-symbolic"),
+                            set_title: "搜索失败",
+                            #[watch]
+                            set_description: model.error.as_deref(),
+                        },
+
+                        add_named[Some("list")] = &gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+
+                            #[local_ref]
+                            list_group -> adw::PreferencesGroup {},
+                        },
+
+                        #[watch]
+                        set_visible_child_name: model.search_state.stack_page(),
+                    },
+                },
+            },
+
+            add_overlay = &gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 8,
+                set_halign: gtk::Align::Center,
+                set_valign: gtk::Align::End,
+                set_margin_bottom: 20,
+                add_css_class: "dmcl-content-loading-more",
+                #[watch]
+                set_visible: model.loading_more,
+
+                adw::Spinner {
+                    set_valign: gtk::Align::Center,
+                },
+
+                gtk::Label {
+                    add_css_class: "dim-label",
+                    set_label: "正在加载更多…",
+                },
+            },
+
+            add_overlay = &gtk::Button {
+                set_icon_name: "folder-download-symbolic",
+                set_tooltip_text: Some("待下载列表"),
+                set_halign: gtk::Align::End,
+                set_valign: gtk::Align::End,
+                set_margin_end: 24,
+                set_margin_bottom: 24,
+                add_css_class: "circular",
+                add_css_class: "suggested-action",
+                add_css_class: "dmcl-content-download-fab",
+                #[watch]
+                set_visible: !model.pending.is_empty() || model.pending_busy,
+                connect_clicked[sender] => move |_| {
+                    sender.input(ContentMsg::FabClicked);
+                },
+            },
+        }
+    }
+
+    fn init(
+        init: Self::Init,
+        root_widget: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let PageInit {
+            tab,
+            args: (shell, app_window, args),
+        } = init;
+        let ContentDownloadArgs {
+            instance_name,
+            install_dir,
+            kind,
+            game_version,
+            loader,
+            pending_dirty,
+        } = args;
+        let window: gtk::Window = app_window.upcast();
+        let page_toast = PageToast::new(&root_widget);
+        let config = config_store::store().config();
+        let source = config.read().download_source();
+
+        let (providers, provider_ids) = content_providers(&source);
+        let provider = provider_ids[0];
+
+        let syncing = Rc::new(Cell::new(false));
+
+        let provider_labels: Vec<String> = provider_ids
+            .iter()
+            .map(|id| id.display_name().to_string())
+            .collect();
+        let provider_dropdown = filter_dropdown(
+            &provider_labels,
+            0,
+            &sender,
+            &syncing,
+            ContentMsg::ProviderSelected,
+            false,
+        );
+
+        let mut game_version_options = vec![None];
+        if let Some(version) = &game_version {
+            game_version_options.push(Some(version.clone()));
+        }
+        let game_version_labels: Vec<String> = game_version_options
+            .iter()
+            .map(|value| game_version_label(value.as_deref()))
+            .collect();
+        let game_version_selected = game_version_options
+            .iter()
+            .position(|value| *value == game_version)
+            .unwrap_or(0) as u32;
+        let game_version_dropdown = filter_dropdown(
+            &game_version_labels,
+            game_version_selected,
+            &sender,
+            &syncing,
+            ContentMsg::GameVersionSelected,
+            true,
+        );
+
+        let category_dropdown = filter_dropdown(
+            &["全部".to_string()],
+            0,
+            &sender,
+            &syncing,
+            ContentMsg::CategorySelected,
+            true,
+        );
+
+        let sort_dropdown = filter_dropdown(
+            &[
+                "相关度".to_string(),
+                "下载量".to_string(),
+                "最近更新".to_string(),
+                "名称".to_string(),
+            ],
+            0,
+            &sender,
+            &syncing,
+            ContentMsg::SortSelected,
+            false,
+        );
+        // 排序格按内容取宽，把第二行剩余空间留给名称搜索。
+        sort_dropdown.set_hexpand(false);
+
+        let default_loader_tag = if kind == ContentType::Mod {
+            loader.map(LoaderTag::from)
+        } else {
+            None
+        };
+        let loader = default_loader_tag.as_ref().map(|tag| tag.id.clone());
+        let loader_options = if kind == ContentType::Mod {
+            let mut options = vec![None];
+            if let Some(tag) = default_loader_tag {
+                options.push(Some(tag));
+            }
+            options
+        } else {
+            vec![None]
+        };
+        let loader_labels: Vec<String> = loader_options
+            .iter()
+            .map(|value| loader_label(value.as_ref()))
+            .collect();
+        let loader_selected = loader_options
+            .iter()
+            .position(|value| {
+                value
+                    .as_ref()
+                    .is_some_and(|tag| Some(&tag.id) == loader.as_ref())
+            })
+            .unwrap_or(0) as u32;
+        let loader_dropdown = filter_dropdown(
+            &loader_labels,
+            loader_selected,
+            &sender,
+            &syncing,
+            ContentMsg::LoaderSelected,
+            true,
+        );
+
+        let name_entry = gtk::SearchEntry::builder().placeholder_text("名称").build();
+        name_entry.connect_search_changed({
+            let sender = sender.clone();
+            move |entry| {
+                sender.input(ContentMsg::NameChanged(entry.text().to_string()));
+            }
+        });
+        name_entry.connect_activate({
+            let sender = sender.clone();
+            move |_| {
+                sender.input(ContentMsg::Search);
+            }
+        });
+
+        let icons = icon_cache();
+        let concurrency = config.read().download.max_connections.max(1);
+        let list = ContentList::builder()
+            .launch(ContentListInit {
+                activatable: true,
+                source: source.clone(),
+                icons: Arc::clone(&icons),
+                concurrency,
+            })
+            .forward(sender.input_sender(), |out| match out {
+                ContentListOut::Activated(index) => ContentMsg::RowOpen(index),
+                ContentListOut::NearEnd => ContentMsg::LoadMore,
+            });
+
+        let mut model = ContentDownloadPage {
+            shell,
+            config,
+            page_toast,
+            window,
+            tab,
+            instance_name,
+            install_dir,
+            kind,
+            source: source.clone(),
+            providers: Arc::clone(&providers),
+            provider_ids,
+            provider,
+            game_version_options,
+            game_version,
+            categories: vec![None],
+            category: None,
+            loader_options,
+            loader,
+            sort: Sort::Relevance,
+            text: String::new(),
+            syncing,
+            provider_dropdown,
+            game_version_dropdown,
+            category_dropdown,
+            sort_dropdown,
+            loader_dropdown,
+            name_entry,
+            options_gen: 0,
+            search_gen: 0,
+            search_state: SearchState::Loading,
+            error: None,
+            results: Vec::new(),
+            total: None,
+            has_more: false,
+            loading_more: false,
+            list,
+            icons,
+            detail_dialog: None,
+            pending_dialog: None,
+            pending: Vec::new(),
+            pending_busy: false,
+            pending_dirty,
+        };
+        model
+            .tab
+            .set_title(&download_tab_title(model.kind, &model.instance_name));
+
+        let provider_dropdown = model.provider_dropdown.clone();
+        let game_version_dropdown = model.game_version_dropdown.clone();
+        let category_dropdown = model.category_dropdown.clone();
+        let sort_dropdown = model.sort_dropdown.clone();
+        let loader_dropdown = model.loader_dropdown.clone();
+        let name_entry = model.name_entry.clone();
+        let list_group = model.list.widget().clone();
+        let widgets = view_output!();
+
+        // 游戏版本清单与当前下载源的类别 / 加载器并行加载。
+        load_game_versions(source, sender.clone());
+        model.load_provider_options(&sender);
+        sender.input(ContentMsg::Search);
+
+        ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+        match message {
+            ContentMsg::Search => self.start_search(&sender),
+            ContentMsg::LoadMore => self.load_more(&sender),
+            ContentMsg::SearchLoaded {
+                gen,
+                result,
+                append,
+            } => {
+                if gen != self.search_gen {
+                    return;
+                }
+                if append {
+                    self.loading_more = false;
+                    match result {
+                        Ok(page) => {
+                            let new_items = page.items;
+                            let received = new_items.len();
+                            if let Some(total) = page.total {
+                                self.total = Some(total);
+                            }
+                            let entries = new_items
+                                .iter()
+                                .map(|summary| content_list_entry(summary, self.kind))
+                                .collect();
+                            self.results.extend(new_items);
+                            self.has_more = page_has_more(self.total, self.results.len(), received);
+                            self.error = None;
+                            self.update_results_title();
+                            let _ = self
+                                .list
+                                .sender()
+                                .send(ContentListMsg::AppendItems(entries));
+                        }
+                        Err(err) => {
+                            self.update_results_title();
+                            self.shell
+                                .page_toast(&self.page_toast, &format!("加载更多失败：{err}"));
+                        }
+                    }
+                    return;
+                }
+                match result {
+                    Ok(page) if page.items.is_empty() => {
+                        self.search_state = SearchState::Empty;
+                        self.error = None;
+                        self.results.clear();
+                        self.total = page.total;
+                        self.has_more = false;
+                        self.list.widget().set_title("");
+                        let _ = self
+                            .list
+                            .sender()
+                            .send(ContentListMsg::SetItems(Vec::new()));
+                    }
+                    Ok(page) => {
+                        let received = page.items.len();
+                        self.search_state = SearchState::Ready;
+                        self.error = None;
+                        self.results = page.items;
+                        self.total = page.total;
+                        self.has_more = page_has_more(self.total, self.results.len(), received);
+                        self.update_results_title();
+                        let entries = self
+                            .results
+                            .iter()
+                            .map(|summary| content_list_entry(summary, self.kind))
+                            .collect();
+                        let _ = self.list.sender().send(ContentListMsg::SetItems(entries));
+                    }
+                    Err(err) => {
+                        self.search_state = SearchState::Failed;
+                        self.error = Some(glib::markup_escape_text(&err).to_string());
+                        self.results.clear();
+                        self.total = None;
+                        self.has_more = false;
+                        self.list.widget().set_title("");
+                        let _ = self
+                            .list
+                            .sender()
+                            .send(ContentListMsg::SetItems(Vec::new()));
+                    }
+                }
+            }
+            ContentMsg::RowOpen(index) => {
+                let Some(summary) = self.results.get(index).cloned() else {
+                    return;
+                };
+                let loader = if self.kind == ContentType::Mod {
+                    self.loader.clone()
+                } else {
+                    None
+                };
+                let controller = DetailDialog::builder()
+                    .launch(DetailInit {
+                        window: self.window.clone(),
+                        summary,
+                        providers: Arc::clone(&self.providers),
+                        source: self.source.clone(),
+                        icons: Arc::clone(&self.icons),
+                        game_version: self.game_version.clone(),
+                        loader,
+                        kind: self.kind,
+                    })
+                    .forward(sender.input_sender(), ContentMsg::DetailOut);
+                self.detail_dialog = Some(controller);
+            }
+            ContentMsg::GameVersionsLoaded(Ok(versions)) => {
+                let current = self.game_version.clone();
+                let mut options = vec![None];
+                for version in versions {
+                    if !options.contains(&Some(version.clone())) {
+                        options.push(Some(version));
+                    }
+                }
+                if let Some(current) = &current {
+                    if !options
+                        .iter()
+                        .any(|value| value.as_deref() == Some(current.as_str()))
+                    {
+                        options.push(Some(current.clone()));
+                    }
+                }
+                self.game_version_options = options;
+                self.sync_game_version_dropdown();
+            }
+            ContentMsg::GameVersionsLoaded(Err(err)) => {
+                self.shell
+                    .page_toast(&self.page_toast, &format!("获取游戏版本失败：{err}"));
+            }
+            ContentMsg::ProviderOptionsLoaded {
+                gen,
+                provider,
+                result,
+            } => {
+                if gen != self.options_gen || provider != self.provider {
+                    return;
+                }
+                match result {
+                    Ok((categories, loaders)) => {
+                        self.categories = std::iter::once(None)
+                            .chain(categories.into_iter().map(Some))
+                            .collect();
+                        if let Some(selected) = &self.category {
+                            if !self
+                                .categories
+                                .iter()
+                                .any(|item| item.as_ref().is_some_and(|c| &c.id == selected))
+                            {
+                                self.category = None;
+                            }
+                        }
+                        self.sync_category_dropdown();
+                        if self.kind == ContentType::Mod {
+                            let mut options: Vec<Option<LoaderTag>> = vec![None];
+                            for loader in loaders {
+                                if !options
+                                    .iter()
+                                    .flatten()
+                                    .any(|existing| existing.id == loader.id)
+                                {
+                                    options.push(Some(loader));
+                                }
+                            }
+                            if let Some(current) = &self.loader {
+                                if !options
+                                    .iter()
+                                    .flatten()
+                                    .any(|existing| existing.id == *current)
+                                {
+                                    options.push(Some(LoaderTag::new(
+                                        current.clone(),
+                                        current.clone(),
+                                    )));
+                                }
+                            }
+                            self.loader_options = options;
+                            self.sync_loader_dropdown();
+                        }
+                    }
+                    Err(err) => {
+                        self.shell
+                            .page_toast(&self.page_toast, &format!("获取检索选项失败：{err}"));
+                    }
+                }
+            }
+            ContentMsg::ProviderSelected(index) => {
+                let Some(provider) = self.provider_ids.get(index as usize).copied() else {
+                    return;
+                };
+                if provider == self.provider {
+                    return;
+                }
+                self.provider = provider;
+                self.category = None;
+                self.categories = vec![None];
+                self.sync_category_dropdown();
+                self.load_provider_options(&sender);
+                self.start_search(&sender);
+            }
+            ContentMsg::GameVersionSelected(index) => {
+                self.game_version = self
+                    .game_version_options
+                    .get(index as usize)
+                    .cloned()
+                    .flatten();
+                self.start_search(&sender);
+            }
+            ContentMsg::CategorySelected(index) => {
+                self.category = self
+                    .categories
+                    .get(index as usize)
+                    .and_then(|item| item.as_ref())
+                    .map(|category| category.id.clone());
+                self.start_search(&sender);
+            }
+            ContentMsg::SortSelected(index) => {
+                self.sort = match index {
+                    1 => Sort::Downloads,
+                    2 => Sort::Updated,
+                    3 => Sort::Name,
+                    _ => Sort::Relevance,
+                };
+                self.start_search(&sender);
+            }
+            ContentMsg::LoaderSelected(index) => {
+                self.loader = self
+                    .loader_options
+                    .get(index as usize)
+                    .and_then(|option| option.as_ref())
+                    .map(|tag| tag.id.clone());
+                self.start_search(&sender);
+            }
+            ContentMsg::NameChanged(text) => self.text = text,
+            ContentMsg::SetInstance { name, install_dir } => {
+                self.instance_name = name;
+                if let Some(install_dir) = install_dir {
+                    self.install_dir = install_dir;
+                }
+                self.tab
+                    .set_title(&download_tab_title(self.kind, &self.instance_name));
+            }
+            ContentMsg::DetailOut(out) => match out {
+                DetailOut::Chosen {
+                    summary,
+                    version,
+                    optional,
+                } => {
+                    if self.pending_busy {
+                        self.shell
+                            .page_toast(&self.page_toast, "正在解析依赖，请稍候");
+                        return;
+                    }
+                    self.pending_busy = true;
+                    self.sync_close_dirty();
+                    self.set_pending_dialog_loading(true);
+                    let providers = Arc::clone(&self.providers);
+                    let kind = self.kind;
+                    let install_dir = self.install_dir.clone();
+                    let game_version = self.game_version.clone();
+                    let loader = if kind == ContentType::Mod {
+                        self.loader.clone()
+                    } else {
+                        None
+                    };
+                    let mut pending = self.pending.clone();
+                    let previous_count = pending.len();
+                    let sender = sender.clone();
+                    relm4::spawn(async move {
+                        let result: Result<(Vec<PendingItem>, usize), String> = async {
+                            add_with_dependencies(
+                                &providers,
+                                kind,
+                                &install_dir,
+                                game_version.as_deref(),
+                                loader.as_deref(),
+                                &mut pending,
+                                *summary,
+                                *version,
+                                &optional,
+                            )
+                            .await
+                            .map_err(|err| format!("{err:#}"))?;
+                            let added = pending.len().saturating_sub(previous_count);
+                            Ok((pending, added))
+                        }
+                        .await;
+                        let _ = sender
+                            .input_sender()
+                            .send(ContentMsg::AddResolved { result });
+                    });
+                }
+                DetailOut::Closed => self.detail_dialog = None,
+            },
+            ContentMsg::AddResolved { result } => {
+                self.pending_busy = false;
+                match result {
+                    Ok((pending, added)) => {
+                        self.pending = pending;
+                        self.sync_pending_dialog();
+                        self.shell.page_toast(
+                            &self.page_toast,
+                            &format!("已加入 {added} 项，当前共 {} 项待下载", self.pending.len()),
+                        );
+                    }
+                    Err(err) => {
+                        self.sync_pending_dialog();
+                        self.shell
+                            .page_toast(&self.page_toast, &format!("加入待下载列表失败：{err}"));
+                    }
+                }
+                self.sync_close_dirty();
+            }
+            ContentMsg::FabClicked => {
+                if let Some(dialog) = &self.pending_dialog {
+                    dialog.widget().present(Some(&self.window));
+                    return;
+                }
+                let controller = PendingDialog::builder()
+                    .launch(PendingInit {
+                        window: self.window.clone(),
+                        providers: Arc::clone(&self.providers),
+                        pending: self.pending.clone(),
+                        loading: self.pending_busy,
+                        source: self.source.clone(),
+                        icons: Arc::clone(&self.icons),
+                        game_version: self.game_version.clone(),
+                        loader: if self.kind == ContentType::Mod {
+                            self.loader.clone()
+                        } else {
+                            None
+                        },
+                        kind: self.kind,
+                    })
+                    .forward(sender.input_sender(), ContentMsg::PendingOut);
+                self.pending_dialog = Some(controller);
+            }
+            ContentMsg::PendingOut(out) => match out {
+                PendingOut::Remove(index) => {
+                    if index < self.pending.len() {
+                        self.pending.remove(index);
+                        self.sync_pending_dialog();
+                        self.sync_close_dirty();
+                    }
+                }
+                PendingOut::Replace { index, version } => {
+                    if let Some(item) = self.pending.get_mut(index) {
+                        item.version = *version;
+                        self.sync_pending_dialog();
+                    }
+                }
+                PendingOut::Submit => self.submit_downloads(),
+                PendingOut::Closed => self.pending_dialog = None,
+            },
+        }
+    }
+}
+
+impl ContentDownloadPage {
+    fn load_provider_options(&mut self, sender: &ComponentSender<Self>) {
+        self.options_gen += 1;
+        let gen = self.options_gen;
+        let provider_id = self.provider;
+        let kind = self.kind;
+        let providers = Arc::clone(&self.providers);
+        let sender = sender.clone();
+        relm4::spawn(async move {
+            let result = match providers.get(provider_id) {
+                Some(provider) => {
+                    let (categories, loaders) =
+                        tokio::join!(provider.categories(kind), provider.loaders(kind));
+                    match (categories, loaders) {
+                        (Ok(categories), Ok(loaders)) => Ok((categories, loaders)),
+                        (Ok(categories), Err(_)) => Ok((categories, Vec::new())),
+                        (Err(err), _) => Err(format!("{err:#}")),
+                    }
+                }
+                None => Err("未注册该下载源".to_string()),
+            };
+            let _ = sender
+                .input_sender()
+                .send(ContentMsg::ProviderOptionsLoaded {
+                    gen,
+                    provider: provider_id,
+                    result,
+                });
+        });
+    }
+
+    fn sync_game_version_dropdown(&self) {
+        let labels: Vec<String> = self
+            .game_version_options
+            .iter()
+            .map(|value| game_version_label(value.as_deref()))
+            .collect();
+        let selected = self
+            .game_version_options
+            .iter()
+            .position(|value| *value == self.game_version)
+            .unwrap_or(0) as u32;
+        sync_dropdown(
+            &self.game_version_dropdown,
+            &labels,
+            selected,
+            &self.syncing,
+        );
+    }
+
+    fn sync_category_dropdown(&self) {
+        let labels: Vec<String> = self
+            .categories
+            .iter()
+            .map(|category| {
+                category
+                    .as_ref()
+                    .map(|category| category.name.clone())
+                    .unwrap_or_else(|| "全部".to_string())
+            })
+            .collect();
+        let selected = self
+            .categories
+            .iter()
+            .position(|category| {
+                category
+                    .as_ref()
+                    .is_some_and(|category| Some(&category.id) == self.category.as_ref())
+            })
+            .unwrap_or(0) as u32;
+        sync_dropdown(&self.category_dropdown, &labels, selected, &self.syncing);
+    }
+
+    fn sync_loader_dropdown(&self) {
+        let labels: Vec<String> = self
+            .loader_options
+            .iter()
+            .map(|loader| loader_label(loader.as_ref()))
+            .collect();
+        let selected = self
+            .loader_options
+            .iter()
+            .position(|loader| {
+                loader
+                    .as_ref()
+                    .is_some_and(|tag| Some(&tag.id) == self.loader.as_ref())
+            })
+            .unwrap_or(0) as u32;
+        sync_dropdown(&self.loader_dropdown, &labels, selected, &self.syncing);
+    }
+
+    fn search_query(&self, offset: u32) -> SearchQuery {
+        SearchQuery {
+            text: self.text.trim().to_string(),
+            kind: self.kind,
+            game_version: self.game_version.clone(),
+            loader: if self.kind == ContentType::Mod {
+                self.loader.clone()
+            } else {
+                None
+            },
+            category: self.category.clone(),
+            sort: self.sort,
+            offset,
+            limit: SEARCH_LIMIT,
+        }
+    }
+
+    fn update_results_title(&self) {
+        if self.results.is_empty() {
+            self.list.widget().set_title("");
+            return;
+        }
+        let title = match self.total {
+            Some(total) => format!("搜索结果（{total}）"),
+            None => "搜索结果".to_string(),
+        };
+        self.list.widget().set_title(&title);
+    }
+
+    fn start_search(&mut self, sender: &ComponentSender<Self>) {
+        self.search_gen += 1;
+        let gen = self.search_gen;
+        self.search_state = SearchState::Loading;
+        self.error = None;
+        self.results.clear();
+        self.total = None;
+        self.has_more = false;
+        self.loading_more = false;
+        self.list.widget().set_title("");
+        let _ = self
+            .list
+            .sender()
+            .send(ContentListMsg::SetItems(Vec::new()));
+
+        let provider_id = self.provider;
+        let query = self.search_query(0);
+        let providers = Arc::clone(&self.providers);
+        let sender = sender.clone();
+        relm4::spawn(async move {
+            let result = match providers.get(provider_id) {
+                Some(provider) => provider
+                    .search(&query)
+                    .await
+                    .map_err(|err| format!("{err:#}")),
+                None => Err("未注册该下载源".to_string()),
+            };
+            let _ = sender.input_sender().send(ContentMsg::SearchLoaded {
+                gen,
+                result,
+                append: false,
+            });
+        });
+    }
+
+    fn load_more(&mut self, sender: &ComponentSender<Self>) {
+        if self.search_state != SearchState::Ready || self.loading_more || !self.has_more {
+            return;
+        }
+        self.loading_more = true;
+        let gen = self.search_gen;
+        let provider_id = self.provider;
+        let query = self.search_query(self.results.len() as u32);
+        let providers = Arc::clone(&self.providers);
+        let sender = sender.clone();
+        relm4::spawn(async move {
+            let result = match providers.get(provider_id) {
+                Some(provider) => provider
+                    .search(&query)
+                    .await
+                    .map_err(|err| format!("{err:#}")),
+                None => Err("未注册该下载源".to_string()),
+            };
+            let _ = sender.input_sender().send(ContentMsg::SearchLoaded {
+                gen,
+                result,
+                append: true,
+            });
+        });
+    }
+
+    fn sync_pending_dialog(&self) {
+        if let Some(dialog) = &self.pending_dialog {
+            let _ = dialog
+                .sender()
+                .send(PendingMsg::SetItems(self.pending.clone()));
+        }
+    }
+
+    fn sync_close_dirty(&self) {
+        self.pending_dirty
+            .set(!self.pending.is_empty() || self.pending_busy);
+    }
+
+    fn set_pending_dialog_loading(&self, loading: bool) {
+        if let Some(dialog) = &self.pending_dialog {
+            let _ = dialog.sender().send(PendingMsg::SetLoading(loading));
+        }
+    }
+
+    fn submit_downloads(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let (source, game) = {
+            let config = self.config.read();
+            let source = config.download_source();
+            let game = config.game_files_options(source.clone());
+            (source, game)
+        };
+        let items = match download_items(&self.pending, &self.install_dir, &source) {
+            Ok(items) => items,
+            Err(err) => {
+                self.shell
+                    .page_toast(&self.page_toast, &format!("无法提交下载：{err:#}"));
+                return;
+            }
+        };
+        let count = self.pending.len();
+        let task_name = format!("下载 {count} 个{}", content_kind_label(self.kind));
+        let graph = match download_task(game, items, task_name.clone()) {
+            Ok(graph) => graph,
+            Err(err) => {
+                self.shell
+                    .page_toast(&self.page_toast, &format!("无法提交下载：{err:#}"));
+                return;
+            }
+        };
+        let _handle = self.shell.run(task_name, graph);
+        self.pending.clear();
+        self.sync_pending_dialog();
+        self.sync_close_dirty();
+        self.shell.open_tasks();
+        self.shell
+            .page_toast(&self.page_toast, &format!("已提交 {count} 项下载任务"));
+    }
+}
+
+impl Page for ContentDownloadPage {
+    type Args = (Rc<Shell>, adw::ApplicationWindow, ContentDownloadArgs);
+}
+
+fn filter_dropdown(
+    labels: &[String],
+    selected: u32,
+    sender: &ComponentSender<ContentDownloadPage>,
+    syncing: &Rc<Cell<bool>>,
+    map: fn(u32) -> ContentMsg,
+    searchable: bool,
+) -> gtk::DropDown {
+    let dropdown = gtk::DropDown::builder()
+        .model(&string_list(labels))
+        .selected(selected)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .build();
+    if searchable {
+        enable_dropdown_search(&dropdown);
+    }
+    dropdown.connect_selected_notify({
+        let sender = sender.clone();
+        let syncing = Rc::clone(syncing);
+        move |dropdown| {
+            if !syncing.get() {
+                sender.input(map(dropdown.selected()));
+            }
+        }
+    });
+    dropdown
+}
+
+fn sync_dropdown(
+    dropdown: &gtk::DropDown,
+    labels: &[String],
+    selected: u32,
+    syncing: &Rc<Cell<bool>>,
+) {
+    syncing.set(true);
+    dropdown.set_model(Some(&string_list(labels)));
+    dropdown.set_selected(selected);
+    syncing.set(false);
+}
+
+pub(crate) fn content_providers(source: &Source) -> (Arc<Providers>, Vec<ProviderId>) {
+    let mut entries: Vec<(ProviderId, Arc<dyn Provider>)> = vec![(
+        ProviderId::Modrinth,
+        Arc::new(Modrinth::new(source.clone())),
+    )];
+    let mut provider_ids = vec![ProviderId::Modrinth];
+    if let Some(api_key) = CURSEFORGE_API_KEY {
+        entries.push((
+            ProviderId::CurseForge,
+            Arc::new(CurseForge::new(source.clone(), api_key)),
+        ));
+        provider_ids.push(ProviderId::CurseForge);
+    }
+    (Arc::new(Providers::new(entries)), provider_ids)
+}
+
+fn enable_dropdown_search(dropdown: &gtk::DropDown) {
+    let expression = gtk::PropertyExpression::new(
+        gtk::StringObject::static_type(),
+        None::<gtk::Expression>,
+        "string",
+    );
+    dropdown.set_expression(Some(expression));
+    dropdown.set_enable_search(true);
+}
+
+fn load_game_versions(source: Source, sender: ComponentSender<ContentDownloadPage>) {
+    relm4::spawn(async move {
+        let result = source
+            .fetch_version_manifest()
+            .await
+            .map(|manifest| {
+                manifest
+                    .versions
+                    .into_iter()
+                    .map(|entry| entry.id)
+                    .collect()
+            })
+            .map_err(|err| format!("{err:#}"));
+        let _ = sender
+            .input_sender()
+            .send(ContentMsg::GameVersionsLoaded(result));
+    });
+}
+
+fn string_list(labels: &[String]) -> gtk::StringList {
+    let values: Vec<&str> = labels.iter().map(String::as_str).collect();
+    gtk::StringList::new(&values)
+}
+
+fn page_has_more(total: Option<u64>, loaded: usize, received: usize) -> bool {
+    if received == 0 {
+        return false;
+    }
+    match total {
+        Some(total) => (loaded as u64) < total,
+        None => received >= SEARCH_LIMIT as usize,
+    }
+}
+
+pub(crate) fn content_download_label(kind: ContentType) -> &'static str {
+    match kind {
+        ContentType::Mod => "下载模组",
+        ContentType::ResourcePack => "下载资源包",
+        ContentType::ShaderPack => "下载光影包",
+    }
+}
+
+fn download_tab_title(kind: ContentType, instance_name: &str) -> String {
+    let title = content_download_label(kind);
+    if instance_name.is_empty() {
+        title.to_string()
+    } else {
+        format!("{title} · {instance_name}")
+    }
+}
+
+fn game_version_label(version: Option<&str>) -> String {
+    version.unwrap_or("全部").to_string()
+}
+
+fn loader_label(loader: Option<&LoaderTag>) -> String {
+    loader
+        .map(|loader| loader.name.clone())
+        .unwrap_or_else(|| "全部".to_string())
+}
+
+pub(crate) fn content_icon_name(kind: ContentType) -> &'static str {
+    match kind {
+        ContentType::Mod => "application-x-addon-symbolic",
+        ContentType::ResourcePack => "image-x-generic-symbolic",
+        ContentType::ShaderPack => "applications-graphics-symbolic",
+    }
+}
+
+pub(super) fn content_kind_label(kind: ContentType) -> &'static str {
+    match kind {
+        ContentType::Mod => "模组",
+        ContentType::ResourcePack => "资源包",
+        ContentType::ShaderPack => "光影包",
+    }
+}
+
+/// 游戏版本或（模组）加载器选了「全部」时，没有可用的兼容条件，不展示推荐区。
+pub(super) fn allows_recommendations(
+    kind: ContentType,
+    game_version: Option<&str>,
+    loader: Option<&str>,
+) -> bool {
+    game_version.is_some() && (kind != ContentType::Mod || loader.is_some())
+}
+
+fn ordered_loaders(summary: &ProjectSummary, kind: ContentType) -> Vec<&LoaderTag> {
+    let mainstream: &[&str] = match kind {
+        ContentType::Mod => &["fabric", "forge", "neoforge"],
+        ContentType::ShaderPack => &["iris", "optifine"],
+        ContentType::ResourcePack => &[],
+    };
+    let mut ordered: Vec<&LoaderTag> = mainstream
+        .iter()
+        .filter_map(|id| summary.loaders.iter().find(|loader| loader.id == *id))
+        .collect();
+    let mut others: Vec<&LoaderTag> = summary
+        .loaders
+        .iter()
+        .filter(|loader| !ordered.iter().any(|picked| picked.id == loader.id))
+        .collect();
+    others.sort_by(|left, right| left.id.cmp(&right.id));
+    others.dedup_by(|left, right| left.id == right.id);
+    ordered.extend(others);
+    ordered
+}
+
+fn content_list_entry(summary: &ProjectSummary, kind: ContentType) -> ContentListEntry {
+    let loaders = ordered_loaders(summary, kind);
+    let title_suffix = (!summary.categories.is_empty()).then(|| {
+        summary
+            .categories
+            .iter()
+            .map(|category| category.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" / ")
+    });
+    let item = ContentListItem {
+        title: summary.name.clone(),
+        title_suffix,
+        description: summary.description.clone(),
+        badges: loaders.iter().map(|loader| loader.name.clone()).collect(),
+        disabled: false,
+        tooltip: None,
+        icon_name: content_icon_name(kind),
+        icon_url: summary.icon_url.clone(),
+    };
+    ContentListEntry {
+        item,
+        icon: None,
+        icon_digest: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dmcl_content::model::ProjectRef;
+
+    #[test]
+    fn summary_maps_to_shared_list_item() {
+        let summary = ProjectSummary {
+            project: ProjectRef::new(ProviderId::Modrinth, "p"),
+            slug: "sodium".to_string(),
+            page_url: String::new(),
+            name: "Sodium".to_string(),
+            description: "Faster rendering".to_string(),
+            categories: vec![
+                Category::new("optimization", "优化"),
+                Category::new("library", "前置库"),
+            ],
+            loaders: vec![
+                LoaderTag::new("quilt", "Quilt"),
+                LoaderTag::new("paper", "Paper"),
+                LoaderTag::new("neoforge", "NeoForge"),
+                LoaderTag::new("fabric", "Fabric"),
+            ],
+            icon_url: None,
+            kind: ContentType::Mod,
+            downloads: 0,
+        };
+
+        let entry = content_list_entry(&summary, ContentType::Mod);
+        assert_eq!(entry.item.title, "Sodium");
+        assert_eq!(entry.item.title_suffix.as_deref(), Some("优化 / 前置库"));
+        assert_eq!(entry.item.description, "Faster rendering");
+        assert_eq!(entry.item.badges, ["Fabric", "NeoForge", "Paper", "Quilt"]);
+        assert!(!entry.item.disabled);
+    }
+}

@@ -2,6 +2,7 @@
 //!
 //! 目前只有「自定义」一种创建方式；以后新增整合包 / 导入等入口时继续往列表里加行。
 
+use crate::gui::gtk4::DIALOG_PADDING;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
@@ -39,9 +40,9 @@ pub(crate) fn show(
                 set_orientation: gtk::Orientation::Vertical,
                 set_spacing: 12,
                 set_margin_top: 6,
-                set_margin_bottom: 18,
-                set_margin_start: 18,
-                set_margin_end: 18,
+                set_margin_bottom: DIALOG_PADDING,
+                set_margin_start: DIALOG_PADDING,
+                set_margin_end: DIALOG_PADDING,
 
                 append: list = &gtk::ListBox {
                     add_css_class: "boxed-list",

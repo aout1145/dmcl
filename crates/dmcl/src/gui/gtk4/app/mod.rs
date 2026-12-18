@@ -35,14 +35,21 @@ use relm4::gtk;
 use relm4::prelude::*;
 use relm4::Sender;
 
+use dmcl_content::ContentType;
+
 use crate::config::{Config, ConfigError, Gtk4Renderer, LoadedConfig};
 use crate::gui::gtk4::pages::download::common;
+use crate::gui::gtk4::pages::download::content::{
+    ContentDownloadArgs, ContentDownloadPage, ContentMsg as ContentDownloadMsg,
+    CSS as CONTENT_DOWNLOAD_CSS,
+};
 use crate::gui::gtk4::pages::download::custom::CustomPage;
 use crate::gui::gtk4::pages::home::{HomeMsg, HomeOut, HomePage};
 use crate::gui::gtk4::pages::settings::{
-    apply_accent, apply_font_scale, apply_theme, InstanceMsg, InstanceOut, InstancePage,
-    PreferencesMsg, PreferencesPage, APPEARANCE_CSS, CONTENT_CSS,
+    apply_accent, apply_font_scale, apply_theme, effective_game_dir, InstanceMsg, InstanceOut,
+    InstancePage, PreferencesMsg, PreferencesPage, APPEARANCE_CSS,
 };
+use crate::gui::gtk4::widgets::content_list::CSS as CONTENT_LIST_CSS;
 use header::{Header, HeaderMsg, HeaderOut};
 use page_host::{PageHost, PageSlot};
 use setup::{SetupMsg, SetupOut, SetupWizard};
@@ -77,6 +84,30 @@ enum AppMsg {
     CloseRequested,
 }
 
+/// 关闭标签前弹出确认框；确认丢弃后完成关闭。
+fn confirm_close(
+    view: &adw::TabView,
+    page: &adw::TabPage,
+    window: &impl IsA<gtk::Widget>,
+    heading: &str,
+    body: &str,
+    discard_label: &str,
+) {
+    let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+    dialog.add_response("cancel", "取消");
+    dialog.add_response("discard", discard_label);
+    dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    let view = view.clone();
+    let page = page.clone();
+    dialog.connect_response(None, move |dialog, response| {
+        view.close_page_finish(&page, response == "discard");
+        dialog.close();
+    });
+    dialog.present(Some(window));
+}
+
 /// 一个 root 的常驻主页。`name` 是创建时的 root 名字，用来和配置对齐。
 struct HomeSlot {
     name: String,
@@ -89,6 +120,15 @@ struct InstanceTab {
     dirty: Rc<Cell<bool>>,
 }
 
+/// 一个已打开的内容下载标签；按 `(root, 实例名, 内容类型)` 固定复用。
+struct ContentTab {
+    tab: adw::TabPage,
+    pending_dirty: Rc<Cell<bool>>,
+}
+
+type ContentTabKey = (String, String, ContentType);
+type ContentTabs = Rc<RefCell<HashMap<ContentTabKey, ContentTab>>>;
+
 struct AppModel {
     // 子组件靠持有 Controller 存活。
     _tasks: Controller<TaskCenter>,
@@ -99,6 +139,8 @@ struct AppModel {
     page_host: Rc<PageHost>,
     /// 已打开的实例设置页，键是 `(root 名字, 实例名)`，用来聚焦同一个实例而不是重复开标签。
     instance_tabs: Rc<RefCell<HashMap<(String, String), InstanceTab>>>,
+    /// 已打开的内容下载页，按 `(root 名字, 实例名, 内容类型)` 固定复用。
+    content_tabs: ContentTabs,
     /// 所有 root 的主页；关闭标签只清空槽位的标签句柄，组件继续存活。
     homes: Vec<HomeSlot>,
     /// 首选项：常驻页面，最多一个标签。
@@ -288,38 +330,45 @@ impl SimpleComponent for AppModel {
             });
         }
         let instance_tabs = Rc::new(RefCell::new(HashMap::<(String, String), InstanceTab>::new()));
+        let content_tabs: ContentTabs = Rc::new(RefCell::new(HashMap::new()));
         {
             let tabs = Rc::clone(&instance_tabs);
+            let content = Rc::clone(&content_tabs);
             let window = root.clone();
             tab_view.connect_close_page(move |view, page| {
-                let dirty = tabs
+                let instance_dirty = tabs
                     .borrow()
                     .values()
                     .find(|entry| &entry.tab == page)
-                    .map(|entry| Rc::clone(&entry.dirty));
-                let Some(dirty) = dirty else {
-                    return gtk::glib::Propagation::Proceed;
-                };
-                if !dirty.get() {
-                    return gtk::glib::Propagation::Proceed;
+                    .is_some_and(|entry| entry.dirty.get());
+                if instance_dirty {
+                    confirm_close(
+                        view,
+                        page,
+                        &window,
+                        "放弃未应用的更改？",
+                        "补丁或加载器更改尚未应用，关闭标签后会丢失。",
+                        "放弃更改",
+                    );
+                    return gtk::glib::Propagation::Stop;
                 }
-                let dialog = adw::AlertDialog::new(
-                    Some("放弃未应用的更改？"),
-                    Some("补丁或加载器更改尚未应用，关闭标签后会丢失。"),
-                );
-                dialog.add_response("cancel", "取消");
-                dialog.add_response("discard", "放弃更改");
-                dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-                dialog.set_default_response(Some("cancel"));
-                dialog.set_close_response("cancel");
-                let view = view.clone();
-                let page = page.clone();
-                dialog.connect_response(None, move |dialog, response| {
-                    view.close_page_finish(&page, response == "discard");
-                    dialog.close();
-                });
-                dialog.present(Some(&window));
-                gtk::glib::Propagation::Stop
+                let pending_dirty = content
+                    .borrow()
+                    .values()
+                    .find(|entry| &entry.tab == page)
+                    .is_some_and(|entry| entry.pending_dirty.get());
+                if pending_dirty {
+                    confirm_close(
+                        view,
+                        page,
+                        &window,
+                        "放弃待下载内容？",
+                        "关闭页面后会丢失待下载的内容",
+                        "放弃",
+                    );
+                    return gtk::glib::Propagation::Stop;
+                }
+                gtk::glib::Propagation::Proceed
             });
         }
 
@@ -329,6 +378,7 @@ impl SimpleComponent for AppModel {
             tasks: tasks_sender,
             page_host,
             instance_tabs,
+            content_tabs,
             homes,
             preferences,
             setup,
@@ -396,6 +446,9 @@ impl SimpleComponent for AppModel {
                 self.page_host.close(&page);
                 // 实例设置页同样关闭即销毁。
                 self.instance_tabs
+                    .borrow_mut()
+                    .retain(|_, entry| entry.tab != page);
+                self.content_tabs
                     .borrow_mut()
                     .retain(|_, entry| entry.tab != page);
                 // 常驻页面：只清空标签句柄，组件继续存活。
@@ -538,27 +591,120 @@ impl AppModel {
     fn on_instance_out(&mut self, root: &str, out: InstanceOut) {
         match out {
             InstanceOut::Renamed { old, new } => {
-                let old_key = (root.to_string(), old);
-                let new_key = (root.to_string(), new);
+                let old_key = (root.to_string(), old.clone());
+                let new_key = (root.to_string(), new.clone());
                 let mut tabs = self.instance_tabs.borrow_mut();
-                let Some(entry) = tabs.remove(&old_key) else {
-                    return;
-                };
-                let tab = entry.tab.clone();
-                if let Some(previous) = tabs.insert(new_key, entry) {
-                    drop(tabs);
-                    if previous.tab != tab {
-                        previous.dirty.set(false);
+                let previous = tabs.remove(&old_key).and_then(|entry| {
+                    let tab = entry.tab.clone();
+                    tabs.insert(new_key, entry)
+                        .filter(|previous| previous.tab != tab)
+                });
+                drop(tabs);
+                if let Some(previous) = previous {
+                    previous.dirty.set(false);
+                    self.tab_view.close_page(&previous.tab);
+                }
+
+                let root_path = self.config.read().root_path(root).ok();
+                let game_dir = root_path.map(|root_path| {
+                    let config = self.config.read();
+                    effective_game_dir(&config, &root_path, &new).0
+                });
+                let kinds: Vec<ContentType> = self
+                    .content_tabs
+                    .borrow()
+                    .keys()
+                    .filter(|(tab_root, instance, _)| tab_root == root && instance == &old)
+                    .map(|(_, _, kind)| *kind)
+                    .collect();
+                for kind in kinds {
+                    let old_content_key = (root.to_string(), old.clone(), kind);
+                    let Some(entry) = self.content_tabs.borrow_mut().remove(&old_content_key)
+                    else {
+                        continue;
+                    };
+                    self.page_host.send::<ContentDownloadPage>(
+                        &entry.tab,
+                        ContentDownloadMsg::SetInstance {
+                            name: new.clone(),
+                            install_dir: game_dir.as_ref().map(|dir| dir.join(kind.dir())),
+                        },
+                    );
+                    let new_content_key = (root.to_string(), new.clone(), kind);
+                    let previous = self
+                        .content_tabs
+                        .borrow_mut()
+                        .insert(new_content_key, entry);
+                    if let Some(previous) = previous {
+                        previous.pending_dirty.set(false);
                         self.tab_view.close_page(&previous.tab);
                     }
                 }
             }
             InstanceOut::Deleted { name } => {
-                let key = (root.to_string(), name);
-                let entry = self.instance_tabs.borrow_mut().remove(&key);
-                if let Some(entry) = entry {
+                let key = (root.to_string(), name.clone());
+                if let Some(entry) = self.instance_tabs.borrow_mut().remove(&key) {
                     entry.dirty.set(false);
                     self.tab_view.close_page(&entry.tab);
+                }
+                let kinds: Vec<ContentType> = self
+                    .content_tabs
+                    .borrow()
+                    .keys()
+                    .filter(|(tab_root, instance, _)| tab_root == root && instance == &name)
+                    .map(|(_, _, kind)| *kind)
+                    .collect();
+                for kind in kinds {
+                    let key = (root.to_string(), name.clone(), kind);
+                    if let Some(entry) = self.content_tabs.borrow_mut().remove(&key) {
+                        entry.pending_dirty.set(false);
+                        self.tab_view.close_page(&entry.tab);
+                    }
+                }
+            }
+            InstanceOut::DownloadContent {
+                instance,
+                install_dir,
+                kind,
+                game_version,
+                loader,
+            } => {
+                let key = (root.to_string(), instance.clone(), kind);
+                let existing = self
+                    .content_tabs
+                    .borrow()
+                    .get(&key)
+                    .map(|entry| entry.tab.clone());
+                if let Some(tab) = existing {
+                    self.page_host.send::<ContentDownloadPage>(
+                        &tab,
+                        ContentDownloadMsg::SetInstance {
+                            name: instance,
+                            install_dir: Some(install_dir),
+                        },
+                    );
+                    self.tab_view.set_selected_page(&tab);
+                } else {
+                    let pending_dirty = Rc::new(Cell::new(false));
+                    let page = self.page_host.open_page::<ContentDownloadPage>((
+                        self.shell.clone(),
+                        self.window.clone(),
+                        ContentDownloadArgs {
+                            instance_name: instance,
+                            install_dir,
+                            kind,
+                            game_version,
+                            loader,
+                            pending_dirty: Rc::clone(&pending_dirty),
+                        },
+                    ));
+                    self.content_tabs.borrow_mut().insert(
+                        key,
+                        ContentTab {
+                            tab: page,
+                            pending_dirty,
+                        },
+                    );
                 }
             }
         }
@@ -668,10 +814,11 @@ pub(crate) fn run(
     for css in [
         header::CSS,
         APPEARANCE_CSS,
-        CONTENT_CSS,
+        CONTENT_LIST_CSS,
         crate::gui::gtk4::pages::home::CSS,
         crate::gui::gtk4::pages::settings::CSS,
         common::CSS,
+        CONTENT_DOWNLOAD_CSS,
         tasks::CSS,
         toast::CSS,
         config_warning::CSS,

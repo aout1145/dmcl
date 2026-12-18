@@ -23,6 +23,8 @@ default = []
 # 需要系统装有 GTK4 / libadwaita 开发库。
 gtk4 = [
     "dep:relm4",
+    "dep:gtk4",
+    "dep:libadwaita",
     "dep:sysinfo",
     "dep:notify",
     "dep:zip",
@@ -48,6 +50,7 @@ serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
 sha1.workspace = true
+time.workspace = true
 dirs.workspace = true
 anyhow.workspace = true
 clap.workspace = true
@@ -57,6 +60,8 @@ shell-words.workspace = true
 
 # 图形前端：可选依赖，只有开启 `gtk4` feature 才编译。
 relm4 = { workspace = true, optional = true }
+gtk4 = { workspace = true, optional = true }
+libadwaita = { workspace = true, optional = true }
 sysinfo = { workspace = true, optional = true }
 notify = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }

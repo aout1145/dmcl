@@ -21,8 +21,8 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use dmcl_content::ContentType;
-use dmcl_game::{resolve_version, VersionRef};
+use dmcl_content::{ContentType, Loader};
+use dmcl_game::{detect_version, resolve_version, DetectedLoaderKind, VersionRef};
 
 use crate::config::ConfigError;
 use crate::gui::gtk4::app::config_warning::{backup_and_writeback_summary, warning_message};
@@ -31,11 +31,10 @@ use crate::gui::gtk4::app::{config_store, PageToast, Shell};
 use crate::gui::gtk4::pages::settings::JavaProbeCache;
 
 use super::game::{GameOptionsInit, GameOptionsMsg, GameOptionsPage, InstanceGameOptionsTarget};
-use content::{ContentInit, ContentMsg, ContentPage, ContentSpec};
+pub(crate) use content::effective_game_dir;
+use content::{ContentInit, ContentMsg, ContentOut, ContentPage, ContentSpec};
 use general::{GeneralInit, GeneralMsg, GeneralOut, GeneralPage};
 use patches::{PatchesInit, PatchesMsg, PatchesOut, PatchesPage};
-
-pub(crate) use content::CSS as CONTENT_CSS;
 
 /// 实例设置页发给根组件的动作。
 #[derive(Debug)]
@@ -44,6 +43,14 @@ pub(crate) enum InstanceOut {
     Renamed { old: String, new: String },
     /// 实例目录已经删除，根组件要关掉这个标签。
     Deleted { name: String },
+    /// 打开某类内容的下载页。
+    DownloadContent {
+        instance: String,
+        install_dir: PathBuf,
+        kind: ContentType,
+        game_version: Option<String>,
+        loader: Option<Loader>,
+    },
 }
 
 /// 实例设置页收到的消息。
@@ -59,6 +66,11 @@ pub(crate) enum InstanceMsg {
     General(GeneralOut),
     /// 「补丁」分类的动作。
     Patches(PatchesOut),
+    /// 打开某类内容的下载页。
+    DownloadContent {
+        game_dir: PathBuf,
+        kind: ContentType,
+    },
 }
 
 /// 实例设置页左侧的分类。
@@ -87,6 +99,8 @@ impl Category {
 
 pub(crate) struct InstancePage {
     tab: TabTitle,
+    root_path: PathBuf,
+    name: String,
     target: Rc<InstanceGameOptionsTarget>,
     general: Controller<GeneralPage>,
     game: Controller<GameOptionsPage>,
@@ -302,13 +316,18 @@ impl SimpleComponent for InstancePage {
         patches_widget.set_vexpand(true);
 
         let content_page = |spec: ContentSpec| {
+            let input = sender.input_sender().clone();
             let page = ContentPage::builder()
                 .launch(ContentInit {
                     root_path: root_path.clone(),
                     name: name.clone(),
                     spec,
                 })
-                .detach();
+                .forward(&input, move |out| match out {
+                    ContentOut::Download { game_dir, kind } => {
+                        InstanceMsg::DownloadContent { game_dir, kind }
+                    }
+                });
             page.widget().set_vexpand(true);
             page
         };
@@ -317,7 +336,6 @@ impl SimpleComponent for InstancePage {
             title: "已安装的模组",
             empty_title: "没有安装模组",
             empty_description: "把模组文件放进 mods 目录后会自动显示在这里。",
-            icon_name: "application-x-addon-symbolic",
             extensions: &["jar"],
             directories: false,
         });
@@ -326,7 +344,6 @@ impl SimpleComponent for InstancePage {
             title: "已安装的资源包",
             empty_title: "没有安装资源包",
             empty_description: "把资源包文件或目录放进 resourcepacks 目录后会自动显示在这里。",
-            icon_name: "image-x-generic-symbolic",
             extensions: &["zip"],
             directories: true,
         });
@@ -335,7 +352,6 @@ impl SimpleComponent for InstancePage {
             title: "已安装的光影包",
             empty_title: "没有安装光影包",
             empty_description: "把光影包文件或目录放进 shaderpacks 目录后会自动显示在这里。",
-            icon_name: "applications-graphics-symbolic",
             extensions: &["zip"],
             directories: true,
         });
@@ -343,7 +359,7 @@ impl SimpleComponent for InstancePage {
         tab.set_title(&instance_tab_title(&name));
 
         // 版本 JSON 可能带 `inheritsFrom`，用和启动流程相同的解析结果取 Java 要求。
-        let version = VersionRef::new(root_path, name);
+        let version = VersionRef::new(root_path.clone(), name.clone());
         let game_sender = game.sender().clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         relm4::spawn(async move {
@@ -399,6 +415,8 @@ impl SimpleComponent for InstancePage {
         }
         let mut model = Self {
             tab,
+            root_path,
+            name,
             target,
             general,
             game,
@@ -443,6 +461,7 @@ impl SimpleComponent for InstancePage {
                 }
                 GeneralOut::Renamed { old, new } => {
                     self.target.rename(&new);
+                    self.name = new.clone();
                     self.tab.set_title(&instance_tab_title(&new));
                     for page in [&self.mods, &self.resource_packs, &self.shader_packs] {
                         let _ = page.sender().send(ContentMsg::Renamed(new.clone()));
@@ -463,6 +482,36 @@ impl SimpleComponent for InstancePage {
                     let _ = self.general.sender().send(GeneralMsg::SetLocked(busy));
                 }
             },
+            InstanceMsg::DownloadContent { game_dir, kind } => {
+                let reference = VersionRef::new(self.root_path.clone(), self.name.clone());
+                let self_name = self.name.clone();
+                let sender = sender.clone();
+                relm4::spawn(async move {
+                    let detected = detect_version(&reference).await.ok();
+                    let game_version = detected
+                        .as_ref()
+                        .and_then(|version| version.minecraft.clone());
+                    let loader = if kind == ContentType::Mod {
+                        detected.as_ref().and_then(|version| {
+                            version.loaders.iter().find_map(|loader| match loader.kind {
+                                DetectedLoaderKind::Fabric => Some(Loader::Fabric),
+                                DetectedLoaderKind::Forge => Some(Loader::Forge),
+                                DetectedLoaderKind::NeoForge => Some(Loader::NeoForge),
+                                DetectedLoaderKind::OptiFine => None,
+                            })
+                        })
+                    } else {
+                        None
+                    };
+                    let _ = sender.output(InstanceOut::DownloadContent {
+                        instance: self_name.clone(),
+                        install_dir: game_dir.join(kind.dir()),
+                        kind,
+                        game_version,
+                        loader,
+                    });
+                });
+            }
         }
     }
 }

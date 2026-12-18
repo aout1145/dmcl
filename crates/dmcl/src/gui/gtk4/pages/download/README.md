@@ -1,9 +1,12 @@
-# 下载域（新建实例）
+# 下载域
 
-`crates/dmcl/src/gui/gtk4/pages/download` —— 「下载 / 自定义」新建实例页及其公共组件。
+`crates/dmcl/src/gui/gtk4/pages/download` —— 新建实例页、通用内容下载页及其公共组件。
 整体架构见 [gtk4/README.md](../../README.md)。
 
-目前只有「自定义」一种下载类型：用户选 MC 版本与可选的加载器，填名称后跑安装任务。
+- `custom/`：「自定义」新建实例页：用户选 MC 版本与可选的加载器，填名称后跑安装任务。
+- `content/`：通用内容下载页：在线搜索项目、查看版本并解析依赖，提交内容下载任务，见
+  [content/README.md](content/README.md)。
+- `common/`：两个页面与实例设置页共用的下载域组件。
 
 ## 数据流
 

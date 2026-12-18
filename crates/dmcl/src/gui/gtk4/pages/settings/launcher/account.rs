@@ -16,6 +16,7 @@ use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
 use crate::gui::gtk4::pages::settings::common::{
     account_avatar_text, account_type_label, account_username,
 };
+use crate::gui::gtk4::DIALOG_PADDING;
 
 /// 「账户」分类收到的消息。
 #[derive(Debug)]
@@ -377,10 +378,10 @@ impl AccountPage {
                     set_orientation: gtk::Orientation::Vertical,
                     set_spacing: 12,
                     set_valign: gtk::Align::Center,
-                    set_margin_top: 24,
-                    set_margin_bottom: 24,
-                    set_margin_start: 18,
-                    set_margin_end: 18,
+                    set_margin_top: DIALOG_PADDING,
+                    set_margin_bottom: DIALOG_PADDING,
+                    set_margin_start: DIALOG_PADDING,
+                    set_margin_end: DIALOG_PADDING,
 
                     adw::Spinner {
                         set_halign: gtk::Align::Center,
@@ -447,10 +448,10 @@ fn prompt_content(prompt: &DeviceCodePrompt) -> gtk::Box {
             set_orientation: gtk::Orientation::Vertical,
             set_spacing: 12,
             set_valign: gtk::Align::Center,
-            set_margin_top: 18,
-            set_margin_bottom: 18,
-            set_margin_start: 18,
-            set_margin_end: 18,
+            set_margin_top: DIALOG_PADDING,
+            set_margin_bottom: DIALOG_PADDING,
+            set_margin_start: DIALOG_PADDING,
+            set_margin_end: DIALOG_PADDING,
 
             gtk::Label {
                 set_label: "请在浏览器打开下面的验证页面，并输入代码。",

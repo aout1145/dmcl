@@ -22,7 +22,7 @@
 ## 编译与运行
 
 - cargo feature **`gtk4`，默认关**，用 `--features gtk4` 开启；`relm4` 是可选的依赖。
-- 需要系统 **GTK ≥ 4.22 / libadwaita ≥ 1.9**。
+- 需要系统 **GTK ≥ 4.24 / libadwaita ≥ 1.10**。
 - 命令：`dacite gui [frontend]`，前端默认 `gtk4`；显式的 `gui` 命令在前端不可用时直接报错。
 - GUI 必须占主线程，所以 `main.rs` 先同步读一次配置，再决定启动 GUI 还是创建 tokio runtime
   执行命令行。
@@ -31,7 +31,8 @@
 
 - **能用 Adw 就不用 Gtk**；Gtk 只在 Adw 没有对应控件、或语义明显更合适时使用。
 - 窗口 / 外壳用 `AdwApplicationWindow` + `AdwToolbarView` + `AdwHeaderBar`；对话框用
-  `AdwDialog` / `AdwAlertDialog`；空状态用 `AdwStatusPage`；加载用 `AdwSpinner`；卡片流式
+  `AdwDialog` / `AdwAlertDialog`，模态对话框内容区与窗口边框的间距统一用
+  `gtk4::DIALOG_PADDING`；空状态用 `AdwStatusPage`；加载用 `AdwSpinner`；卡片流式
   布局用 `AdwWrapBox`；设置页用 `AdwPreferencesPage` 及其行控件；标签页用
   `AdwTabView` / `AdwTabBar`。
 - **图标**：UI 图标用 Adwaita 主题的 `*-symbolic`，只挑稳定常见的名字；实例图标用内置
@@ -99,11 +100,14 @@ gtk4/
 │   ├── home/                    # 主页 / 实例磁贴 / 启动停止
 │   ├── settings/                # 首选项与实例设置
 │   │   └── instance/            # 单个实例的设置页（实例信息 / 启动选项 / 补丁）
-│   └── download/                # 新建实例页与公共组件
-│       └── custom/              # 「自定义」新建实例页
+│   └── download/                # 新建实例页、内容下载页与公共组件
+│       ├── custom/              # 「自定义」新建实例页
+│       └── content/             # 通用内容下载页
 ├── widgets/                     # 跨页面复用的部件与逻辑
 │   ├── category_picker.rs       # 分类选择器（新建实例 / 实例设置）
-│   └── instance_icon.rs         # 实例图标来源、自动规则与 PNG 编码
+│   ├── content_list.rs          # 内容列表：行样式、徽章与视口懒加载
+│   ├── instance_icon.rs         # 实例图标来源、自动规则与 PNG 编码
+│   └── online_icon.rs           # 在线图标：全局 URL 缓存、加载解码与共用显示控件
 └── assets/icons/                # 实例图标内置素材
 ```
 
@@ -119,6 +123,7 @@ gtk4/
 | 实例设置页 | `InstancePage` 的「实例」「补丁」分类与实例字段级覆盖 | [pages/settings/README.md](pages/settings/README.md) |
 | 下载域与公共组件 | 数据流、`InstanceSummary`、`VersionSelect`、`LoaderSelector` | [pages/download/README.md](pages/download/README.md) |
 | 新建实例页 | `CustomPage` 的装配、联动与安装 | [pages/download/custom/README.md](pages/download/custom/README.md) |
+| 内容下载页 | `ContentDownloadPage`：在线检索、项目详情、依赖解析与待下载列表 | [pages/download/content/README.md](pages/download/content/README.md) |
 
 ## 消息与边界
 
