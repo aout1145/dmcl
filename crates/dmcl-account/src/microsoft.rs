@@ -17,12 +17,7 @@ use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 use crate::account::{Account, AccountSource};
-
-/// 访问 Microsoft / Xbox 服务时的 User-Agent。
-///
-/// 账户 crate 不依赖 `dmcl-launch`，因此在这里用 workspace 版本单独拼；与启动器自身的
-/// `dmcl/{version}` 保持一致。
-const USER_AGENT: &str = concat!("dmcl/", env!("CARGO_PKG_VERSION"));
+use crate::http;
 
 /// 编译时嵌入的 Microsoft Entra 公共客户端 ID。
 ///
@@ -123,7 +118,7 @@ impl MicrosoftAccountSource {
             name: name.into(),
             uuid: uuid.into(),
             store,
-            http: http_client(),
+            http: http::client(),
         }
     }
 }
@@ -181,7 +176,7 @@ fn same_profile(a: &str, b: &str) -> bool {
 /// 账户键可能在拿到玩家名之后才能确定。
 pub async fn device_code_login(presenter: &dyn DeviceCodePresenter) -> Result<DeviceCodeLogin> {
     let client_id = client_id()?;
-    let client = http_client();
+    let client = http::client();
 
     let code = request_device_code(&client, client_id).await?;
     presenter.present(&DeviceCodePrompt {
@@ -207,14 +202,6 @@ fn client_id() -> Result<&'static str> {
             "当前构建没有内置 Microsoft 应用 ID。请在构建时设置 DMCL_MICROSOFT_CLIENT_ID 后重新编译，例如：\n  DMCL_MICROSOFT_CLIENT_ID=<client-id> cargo build --release"
         )
     })
-}
-
-fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------

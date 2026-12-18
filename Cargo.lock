@@ -718,6 +718,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64",
  "md-5",
  "reqwest",
  "serde",

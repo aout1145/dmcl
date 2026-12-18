@@ -6,8 +6,8 @@ use relm4::prelude::*;
 
 use crate::config::{AccountConfig, Config, LaunchConfig};
 use crate::gui::gtk4::pages::settings::common::{
-    ChoiceRow, ChoiceRowInit, ChoiceRowMsg, ChoiceRowOut, FixedRow, account_avatar_text,
-    account_type_label, account_username,
+    ChoiceRow, ChoiceRowInit, ChoiceRowMsg, ChoiceRowOut, FixedRow, account_type_label,
+    account_username,
 };
 
 use super::super::{
@@ -75,7 +75,7 @@ pub(super) fn reload(group: &mut AccountGroup, config: &Config, launch: &LaunchC
             title: username.to_string(),
             subtitle: account_type_label(account).to_string(),
             detail: String::new(),
-            avatar_text: Some(account_avatar_text(username)),
+            avatar: Some(account.clone()),
             selected: false,
         });
     }

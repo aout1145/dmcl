@@ -2,13 +2,17 @@
 //!
 //! 账户、Java 和窗口大小等选择器都用 `AdwExpanderRow`：收起时显示当前值，展开后列出全部
 //! 选项。每一项是一行 `AdwActionRow`：主标题、下方小字和右侧信息都由调用方给出，
-//! 最右侧用对勾表示当前选择。账户项可以在行首带一个占位头像。
+//! 最右侧用对勾表示当前选择。账户项可以在行首带账户头像。
 
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::factory::FactoryView;
 use relm4::gtk;
+use relm4::gtk::gdk;
 use relm4::prelude::*;
+
+use crate::config::AccountConfig;
+use crate::gui::gtk4::widgets::account_avatar::{AccountAvatar, start_account_avatar};
 
 use super::collapse_expander;
 
@@ -18,8 +22,8 @@ pub(crate) struct ChoiceRow {
     title: String,
     subtitle: String,
     detail: String,
-    /// 行首占位头像的文字；`None` 表示不显示头像。
-    avatar_text: Option<String>,
+    /// 行首账户头像；`None` 表示不显示头像。
+    avatar: Option<AccountAvatar>,
     selected: bool,
 }
 
@@ -30,8 +34,8 @@ pub(crate) struct ChoiceRowInit {
     pub subtitle: String,
     /// 右侧小字，例如 Java 的供应商与架构。
     pub detail: String,
-    /// 行首占位头像的文字；`None` 表示不显示头像。
-    pub avatar_text: Option<String>,
+    /// 行首账户头像所属的账户；`None` 表示不显示头像。
+    pub avatar: Option<AccountConfig>,
     pub selected: bool,
 }
 
@@ -46,6 +50,8 @@ pub(crate) enum ChoiceRowMsg {
         subtitle: String,
         detail: String,
     },
+    /// 账户头像加载完成。
+    AvatarLoaded(Option<gdk::Texture>),
 }
 
 /// 选择行发出的动作。
@@ -101,14 +107,32 @@ impl FactoryComponent for ChoiceRow {
         }
     }
 
-    fn init_model(init: Self::Init, _index: &Self::Index, _sender: FactorySender<Self>) -> Self {
+    fn init_model(init: Self::Init, _index: &Self::Index, sender: FactorySender<Self>) -> Self {
+        let ChoiceRowInit {
+            index,
+            title,
+            subtitle,
+            detail,
+            avatar,
+            selected,
+        } = init;
+        let avatar = avatar.map(|account| {
+            let avatar = AccountAvatar::new(32);
+            start_account_avatar(
+                &account,
+                &avatar,
+                sender.input_sender().clone(),
+                ChoiceRowMsg::AvatarLoaded,
+            );
+            avatar
+        });
         Self {
-            index: init.index,
-            title: init.title,
-            subtitle: init.subtitle,
-            detail: init.detail,
-            avatar_text: init.avatar_text,
-            selected: init.selected,
+            index,
+            title,
+            subtitle,
+            detail,
+            avatar,
+            selected,
         }
     }
 
@@ -121,10 +145,8 @@ impl FactoryComponent for ChoiceRow {
     ) -> Self::Widgets {
         // 只有账户行有头像。`AdwActionRow` 会给任何前缀留出缩进，空头像也会让整行
         // 比「使用全局配置」行更靠右，所以没有头像时干脆不挂前缀。
-        if let Some(text) = &self.avatar_text {
-            let avatar = adw::Avatar::new(32, Some(text.as_str()), true);
-            avatar.set_valign(gtk::Align::Center);
-            root.add_prefix(&avatar);
+        if let Some(avatar) = &self.avatar {
+            root.add_prefix(avatar.widget());
         }
         let index = self.index;
         let widgets = view_output!();
@@ -142,6 +164,11 @@ impl FactoryComponent for ChoiceRow {
                 self.title = title;
                 self.subtitle = subtitle;
                 self.detail = detail;
+            }
+            ChoiceRowMsg::AvatarLoaded(texture) => {
+                if let Some(avatar) = &self.avatar {
+                    avatar.show_loaded(texture);
+                }
             }
         }
     }

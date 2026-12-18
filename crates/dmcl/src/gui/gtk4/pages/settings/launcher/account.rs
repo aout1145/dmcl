@@ -9,14 +9,14 @@ use dmcl_account::{
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
+use relm4::gtk::gdk;
 use relm4::prelude::*;
 
 use crate::config::{AccountConfig, Config, KeyringTokenStore, unique_account_name};
 use crate::gui::gtk4::DIALOG_PADDING;
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
-use crate::gui::gtk4::pages::settings::common::{
-    account_avatar_text, account_type_label, account_username,
-};
+use crate::gui::gtk4::pages::settings::common::{account_type_label, account_username};
+use crate::gui::gtk4::widgets::account_avatar::{AccountAvatar, start_account_avatar};
 
 /// 「账户」分类收到的消息。
 #[derive(Debug)]
@@ -530,14 +530,21 @@ impl DeviceCodePresenter for GuiPresenter {
     }
 }
 
-/// 一个账户行：左侧占位头像，标题是玩家名，下方小字是账户类型。
+/// 一个账户行：左侧账户头像，标题是玩家名，下方小字是账户类型。
 /// 行尾是「设为默认」和删除按钮。
 pub(super) struct AccountRow {
     key: String,
     username: String,
     type_label: &'static str,
-    avatar: String,
+    avatar: AccountAvatar,
     is_default: bool,
+}
+
+/// 账户行的内部消息。
+#[derive(Debug)]
+pub(super) enum AccountRowMsg {
+    /// 账户头像加载完成。
+    AvatarLoaded(Option<gdk::Texture>),
 }
 
 /// 账户行发出的动作；带配置键，列表顺序变化也不会指错。
@@ -550,7 +557,7 @@ pub(super) enum AccountRowOut {
 #[relm4::factory(pub(super))]
 impl FactoryComponent for AccountRow {
     type Init = (String, AccountConfig, bool);
-    type Input = bool;
+    type Input = AccountRowMsg;
     type Output = AccountRowOut;
     type CommandOutput = ();
     type ParentWidget = adw::PreferencesGroup;
@@ -566,12 +573,7 @@ impl FactoryComponent for AccountRow {
             set_subtitle_selectable: false,
             set_activatable: false,
 
-            add_prefix = &adw::Avatar {
-                set_size: 40,
-                set_show_initials: true,
-                set_text: Some(&self.avatar),
-                set_valign: gtk::Align::Center,
-            },
+            add_prefix = self.avatar.widget(),
 
             #[name(default_button)]
             add_suffix = &gtk::Button {
@@ -597,12 +599,19 @@ impl FactoryComponent for AccountRow {
     fn init_model(
         (key, account, is_default): Self::Init,
         _index: &DynamicIndex,
-        _sender: FactorySender<Self>,
+        sender: FactorySender<Self>,
     ) -> Self {
         let username = account_username(&account).to_string();
+        let avatar = AccountAvatar::new(40);
+        start_account_avatar(
+            &account,
+            &avatar,
+            sender.input_sender().clone(),
+            AccountRowMsg::AvatarLoaded,
+        );
         Self {
             key,
-            avatar: account_avatar_text(&username),
+            avatar,
             username,
             type_label: account_type_label(&account),
             is_default,
@@ -635,8 +644,10 @@ impl FactoryComponent for AccountRow {
         widgets
     }
 
-    fn update(&mut self, is_default: bool, _sender: FactorySender<Self>) {
-        self.is_default = is_default;
+    fn update(&mut self, message: Self::Input, _sender: FactorySender<Self>) {
+        match message {
+            AccountRowMsg::AvatarLoaded(texture) => self.avatar.show_loaded(texture),
+        }
     }
 }
 

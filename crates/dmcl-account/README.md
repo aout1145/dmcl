@@ -10,6 +10,8 @@
 
 ```text
 account.rs    Account（登录快照）与 AccountSource（登录 / 刷新）
+avatar.rs     玩家皮肤获取与离线默认皮肤选择
+http.rs       访问外部服务的共用 HTTP 客户端
 offline.rs    离线账户：由名字派生 uuid，token 为空
 microsoft.rs  微软账户：设备代码登录、refresh token 刷新、Xbox / Minecraft 会话
 ```
@@ -28,7 +30,15 @@ refresh 不可用时返回错误，由调用方的交互式登录流程重新授
 ### 离线账户
 
 离线账户的 uuid 由 `md5("OfflinePlayer:" + name)` 按 RFC-4122 version 3 派生，与官方启动器
-和离线服务端一致，换启动器或换服务端时玩家存档与插件数据仍能对上同一个玩家。
+和离线服务端一致，换启动器或换服务端时玩家存档与插件数据仍能对上同一个玩家。`offline_uuid`
+对外公开，界面派生离线账户的默认头像时可以复用同一规则。
+
+### 玩家头像
+
+`fetch_skin` 按 UUID 请求 Mojang session server 的公开档案，解析 `textures` 属性里的皮肤
+地址并下载皮肤 PNG；不需要账户令牌。单次请求超时、网络错误或服务端 429 / 5xx 会短暂重试。`DefaultSkin::for_uuid` 按 Minecraft 的规则用
+`java.util.UUID.hashCode()` 为离线账户选择九种原版默认皮肤之一，结果的枚举顺序与游戏内
+的默认皮肤列表一致。图片裁剪与显示由调用方负责。
 
 ### 微软账户
 

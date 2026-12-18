@@ -12,7 +12,7 @@ pub(crate) mod java_cache;
 pub(crate) mod java_display;
 pub(crate) mod java_list;
 
-pub(crate) use account_display::{account_avatar_text, account_type_label, account_username};
+pub(crate) use account_display::{account_type_label, account_username};
 pub(crate) use choice_row::{ChoiceRow, ChoiceRowInit, ChoiceRowMsg, ChoiceRowOut};
 pub(crate) use drag_list::CSS;
 pub(crate) use fixed_row::FixedRow;

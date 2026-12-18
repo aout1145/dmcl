@@ -19,12 +19,15 @@
 //! ```
 
 pub mod account;
+mod avatar;
+mod http;
 pub mod microsoft;
 pub mod offline;
 
 pub use account::{Account, AccountSource};
+pub use avatar::{DefaultSkin, fetch_skin};
 pub use microsoft::{
     CLIENT_ID as MICROSOFT_CLIENT_ID, DeviceCodeLogin, DeviceCodePresenter, DeviceCodePrompt,
     MicrosoftAccountSource, RefreshTokenStore, StoredCredential, device_code_login,
 };
-pub use offline::OfflineAccountSource;
+pub use offline::{OfflineAccountSource, offline_uuid};

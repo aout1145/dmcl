@@ -192,7 +192,7 @@ impl JavaChoices {
             title: "自动选择".to_string(),
             subtitle: auto_subtitle.to_string(),
             detail: String::new(),
-            avatar_text: None,
+            avatar: None,
             selected: false,
         });
         for (offset, entry) in self.javas.iter().enumerate() {
@@ -229,7 +229,7 @@ fn row_init(index: u32, entry: &JavaEntry) -> ChoiceRowInit {
         title: java_title(entry),
         subtitle: java_path(entry),
         detail: java_detail(entry),
-        avatar_text: None,
+        avatar: None,
         selected: false,
     }
 }

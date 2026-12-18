@@ -17,7 +17,7 @@
 `common/`；实例设置页在 `instance/`：
 
 ```text
-common/account_display.rs  账户的 ID、类型文案与占位头像文字
+common/account_display.rs  账户的 ID 与类型文案
 common/choice_row.rs       展开式选择行的列表项（ChoiceRow）
 common/fixed_row.rs        展开式选择行的固定项（FixedRow）
 common/drag_list.rs        通用拖动排序
@@ -64,7 +64,10 @@ instance/content/upgrade.rs 升级任务编排：并行检查节点、确认框�
   只改顺序；删除时至少保留一个目录，默认目录被删后回退到剩下的第一项。目录名
   同时是主页名，改名 / 改路径 / 删除要重启后才反映到已有主页。
 - **账户**：支持离线账户与 Microsoft 账户；微软凭据存系统钥匙串，保存成功后配置才写入。
-  没有默认账户时新账户自动成为默认；删除默认账户后回到未选择。
+  没有默认账户时新账户自动成为默认；删除默认账户后回到未选择。账户行与账户选择器共用
+  `widgets/account_avatar`：离线账户按 UUID 显示原版默认皮肤，微软账户在后台向 Mojang
+  拉取当前皮肤并裁成方形头像，加载前与加载失败时都显示按 UUID 选的离线默认皮肤；
+  成功结果只在进程内缓存。
 - **Java**：页面只管理可用 Java，默认 Java 在「全局游戏选项」里选。搜索本机后按路径去重
   合并进配置；首次显示时才在后台探测，结果进入共享缓存，不写回配置。
 - **下载**：镜像策略、并发、分块、重试和安装器 Java 都直接对应 `download` 段；改动先留在
