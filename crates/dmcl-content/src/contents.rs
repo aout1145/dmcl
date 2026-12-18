@@ -24,13 +24,23 @@ impl InstalledContent {
     }
 }
 
-/// 扫描并识别一种内容目录。
+/// 扫描并识别 `game_dir` 下某一类内容目录。
 pub async fn scan(
     game_dir: &Path,
     kind: ContentType,
     providers: &Providers,
 ) -> Result<Vec<InstalledContent>> {
     let contents = local::scan(game_dir, kind).await?;
+    Ok(classify(contents, providers).await)
+}
+
+/// 扫描并识别一个已经解析好的内容目录（如 `.../mods`）。
+pub async fn scan_dir(
+    content_dir: &Path,
+    kind: ContentType,
+    providers: &Providers,
+) -> Result<Vec<InstalledContent>> {
+    let contents = local::scan_dir(content_dir, kind).await?;
     Ok(classify(contents, providers).await)
 }
 

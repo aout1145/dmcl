@@ -9,7 +9,7 @@
 
 ```text
 src/
-  model.rs        跨源类型：ProviderId / ContentType / ProjectRef / ProjectVersion / Relation
+  model.rs        跨源类型：ProviderId / ContentType / ProjectRef / VersionSummary / ProjectVersion / Relation
   provider/
     mod.rs        Provider trait、Providers（有序注册、跨源搜索 / 识别）、查询类型
     curseforge.rs CurseForge API、Murmur2 指纹、classId / modLoaderType 映射
@@ -26,12 +26,21 @@ src/
 - **身份是「提供方 + 平台项目 id」**：`ProjectRef { provider, id }`。每个项目按它自己的
   提供方查询版本，不做跨平台 id 映射。
 - 平台差异只出现在 `provider/` 的实现里；对外统一用 `model.rs` 的类型。平台项目页链接、
-  内容类型映射、分页和排序都由实现自己处理。
+  版本详情页链接（`Provider::version_page_url`）、内容类型映射、分页和排序都由实现自己
+  处理。
 - CurseForge 需要 API key：编译时读 `DMCL_CURSEFORGE_API_KEY`，未设置时仍可编译，但调用方
   不应把 CurseForge 注册进 `Providers`。识别用 Murmur2 指纹（去掉空白字节、seed 1，按 u32
   的小写十六进制与平台交换）。
-- 本地解析只读展示字段（名字、版本、描述、图标、加载器），不解析依赖、冲突、作者或
-  许可证。加载器统一用 `Loader` 枚举；各平台在实现里把自己的 id 映射进来。没有 Forge 系
+- 平台加载器 id 到展示名的映射共用 `provider/mod.rs` 的 `loader_tag`（统一小写，未知 id
+  回退原文），本地 `Loader` 枚举也通过它转换成 `LoaderTag`。
+- 本地扫描与识别既可按游戏目录调用（`scan`），也可直接扫描已解析好的内容目录
+  （`scan_dir`）。本地解析只读展示字段（名字、版本、描述、图标、加载器），不解析依赖、
+  冲突、作者或许可证。本地元数据里的加载器用 `Loader` 枚举；在线模型的加载器用
+  `LoaderTag { id, name }`，id 保留平台原始值（如 `fabric` / `neoforge` 或未知新加载器），
+  name 为友好展示名、未知 id 回退原文；本地 `Loader` 枚举到 `LoaderTag` 的转换由
+  `provider/mod.rs` 的 `From<Loader>` 完成，查询筛选仍传字符串 id。类别同样用
+  `Category { id, name }`：Modrinth 与 CurseForge 都在各自 provider 内把类别名映射成中文，
+  未收录的类别回退为平台原文。没有 Forge 系
   元数据的 jar，如果注册了 FML 服务（`ITransformationService` / `IModLocator` /
   `IDependencyLocator`）或带 `TweakClass` / `FMLCorePlugin` 清单标记，也按 Forge 识别，
   显示名取文件名、不设 modId。OptiFine 单独处理：按 jar 内容识别，名称固定 `OptiFine`，
@@ -44,10 +53,20 @@ src/
   直接复用，CurseForge 的 Murmur2 才现读文件（同一种哈希只算一次），再按注册顺序保留所有
   平台的命中。识别结果只带项目归属和版本号（`IdentifiedVersion`），不解析依赖、发布时间和
   文件列表；展示再按平台各取所需，不丢掉其它平台的结果。
-- 依赖关系映射成 `Relation { project, version, kind }`：`Required` / `Optional` /
-  `Incompatible` / `Bundled` 原样保留，具体怎么用由调用方决定；安装流程只自动处理
-  `Required` 并跳过 `Bundled`。Modrinth 的版本级依赖在解析版本时用 `/v2/versions?ids=`
-  批量补出项目 id。
+- 项目摘要带平台类别 (`Category`) 和支持的加载器 (`LoaderTag`)，都同时携带 id 与展示名：
+  Modrinth 从搜索命中的 `categories` 按已知类别表拆出类别与加载器 id，类别映射为中文展示名，
+  未知标签按加载器 id 原样保留；项目详情直接读 `loaders`。CurseForge 的类别保留数字类别 id
+  并把接口返回的英文 `name` 映射成中文，加载器读 `latestFilesIndexes` 的 `modLoaderType`，
+  生成小写加载器 id。
+- `Provider::game_versions` 返回项目支持的 Minecraft 游戏版本列表：Modrinth 读项目详情的
+  `game_versions`，CurseForge 读 `latestFilesIndexes` 里的 `gameVersion`。版本列表只用于
+  展示和选择，返回不含依赖关系的 `VersionSummary`；点击安装某个版本时用
+  `Provider::version` 取包含依赖的完整 `ProjectVersion`（由摘要和 `relations` 组成）。
+  `VersionSummary::display_name` 保存平台提供的可读标题：Modrinth 取版本的 `name`，
+  CurseForge 取文件的 `displayName`，缺失时回退版本号或文件名。依赖关系映射成
+  `Relation { project, version, kind }`：`Required` / `Optional` / `Incompatible` /
+  `Bundled` 原样保留，具体怎么用由调用方决定；安装流程只自动处理 `Required` 并跳过
+  `Bundled`。Modrinth 的版本级依赖在解析单个版本时用 `/v2/versions?ids=` 批量补出项目 id。
 - 两个平台的版本列表都在本地按发布时间从新到旧排序，不依赖 API 返回顺序。
 - 资源包和光影可以是 zip 或未打包目录：名称取文件 / 目录名（去掉 `.disabled` 和 `.zip`），
   图标取根目录的 `pack.png`，资源包再读 `pack.mcmeta` 的描述（文本组件摊平成纯文本，去掉旧版

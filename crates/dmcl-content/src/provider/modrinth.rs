@@ -13,12 +13,12 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use super::{
-    encode_component, json_array, Category, HashMatch, Provider, SearchPage, SearchQuery, Sort,
-    VersionFilter,
+    dedup, encode_component, json_array, loader_tag, Category, HashMatch, Provider, SearchPage,
+    SearchQuery, Sort, VersionFilter,
 };
 use crate::model::{
-    Channel, ContentType, HashKind, IdentifiedVersion, Loader, PackageFile, ProjectRef,
-    ProjectSummary, ProjectVersion, ProviderId, Relation, RelationKind,
+    Channel, ContentType, HashKind, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef,
+    ProjectSummary, ProjectVersion, ProviderId, Relation, RelationKind, VersionSummary,
 };
 
 const BASE: &str = "https://api.modrinth.com/v2";
@@ -75,32 +75,43 @@ impl Modrinth {
             .collect())
     }
 
-    async fn convert_version(&self, wire: WireVersion) -> Result<ProjectVersion> {
-        let published = wire
-            .date_published
-            .as_deref()
-            .with_context(|| format!("版本 {} 缺少发布时间", wire.id))
-            .and_then(|value| {
-                OffsetDateTime::parse(value, &Rfc3339)
-                    .with_context(|| format!("无法解析版本 {} 的发布时间 {value}", wire.id))
-            })?;
-        let relations = self.relations(wire.dependencies).await?;
-        Ok(ProjectVersion {
-            project: ProjectRef::new(ProviderId::Modrinth, wire.project_id),
-            id: wire.id,
-            version: wire.version_number,
-            channel: channel(&wire.version_type),
-            published,
-            game_versions: wire.game_versions,
-            loaders: wire
-                .loaders
-                .iter()
-                .filter_map(|loader| loader_from_tag(loader))
-                .collect(),
-            relations,
-            files: wire.files.into_iter().map(PackageFile::from).collect(),
-        })
+    async fn convert_version(&self, mut wire: WireVersion) -> Result<ProjectVersion> {
+        let dependencies = std::mem::take(&mut wire.dependencies);
+        let relations = self.relations(dependencies).await?;
+        Ok(to_summary(wire)?.with_relations(relations))
     }
+}
+
+fn to_summary(wire: WireVersion) -> Result<VersionSummary> {
+    let published = wire
+        .date_published
+        .as_deref()
+        .with_context(|| format!("版本 {} 缺少发布时间", wire.id))
+        .and_then(|value| {
+            OffsetDateTime::parse(value, &Rfc3339)
+                .with_context(|| format!("无法解析版本 {} 的发布时间 {value}", wire.id))
+        })?;
+    let display_name = if wire.name.trim().is_empty() {
+        wire.version_number.clone()
+    } else {
+        wire.name
+    };
+    Ok(VersionSummary {
+        project: ProjectRef::new(ProviderId::Modrinth, wire.project_id),
+        id: wire.id,
+        version: wire.version_number,
+        display_name,
+        channel: channel(&wire.version_type),
+        published,
+        game_versions: wire.game_versions,
+        loaders: dedup(
+            wire.loaders
+                .iter()
+                .map(|loader| loader_tag(loader))
+                .collect(),
+        ),
+        files: wire.files.into_iter().map(PackageFile::from).collect(),
+    })
 }
 
 /// 识别只需要项目归属和版本号，不解析依赖、发布时间和文件列表。
@@ -118,8 +129,8 @@ impl Provider for Modrinth {
         if let Some(game_version) = &query.game_version {
             facets.push(vec![format!("versions:{game_version}")]);
         }
-        if let Some(loader) = query.loader {
-            facets.push(vec![format!("categories:{}", loader_tag(loader))]);
+        if let Some(loader) = &query.loader {
+            facets.push(vec![format!("categories:{loader}")]);
         }
         if let Some(category) = &query.category {
             facets.push(vec![format!("categories:{category}")]);
@@ -164,14 +175,20 @@ impl Provider for Modrinth {
             .collect())
     }
 
-    async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<ProjectVersion>> {
+    async fn game_versions(&self, project: &str) -> Result<Vec<String>> {
+        let url = format!("{BASE}/project/{}", encode_component(project));
+        let project: WireProject = self.source.fetch_json(&url).await?;
+        Ok(dedup(project.game_versions))
+    }
+
+    async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<VersionSummary>> {
         let mut params = Vec::new();
         if let Some(game_version) = &filter.game_version {
             let values = json_array(std::slice::from_ref(game_version));
             params.push(format!("game_versions={}", encode_component(&values)));
         }
-        if let Some(loader) = filter.loader {
-            let values = json_array(&[loader_tag(loader).to_string()]);
+        if let Some(loader) = &filter.loader {
+            let values = json_array(std::slice::from_ref(loader));
             params.push(format!("loaders={}", encode_component(&values)));
         }
         let mut url = format!("{BASE}/project/{}/version", encode_component(project));
@@ -197,7 +214,7 @@ impl Provider for Modrinth {
             {
                 continue;
             }
-            out.push(self.convert_version(version).await?);
+            out.push(to_summary(version)?);
             if out.len() >= limit {
                 break;
             }
@@ -219,6 +236,21 @@ impl Provider for Modrinth {
         self.convert_version(version).await
     }
 
+    fn version_page_url(
+        &self,
+        project: &ProjectSummary,
+        version: &VersionSummary,
+    ) -> Option<String> {
+        if project.page_url.is_empty() || version.version.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{}/version/{}",
+            project.page_url.trim_end_matches('/'),
+            version.version
+        ))
+    }
+
     async fn categories(&self, kind: ContentType) -> Result<Vec<Category>> {
         let tags: Vec<WireCategory> = self
             .source
@@ -227,14 +259,14 @@ impl Provider for Modrinth {
         Ok(tags
             .into_iter()
             .filter(|tag| tag.project_type == project_type(kind))
-            .map(|tag| Category {
-                id: tag.name.clone(),
-                name: tag.name,
+            .map(|tag| {
+                let name = category_name(&tag.name).unwrap_or(&tag.name).to_string();
+                Category::new(tag.name, name)
             })
             .collect())
     }
 
-    async fn loaders(&self, kind: ContentType) -> Result<Vec<Loader>> {
+    async fn loaders(&self, kind: ContentType) -> Result<Vec<LoaderTag>> {
         let tags: Vec<WireLoader> = self
             .source
             .fetch_json(&format!("{BASE}/tag/loader"))
@@ -246,7 +278,7 @@ impl Provider for Modrinth {
                     .iter()
                     .any(|value| value == project_type(kind))
             })
-            .filter_map(|tag| loader_from_tag(&tag.name))
+            .map(|tag| loader_tag(&tag.name))
             .collect())
     }
 
@@ -307,26 +339,72 @@ fn sort_index(sort: Sort) -> &'static str {
     }
 }
 
-/// 加载器在 Modrinth 的 tag。
-fn loader_tag(loader: Loader) -> &'static str {
-    match loader {
-        Loader::Fabric => "fabric",
-        Loader::Quilt => "quilt",
-        Loader::Forge => "forge",
-        Loader::NeoForge => "neoforge",
-        Loader::LiteLoader => "liteloader",
-        Loader::Rift => "rift",
-    }
-}
-
-fn loader_from_tag(value: &str) -> Option<Loader> {
-    Some(match value.to_ascii_lowercase().as_str() {
-        "fabric" => Loader::Fabric,
-        "quilt" => Loader::Quilt,
-        "forge" => Loader::Forge,
-        "neoforge" => Loader::NeoForge,
-        "liteloader" => Loader::LiteLoader,
-        "rift" => Loader::Rift,
+/// Modrinth 类别 id 的中文展示名；表里没有的标签在搜索结果里按加载器 id 处理。
+fn category_name(id: &str) -> Option<&'static str> {
+    Some(match id {
+        // 模组类别
+        "adventure" => "冒险",
+        "cursed" => "诅咒",
+        "decoration" => "装饰",
+        "economy" => "经济",
+        "equipment" => "装备",
+        "food" => "食物",
+        "game-mechanics" => "游戏机制",
+        "library" => "前置库",
+        "magic" => "魔法",
+        "management" => "管理",
+        "minigame" => "小游戏",
+        "mobs" => "生物",
+        "optimization" => "优化",
+        "social" => "社交",
+        "storage" => "存储",
+        "technology" => "科技",
+        "transportation" => "交通",
+        "utility" => "实用",
+        "worldgen" => "世界生成",
+        // 资源包类别（分辨率保留原样）
+        "128x" => "128x",
+        "16x" => "16x",
+        "256x" => "256x",
+        "32x" => "32x",
+        "48x" => "48x",
+        "512x+" => "512x+",
+        "64x" => "64x",
+        "8x-" => "8x-",
+        "audio" => "音频",
+        "blocks" => "方块",
+        "combat" => "战斗",
+        "core-shaders" => "核心光影",
+        "entities" => "实体",
+        "environment" => "环境",
+        "fonts" => "字体",
+        "gui" => "界面",
+        "items" => "物品",
+        "locale" => "语言",
+        "modded" => "模组支持",
+        "models" => "模型",
+        "realistic" => "写实",
+        "simplistic" => "简约",
+        "themed" => "主题",
+        "tweaks" => "调整",
+        "vanilla-like" => "原版风格",
+        // 光影类别
+        "atmosphere" => "大气",
+        "bloom" => "泛光",
+        "cartoon" => "卡通",
+        "colored-lighting" => "彩色光照",
+        "fantasy" => "奇幻",
+        "foliage" => "植被",
+        "high" => "高配",
+        "low" => "低配",
+        "medium" => "中配",
+        "path-tracing" => "路径追踪",
+        "pbr" => "PBR",
+        "potato" => "极低配",
+        "reflections" => "反射",
+        "screenshot" => "截图",
+        "semi-realistic" => "半写实",
+        "shadows" => "阴影",
         _ => return None,
     })
 }
@@ -364,6 +442,8 @@ struct WireHit {
     description: String,
     project_type: String,
     #[serde(default)]
+    categories: Vec<String>,
+    #[serde(default)]
     icon_url: Option<String>,
     #[serde(default)]
     downloads: u64,
@@ -373,12 +453,15 @@ impl WireHit {
     fn into_summary(self) -> Option<ProjectSummary> {
         let kind = content_type(&self.project_type)?;
         let page_url = page_url(kind, &self.slug);
+        let (categories, loaders) = split_tags(self.categories);
         Some(ProjectSummary {
             project: ProjectRef::new(ProviderId::Modrinth, self.project_id),
             slug: self.slug,
             page_url,
             name: self.title,
             description: self.description,
+            categories,
+            loaders,
             icon_url: self.icon_url,
             kind,
             downloads: self.downloads,
@@ -389,11 +472,17 @@ impl WireHit {
 #[derive(Deserialize)]
 struct WireProject {
     id: String,
+    #[serde(default)]
+    game_versions: Vec<String>,
     slug: String,
     title: String,
     #[serde(default)]
     description: String,
     project_type: String,
+    #[serde(default)]
+    categories: Vec<String>,
+    #[serde(default)]
+    loaders: Vec<String>,
     #[serde(default)]
     icon_url: Option<String>,
     #[serde(default)]
@@ -404,12 +493,24 @@ impl WireProject {
     fn into_summary(self) -> Option<ProjectSummary> {
         let kind = content_type(&self.project_type)?;
         let page_url = page_url(kind, &self.slug);
+        let categories = dedup(
+            self.categories
+                .into_iter()
+                .map(|tag| {
+                    let name = category_name(&tag).unwrap_or(&tag).to_string();
+                    Category::new(tag, name)
+                })
+                .collect(),
+        );
+        let loaders = dedup(self.loaders.iter().map(|tag| loader_tag(tag)).collect());
         Some(ProjectSummary {
             project: ProjectRef::new(ProviderId::Modrinth, self.id),
             slug: self.slug,
             page_url,
             name: self.title,
             description: self.description,
+            categories,
+            loaders,
             icon_url: self.icon_url,
             kind,
             downloads: self.downloads,
@@ -417,10 +518,27 @@ impl WireProject {
     }
 }
 
+/// 搜索命中里的 `categories` 同时混有类别和平台加载器 id。
+///
+/// 已知类别映射成展示名；其余标签按加载器 id 原样保留，未知的新加载器也不会丢失。
+fn split_tags(tags: Vec<String>) -> (Vec<Category>, Vec<LoaderTag>) {
+    let mut categories = Vec::new();
+    let mut loaders = Vec::new();
+    for tag in tags {
+        match category_name(&tag) {
+            Some(name) => categories.push(Category::new(tag, name)),
+            None => loaders.push(loader_tag(&tag)),
+        }
+    }
+    (dedup(categories), dedup(loaders))
+}
+
 #[derive(Deserialize)]
 struct WireVersion {
     id: String,
     project_id: String,
+    #[serde(default)]
+    name: String,
     version_number: String,
     #[serde(default)]
     version_type: String,
@@ -510,6 +628,7 @@ mod tests {
         WireVersion {
             id: "version".to_string(),
             project_id: "project".to_string(),
+            name: "Example 1.0.0".to_string(),
             version_number: "1.0.0".to_string(),
             version_type: "beta".to_string(),
             date_published: Some("2024-01-01T00:00:00Z".to_string()),
@@ -540,6 +659,7 @@ mod tests {
             .await
             .unwrap();
 
+        assert_eq!(version.display_name, "Example 1.0.0");
         assert_eq!(version.channel, Channel::Beta);
         assert_eq!(version.project.id, "project");
         assert_eq!(version.relations.len(), 1);
@@ -590,6 +710,74 @@ mod tests {
 
         assert_eq!(identified.project.id, "project");
         assert_eq!(identified.version, "1.0.0");
+    }
+
+    #[test]
+    fn summary_splits_loader_tags_from_categories() {
+        let summary = WireHit {
+            project_id: "project".to_string(),
+            slug: "sodium".to_string(),
+            title: "Sodium".to_string(),
+            description: String::new(),
+            project_type: "mod".to_string(),
+            categories: vec![
+                "fabric".to_string(),
+                "optimization".to_string(),
+                "quilt".to_string(),
+                "optimization".to_string(),
+            ],
+            icon_url: None,
+            downloads: 1,
+        }
+        .into_summary()
+        .unwrap();
+
+        assert_eq!(summary.categories, [Category::new("optimization", "优化")]);
+        assert_eq!(summary.loaders, [loader_tag("fabric"), loader_tag("quilt")]);
+    }
+
+    #[test]
+    fn unknown_loader_tags_are_preserved_as_strings() {
+        let (categories, loaders) = split_tags(vec![
+            "16x".to_string(),
+            "optimization".to_string(),
+            "babric".to_string(),
+            "custom-loader".to_string(),
+        ]);
+        assert_eq!(
+            categories,
+            [
+                Category::new("16x", "16x"),
+                Category::new("optimization", "优化")
+            ]
+        );
+        assert_eq!(loaders, [loader_tag("babric"), loader_tag("custom-loader")]);
+        assert_eq!(loaders[0].name, "Babric");
+        assert_eq!(loaders[1].name, "custom-loader");
+    }
+
+    #[test]
+    fn project_summary_uses_declared_loaders() {
+        let summary = WireProject {
+            id: "project".to_string(),
+            game_versions: vec!["1.20.1".to_string()],
+            slug: "sodium".to_string(),
+            title: "Sodium".to_string(),
+            description: String::new(),
+            project_type: "mod".to_string(),
+            categories: vec!["optimization".to_string()],
+            loaders: vec!["fabric".to_string(), "neoforge".to_string()],
+            icon_url: None,
+            downloads: 1,
+        }
+        .into_summary()
+        .unwrap();
+
+        assert_eq!(summary.categories, [Category::new("optimization", "优化")]);
+        assert_eq!(
+            summary.loaders,
+            [loader_tag("fabric"), loader_tag("neoforge")]
+        );
     }
 
     #[test]

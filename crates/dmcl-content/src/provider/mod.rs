@@ -14,20 +14,84 @@ use async_trait::async_trait;
 
 pub use curseforge::{CurseForge, CURSEFORGE_API_KEY};
 
+pub use crate::model::Category;
 use crate::model::{
-    Channel, ContentType, HashKind, IdentifiedVersion, Loader, ProjectRef, ProjectSummary,
-    ProjectVersion, ProviderId,
+    Channel, ContentType, HashKind, IdentifiedVersion, Loader, LoaderTag, ProjectRef,
+    ProjectSummary, ProjectVersion, ProviderId, VersionSummary,
 };
+
+impl From<Loader> for LoaderTag {
+    fn from(loader: Loader) -> Self {
+        let id = match loader {
+            Loader::Fabric => "fabric",
+            Loader::Quilt => "quilt",
+            Loader::Forge => "forge",
+            Loader::NeoForge => "neoforge",
+            Loader::LiteLoader => "liteloader",
+            Loader::Rift => "rift",
+        };
+        loader_tag(id)
+    }
+}
+
+/// 平台加载器 id 的展示名映射；id 统一小写，未知加载器回退为原 id。
+pub(crate) fn loader_tag(id: &str) -> LoaderTag {
+    let id = id.to_ascii_lowercase();
+    let name = match id.as_str() {
+        "fabric" => "Fabric",
+        "quilt" => "Quilt",
+        "forge" => "Forge",
+        "neoforge" => "NeoForge",
+        "liteloader" => "LiteLoader",
+        "rift" => "Rift",
+        "babric" => "Babric",
+        "bta-babric" => "BTA Fabric",
+        "bukkit" => "Bukkit",
+        "bungeecord" => "BungeeCord",
+        "canvas" => "Canvas",
+        "datapack" => "Datapack",
+        "folia" => "Folia",
+        "geyser" => "Geyser",
+        "iris" => "Iris",
+        "java-agent" => "Java Agent",
+        "legacy-fabric" => "Legacy Fabric",
+        "minecraft" => "Minecraft",
+        "modloader" => "ModLoader",
+        "nilloader" => "NilLoader",
+        "optifine" => "OptiFine",
+        "ornithe" => "Ornithe",
+        "paper" => "Paper",
+        "purpur" => "Purpur",
+        "spigot" => "Spigot",
+        "sponge" => "Sponge",
+        "vanilla" => "Vanilla",
+        "velocity" => "Velocity",
+        "waterfall" => "Waterfall",
+        _ => return LoaderTag::new(id.clone(), id),
+    };
+    LoaderTag::new(id, name)
+}
 
 /// 一个内容提供方。
 #[async_trait]
 pub trait Provider: Send + Sync {
     async fn search(&self, query: &SearchQuery) -> Result<SearchPage>;
     async fn projects(&self, ids: &[String]) -> Result<Vec<ProjectSummary>>;
-    async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<ProjectVersion>>;
+    /// 项目支持的 Minecraft 游戏版本列表，用于详情页先展示折叠分组、展开时再取具体版本。
+    async fn game_versions(&self, project: &str) -> Result<Vec<String>>;
+    /// 版本摘要列表，用于展示和选择；不包含依赖关系。
+    async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<VersionSummary>>;
+    /// 单个完整版本，包含依赖关系；依赖解析只能使用这个接口。
     async fn version(&self, project: &str, version_id: &str) -> Result<ProjectVersion>;
+    /// 版本的文件详情页地址；项目页由 [`ProjectSummary::page_url`] 提供。
+    fn version_page_url(
+        &self,
+        project: &ProjectSummary,
+        version: &VersionSummary,
+    ) -> Option<String>;
     async fn categories(&self, kind: ContentType) -> Result<Vec<Category>>;
-    async fn loaders(&self, kind: ContentType) -> Result<Vec<Loader>>;
+    /// 平台支持用于筛选的加载器（id + 展示名）。
+    async fn loaders(&self, kind: ContentType) -> Result<Vec<LoaderTag>>;
     /// 识别本地文件时使用的哈希算法。
     fn hash_kind(&self) -> HashKind;
     /// 用本地文件哈希反查版本；返回的 `hash` 原样带回。
@@ -180,8 +244,8 @@ pub struct SearchQuery {
     pub text: String,
     pub kind: ContentType,
     pub game_version: Option<String>,
-    /// 只要支持这个加载器的项目。
-    pub loader: Option<Loader>,
+    /// 只要支持这个加载器 id 的项目。
+    pub loader: Option<String>,
     pub category: Option<String>,
     pub sort: Sort,
     pub offset: u32,
@@ -200,18 +264,12 @@ pub struct SearchPage {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VersionFilter {
     pub game_version: Option<String>,
-    /// 只要支持这个加载器的版本。
-    pub loader: Option<Loader>,
+    /// 只要支持这个加载器 id 的版本。
+    pub loader: Option<String>,
     /// 允许的发布渠道（含更稳定的渠道）。
     pub channel: Option<Channel>,
     /// 按发布时间从新到旧，最多返回多少条；安装时通常传 1。
     pub limit: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Category {
-    pub id: String,
-    pub name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +296,17 @@ pub(crate) fn encode_component(value: &str) -> String {
 /// 项目 id 列表编码成 JSON 数组，用于批量查询。
 pub(crate) fn json_array(values: &[String]) -> String {
     serde_json::to_string(values).expect("字符串数组总能序列化")
+}
+
+/// 保持原顺序去重。
+pub(crate) fn dedup<T: Eq>(values: Vec<T>) -> Vec<T> {
+    let mut out = Vec::with_capacity(values.len());
+    for value in values {
+        if !out.contains(&value) {
+            out.push(value);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -271,11 +340,15 @@ mod tests {
             unimplemented!()
         }
 
+        async fn game_versions(&self, _project: &str) -> Result<Vec<String>> {
+            unimplemented!()
+        }
+
         async fn versions(
             &self,
             _project: &str,
             _filter: &VersionFilter,
-        ) -> Result<Vec<ProjectVersion>> {
+        ) -> Result<Vec<VersionSummary>> {
             unimplemented!()
         }
 
@@ -283,11 +356,19 @@ mod tests {
             unimplemented!()
         }
 
+        fn version_page_url(
+            &self,
+            _project: &ProjectSummary,
+            _version: &VersionSummary,
+        ) -> Option<String> {
+            None
+        }
+
         async fn categories(&self, _kind: ContentType) -> Result<Vec<Category>> {
             unimplemented!()
         }
 
-        async fn loaders(&self, _kind: ContentType) -> Result<Vec<Loader>> {
+        async fn loaders(&self, _kind: ContentType) -> Result<Vec<LoaderTag>> {
             unimplemented!()
         }
 

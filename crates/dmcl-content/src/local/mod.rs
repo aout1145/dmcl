@@ -53,9 +53,14 @@ pub struct LocalEntry {
 
 /// 扫描 `game_dir` 下某类内容的顶层条目。
 pub async fn scan(game_dir: &Path, kind: ContentType) -> Result<Vec<LocalContent>> {
+    scan_dir(&game_dir.join(kind.dir()), kind).await
+}
+
+/// 直接扫描已解析好的内容目录（如 `.../mods`）。
+pub async fn scan_dir(content_dir: &Path, kind: ContentType) -> Result<Vec<LocalContent>> {
     match kind {
-        ContentType::Mod => mods::scan(game_dir).await,
-        ContentType::ResourcePack | ContentType::ShaderPack => packs::scan(game_dir, kind).await,
+        ContentType::Mod => mods::scan(content_dir).await,
+        ContentType::ResourcePack | ContentType::ShaderPack => packs::scan(content_dir, kind).await,
     }
 }
 

@@ -30,10 +30,9 @@ struct Pack {
     archive: bool,
 }
 
-/// 扫描 `game_dir` 下 `kind` 对应的目录。
-pub async fn scan(game_dir: &Path, kind: ContentType) -> Result<Vec<LocalContent>> {
-    let dir = game_dir.join(kind.dir());
-    let mut entries = match tokio::fs::read_dir(&dir).await {
+/// 扫描已解析好的资源包 / 光影包目录。
+pub async fn scan(dir: &Path, kind: ContentType) -> Result<Vec<LocalContent>> {
+    let mut entries = match tokio::fs::read_dir(dir).await {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err).with_context(|| format!("无法读取 {}", dir.display())),

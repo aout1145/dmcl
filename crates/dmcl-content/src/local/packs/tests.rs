@@ -71,7 +71,9 @@ async fn resource_pack_reads_description_and_icon() {
         ],
     );
 
-    let scanned = scan(&dir, ContentType::ResourcePack).await.unwrap();
+    let scanned = scan(&dir.join("resourcepacks"), ContentType::ResourcePack)
+        .await
+        .unwrap();
     assert_eq!(scanned.len(), 1);
     let content = &scanned[0];
     assert_eq!(content.kind, ContentType::ResourcePack);
@@ -101,7 +103,9 @@ async fn shader_pack_only_reads_the_name_and_icon() {
         ],
     );
 
-    let scanned = scan(&dir, ContentType::ShaderPack).await.unwrap();
+    let scanned = scan(&dir.join("shaderpacks"), ContentType::ShaderPack)
+        .await
+        .unwrap();
     assert_eq!(scanned.len(), 1);
     let entry = &scanned[0].entries[0];
     assert_eq!(entry.name, "Shader_v8.2");
@@ -123,7 +127,9 @@ async fn unpacked_packs_keep_their_directory_name_and_have_no_hash() {
     .unwrap();
     std::fs::write(resource.join("pack.png"), b"icon").unwrap();
 
-    let scanned = scan(&dir, ContentType::ResourcePack).await.unwrap();
+    let scanned = scan(&dir.join("resourcepacks"), ContentType::ResourcePack)
+        .await
+        .unwrap();
     assert_eq!(scanned.len(), 1);
     let content = &scanned[0];
     assert_eq!(content.sha1, "");
@@ -147,7 +153,9 @@ async fn disabled_and_hidden_entries() {
     write_zip(&packs.join("nested/inner.zip"), &[]);
     std::fs::write(packs.join("notes.txt"), b"notes").unwrap();
 
-    let scanned = scan(&dir, ContentType::ShaderPack).await.unwrap();
+    let scanned = scan(&dir.join("shaderpacks"), ContentType::ShaderPack)
+        .await
+        .unwrap();
     let names: Vec<_> = scanned
         .iter()
         .map(|content| content.entries[0].name.as_str())
@@ -164,7 +172,9 @@ async fn broken_zip_is_listed_by_file_name() {
     std::fs::create_dir_all(&packs).unwrap();
     std::fs::write(packs.join("broken.zip"), b"not a zip").unwrap();
 
-    let scanned = scan(&dir, ContentType::ResourcePack).await.unwrap();
+    let scanned = scan(&dir.join("resourcepacks"), ContentType::ResourcePack)
+        .await
+        .unwrap();
     assert_eq!(scanned.len(), 1);
     assert_eq!(scanned[0].entries[0].name, "broken");
     assert_eq!(scanned[0].entries[0].description, None);
@@ -178,11 +188,11 @@ async fn broken_zip_is_listed_by_file_name() {
 async fn scan_missing_pack_directory_is_empty() {
     let dir = temp_dir();
 
-    assert!(scan(&dir, ContentType::ResourcePack)
+    assert!(scan(&dir.join("resourcepacks"), ContentType::ResourcePack)
         .await
         .unwrap()
         .is_empty());
-    assert!(scan(&dir, ContentType::ShaderPack)
+    assert!(scan(&dir.join("shaderpacks"), ContentType::ShaderPack)
         .await
         .unwrap()
         .is_empty());

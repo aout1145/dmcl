@@ -1,4 +1,4 @@
-//! 扫描 `<game_dir>/mods/` 下的模组文件。
+//! 扫描内容目录下的模组文件。
 
 mod meta;
 mod parse;
@@ -14,13 +14,12 @@ use crate::local::{parallel_map, LocalContent, LocalEntry};
 use crate::model::ContentType;
 use meta::ParsedMeta;
 
-/// 扫描 `<game_dir>/mods/`。
+/// 扫描已解析好的 `mods` 目录。
 ///
-/// 只认顶层的 `*.jar` 和 `*.jar.disabled`；`mods/` 不存在时返回空列表。
+/// 只认顶层的 `*.jar` 和 `*.jar.disabled`；目录不存在时返回空列表。
 /// 目录枚举用 tokio，哈希和 zip 解析放进阻塞线程池，并在线程池内按文件分片并行。
-pub async fn scan(game_dir: &Path) -> Result<Vec<LocalContent>> {
-    let mods_dir = game_dir.join(ContentType::Mod.dir());
-    let mut entries = match tokio::fs::read_dir(&mods_dir).await {
+pub async fn scan(mods_dir: &Path) -> Result<Vec<LocalContent>> {
+    let mut entries = match tokio::fs::read_dir(mods_dir).await {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err).with_context(|| format!("无法读取 {}", mods_dir.display())),

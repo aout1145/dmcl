@@ -38,7 +38,7 @@ impl ContentType {
     }
 }
 
-/// 加载器。本地 jar 声明的格式与在线平台的加载器共用这一套名字。
+/// 本地 jar 声明的加载器格式；到在线平台加载器 id / 展示名的转换由提供方层完成。
 ///
 /// 本地元数据只能声明前四种格式，且不是完整的兼容性集合：1.20.1 的 Forge 与 NeoForge
 /// 共用 `META-INF/mods.toml` 和 `forge` 加载器 id，单看 jar 无法区分。
@@ -52,16 +52,34 @@ pub enum Loader {
     Rift,
 }
 
-impl Loader {
-    /// 展示用的名字。
-    pub fn display_name(self) -> &'static str {
-        match self {
-            Self::Fabric => "Fabric",
-            Self::Quilt => "Quilt",
-            Self::Forge => "Forge",
-            Self::NeoForge => "NeoForge",
-            Self::LiteLoader => "LiteLoader",
-            Self::Rift => "Rift",
+/// 平台加载器标签：原始 id + 展示名。未知的新加载器 id 会原样保留，展示名回退为 id。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoaderTag {
+    pub id: String,
+    pub name: String,
+}
+
+impl LoaderTag {
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+}
+
+/// 平台类别或筛选标签：原始 id + 展示名。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Category {
+    pub id: String,
+    pub name: String,
+}
+
+impl Category {
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
         }
     }
 }
@@ -102,37 +120,67 @@ pub struct ProjectSummary {
     pub page_url: String,
     pub name: String,
     pub description: String,
+    /// 平台类别：原始类别 id 与展示名（不含加载器标签）。
+    pub categories: Vec<Category>,
+    /// 项目支持的加载器：原始加载器 id 与展示名；未知加载器 id 原样保留。
+    pub loaders: Vec<LoaderTag>,
     pub icon_url: Option<String>,
     pub kind: ContentType,
     pub downloads: u64,
 }
 
-/// 平台上的一个具体版本。
+/// 版本列表中的摘要：展示、排序和下载文件所需的信息，不含依赖关系。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectVersion {
+pub struct VersionSummary {
     pub project: ProjectRef,
     /// 平台版本 / 文件 id。
     pub id: String,
     /// 上游版本号。
     pub version: String,
+    /// 平台提供的可读标题（如 Modrinth 的版本 name、CurseForge 的文件 displayName）；
+    /// 缺失时回退版本号或文件名。
+    pub display_name: String,
     /// 发布渠道。
     pub channel: Channel,
     /// 平台发布时间；版本列表按它从新到旧排序。
     pub published: time::OffsetDateTime,
     pub game_versions: Vec<String>,
-    /// 该版本支持的加载器；每个平台都映射到共用的 [`Loader`]。
-    pub loaders: Vec<Loader>,
-    pub relations: Vec<Relation>,
+    /// 该版本支持的加载器：原始加载器 id 与展示名；未知加载器 id 原样保留。
+    pub loaders: Vec<LoaderTag>,
     pub files: Vec<PackageFile>,
 }
 
-impl ProjectVersion {
+impl VersionSummary {
     /// 要安装的文件：优先 PRIMARY，没有标记时取第一个。
     pub fn primary_file(&self) -> Option<&PackageFile> {
         self.files
             .iter()
             .find(|file| file.primary)
             .or_else(|| self.files.first())
+    }
+
+    /// 补上依赖关系，组成完整版本。
+    pub fn with_relations(self, relations: Vec<Relation>) -> ProjectVersion {
+        ProjectVersion {
+            summary: self,
+            relations,
+        }
+    }
+}
+
+/// 完整版本：版本摘要与依赖关系。依赖解析和递归安装只能使用这个类型；
+/// `Provider::version` 返回它，`Provider::versions` 返回不含依赖的 [`VersionSummary`]。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectVersion {
+    pub summary: VersionSummary,
+    pub relations: Vec<Relation>,
+}
+
+impl std::ops::Deref for ProjectVersion {
+    type Target = VersionSummary;
+
+    fn deref(&self) -> &Self::Target {
+        &self.summary
     }
 }
 

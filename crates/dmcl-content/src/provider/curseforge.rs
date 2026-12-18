@@ -17,12 +17,12 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use super::{
-    encode_component, Category, HashMatch, Loader, Provider, SearchPage, SearchQuery, Sort,
-    VersionFilter,
+    dedup, encode_component, loader_tag, Category, HashMatch, Provider, SearchPage, SearchQuery,
+    Sort, VersionFilter,
 };
 use crate::model::{
-    Channel, ContentType, HashKind, IdentifiedVersion, PackageFile, ProjectRef, ProjectSummary,
-    ProjectVersion, ProviderId, Relation, RelationKind,
+    Channel, ContentType, HashKind, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef,
+    ProjectSummary, ProjectVersion, ProviderId, Relation, RelationKind, VersionSummary,
 };
 
 const BASE: &str = "https://api.curseforge.com/v1";
@@ -88,7 +88,7 @@ impl Provider for CurseForge {
         if let Some(game_version) = &query.game_version {
             params.push(format!("gameVersion={}", encode_component(game_version)));
             // CurseForge 要求加载器过滤必须和游戏版本一起用。
-            if let Some(loader) = query.loader.and_then(loader_type) {
+            if let Some(loader) = query.loader.as_deref().and_then(loader_type) {
                 params.push(format!("modLoaderType={loader}"));
             }
         }
@@ -128,7 +128,19 @@ impl Provider for CurseForge {
             .collect())
     }
 
-    async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<ProjectVersion>> {
+    async fn game_versions(&self, project: &str) -> Result<Vec<String>> {
+        let url = format!("{BASE}/mods/{}", encode_component(project));
+        let mod_: Envelope<WireMod> = self.get(&url).await?;
+        let versions: Vec<String> = mod_
+            .data
+            .latest_files_indexes
+            .into_iter()
+            .filter_map(|index| index.game_version)
+            .collect();
+        Ok(dedup(versions))
+    }
+
+    async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<VersionSummary>> {
         let limit = filter.limit.max(1) as usize;
         let mut out = Vec::new();
         let mut index = 0u32;
@@ -140,7 +152,7 @@ impl Provider for CurseForge {
             if let Some(game_version) = &filter.game_version {
                 params.push(format!("gameVersion={}", encode_component(game_version)));
             }
-            if let Some(loader) = filter.loader.and_then(loader_type) {
+            if let Some(loader) = filter.loader.as_deref().and_then(loader_type) {
                 params.push(format!("modLoaderType={loader}"));
             }
             let page: Page<WireFile> = self
@@ -155,7 +167,7 @@ impl Provider for CurseForge {
             }
             let fetched = page.data.len() as u32;
             for file in page.data {
-                let version = to_version(file)?;
+                let version = to_summary(file)?;
                 if !matches_filter(&version, filter) {
                     continue;
                 }
@@ -188,6 +200,21 @@ impl Provider for CurseForge {
         Ok(version)
     }
 
+    fn version_page_url(
+        &self,
+        project: &ProjectSummary,
+        version: &VersionSummary,
+    ) -> Option<String> {
+        if project.page_url.is_empty() || version.id.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{}/files/{}",
+            project.page_url.trim_end_matches('/'),
+            version.id
+        ))
+    }
+
     async fn categories(&self, kind: ContentType) -> Result<Vec<Category>> {
         let categories: Envelope<Vec<WireCategory>> = self
             .get(&format!(
@@ -195,26 +222,17 @@ impl Provider for CurseForge {
                 class_id(kind)
             ))
             .await?;
-        Ok(categories
-            .data
-            .into_iter()
-            .map(|category| Category {
-                id: category.id.to_string(),
-                name: category.name,
-            })
-            .collect())
+        Ok(categories.data.into_iter().map(category_tag).collect())
     }
 
-    async fn loaders(&self, kind: ContentType) -> Result<Vec<Loader>> {
+    async fn loaders(&self, kind: ContentType) -> Result<Vec<LoaderTag>> {
         if kind != ContentType::Mod {
             return Ok(Vec::new());
         }
-        Ok(vec![
-            Loader::Forge,
-            Loader::Fabric,
-            Loader::Quilt,
-            Loader::NeoForge,
-        ])
+        Ok(["forge", "fabric", "quilt", "neoforge", "liteloader"]
+            .into_iter()
+            .map(loader_tag)
+            .collect())
     }
 
     fn hash_kind(&self) -> HashKind {
@@ -374,6 +392,105 @@ impl Murmur2 {
     }
 }
 
+fn category_tag(category: WireCategory) -> Category {
+    let name = category_display_name(&category.name)
+        .unwrap_or(&category.name)
+        .to_string();
+    Category::new(category.id.to_string(), name)
+}
+
+/// CurseForge 类别名到中文展示名的映射（provider 内部实现）；未知类别保留接口原文。
+fn category_display_name(name: &str) -> Option<&'static str> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        // 模组类别
+        "world gen" => "世界生成",
+        "biomes" => "生物群系",
+        "ores and resources" => "矿物与资源",
+        "structures" => "结构",
+        "dimensions" => "维度",
+        "mobs" => "生物",
+        "technology" => "科技",
+        "processing" => "加工",
+        "player transport" => "玩家运输",
+        "energy, fluid, and item transport" => "能量、流体与物品运输",
+        "farming" => "农业",
+        "energy" => "能源",
+        "genetics" => "基因",
+        "magic" => "魔法",
+        "storage" => "存储",
+        "adventure and rpg" => "冒险与角色扮演",
+        "map and information" => "地图与信息",
+        "cosmetic" => "装饰外观",
+        "addons" => "附加组件",
+        "thermal expansion" => "热力膨胀",
+        "tinker's construct" => "匠魂",
+        "industrial craft" => "工业时代",
+        "thaumcraft" => "神秘时代",
+        "buildcraft" => "建筑工艺",
+        "forestry" => "林业",
+        "armor, tools, and weapons" => "盔甲、工具与武器",
+        "server utility" => "服务器实用",
+        "food" => "食物",
+        "blood magic" => "血魔法",
+        "applied energistics 2" => "应用能源 2",
+        "redstone" => "红石",
+        "twitch integration" => "Twitch 集成",
+        "automation" => "自动化",
+        "mcreator" => "MCreator",
+        "utility & qol" => "实用与体验优化",
+        "galacticraft" => "星系",
+        "education" => "教育",
+        "kubejs" => "KubeJS",
+        "skyblock" => "空岛",
+        "performance" => "性能",
+        "bug fixes" => "错误修复",
+        "integrated dynamics" => "集成动力",
+        "twilight forest" => "暮色森林",
+        "modjam 2025" => "ModJam 2025",
+        "creativemode" => "创造模式",
+        "refined storage" => "精致存储",
+        "farmer's delight" => "农夫乐事",
+        "horror" => "恐怖",
+        "crafttweaker" => "CraftTweaker",
+        "create" => "机械动力",
+        "api and library" => "API 与前置库",
+        "miscellaneous" => "杂项",
+        "optimization" => "优化",
+        // 光影类别
+        "realistic" => "写实",
+        "fantasy" => "奇幻",
+        "vanilla" => "原版",
+        // 资源包常见类别（分辨率保留原样）
+        "16x" => "16x",
+        "32x" => "32x",
+        "64x" => "64x",
+        "128x" => "128x",
+        "256x+" => "256x+",
+        "512x+" => "512x+",
+        "cartoon" => "卡通",
+        "simplistic" => "简约",
+        "themed" => "主题",
+        "modern" => "现代",
+        "medieval" => "中世纪",
+        "cute" => "可爱",
+        "mod support" => "模组支持",
+        "audio" => "音频",
+        "gui" => "界面",
+        "items" => "物品",
+        "blocks" => "方块",
+        "environment" => "环境",
+        "entities" => "实体",
+        "fonts" => "字体",
+        "models" => "模型",
+        "utility" => "实用",
+        "tweaks" => "调整",
+        "decoration" => "装饰",
+        "traditional" => "传统",
+        "minimalistic" => "极简",
+        _ => return None,
+    })
+}
+
 fn class_id(kind: ContentType) -> u32 {
     match kind {
         ContentType::Mod => 6,
@@ -430,38 +547,49 @@ fn relation_kind(relation_type: u8) -> Option<RelationKind> {
     }
 }
 
-/// CF 的 `modLoaderType`；CF 不支持的加载器返回 `None`。
-fn loader_type(loader: Loader) -> Option<u32> {
-    match loader {
-        Loader::Forge => Some(1),
-        Loader::LiteLoader => Some(3),
-        Loader::Fabric => Some(4),
-        Loader::Quilt => Some(5),
-        Loader::NeoForge => Some(6),
-        Loader::Rift => None,
+/// CF 的 `modLoaderType`；CF 不支持的加载器 id 返回 `None`。
+fn loader_type(loader: &str) -> Option<u32> {
+    match loader.to_ascii_lowercase().as_str() {
+        "forge" => Some(1),
+        "liteloader" => Some(3),
+        "fabric" => Some(4),
+        "quilt" => Some(5),
+        "neoforge" => Some(6),
+        _ => None,
     }
 }
 
-/// `gameVersions` 里的加载器名字。
-fn loader_from_name(value: &str) -> Option<Loader> {
-    Some(match value.to_ascii_lowercase().as_str() {
-        "fabric" => Loader::Fabric,
-        "quilt" => Loader::Quilt,
-        "forge" => Loader::Forge,
-        "neoforge" => Loader::NeoForge,
-        "liteloader" => Loader::LiteLoader,
-        "rift" => Loader::Rift,
-        _ => return None,
-    })
+fn loader_from_type(value: u32) -> Option<&'static str> {
+    match value {
+        1 => Some("forge"),
+        3 => Some("liteloader"),
+        4 => Some("fabric"),
+        5 => Some("quilt"),
+        6 => Some("neoforge"),
+        _ => None,
+    }
 }
 
-/// 把 `gameVersions` 拆成游戏版本与加载器：CF 把两者混在同一个数组里。
-fn split_game_versions(values: Vec<String>) -> (Vec<String>, Vec<Loader>) {
+/// `gameVersions` 里的加载器名字，统一转成小写加载器 id。
+fn loader_from_name(value: &str) -> Option<&'static str> {
+    match value.to_ascii_lowercase().as_str() {
+        "fabric" => Some("fabric"),
+        "quilt" => Some("quilt"),
+        "forge" => Some("forge"),
+        "neoforge" => Some("neoforge"),
+        "liteloader" => Some("liteloader"),
+        "rift" => Some("rift"),
+        _ => None,
+    }
+}
+
+/// 把 `gameVersions` 拆成游戏版本与加载器 id：CF 把两者混在同一个数组里。
+fn split_game_versions(values: Vec<String>) -> (Vec<String>, Vec<LoaderTag>) {
     let mut game_versions = Vec::new();
     let mut loaders = Vec::new();
     for value in values {
         match loader_from_name(&value) {
-            Some(loader) => loaders.push(loader),
+            Some(loader) => loaders.push(loader_tag(loader)),
             None => game_versions.push(value),
         }
     }
@@ -469,7 +597,7 @@ fn split_game_versions(values: Vec<String>) -> (Vec<String>, Vec<Loader>) {
 }
 
 /// 平台的 version 列表已经按游戏版本和加载器筛过，这里再补渠道等本地条件。
-fn matches_filter(version: &ProjectVersion, filter: &VersionFilter) -> bool {
+fn matches_filter(version: &VersionSummary, filter: &VersionFilter) -> bool {
     if filter
         .channel
         .is_some_and(|allowed| version.channel > allowed)
@@ -483,8 +611,13 @@ fn matches_filter(version: &ProjectVersion, filter: &VersionFilter) -> bool {
             return false;
         }
     }
-    if let Some(wanted) = filter.loader {
-        if !version.loaders.is_empty() && !version.loaders.contains(&wanted) {
+    if let Some(wanted) = &filter.loader {
+        if !version.loaders.is_empty()
+            && !version
+                .loaders
+                .iter()
+                .any(|loader| loader.id.eq_ignore_ascii_case(wanted))
+        {
             return false;
         }
     }
@@ -508,7 +641,7 @@ fn identified(wire: WireFile) -> IdentifiedVersion {
     }
 }
 
-fn to_version(wire: WireFile) -> Result<ProjectVersion> {
+fn to_summary(wire: WireFile) -> Result<VersionSummary> {
     let published = wire
         .file_date
         .as_deref()
@@ -519,13 +652,6 @@ fn to_version(wire: WireFile) -> Result<ProjectVersion> {
         })?;
     let version = version_name(&wire);
     let (game_versions, loaders) = split_game_versions(wire.game_versions);
-    let relation = wire.dependencies.into_iter().filter_map(|dependency| {
-        Some(Relation {
-            project: ProjectRef::new(ProviderId::CurseForge, dependency.mod_id.to_string()),
-            version: None,
-            kind: relation_kind(dependency.relation_type)?,
-        })
-    });
     let sha1 = wire
         .hashes
         .iter()
@@ -540,17 +666,32 @@ fn to_version(wire: WireFile) -> Result<ProjectVersion> {
         sha512: None,
     }];
 
-    Ok(ProjectVersion {
+    Ok(VersionSummary {
         project: ProjectRef::new(ProviderId::CurseForge, wire.mod_id.to_string()),
         id: wire.id.to_string(),
-        version,
+        version: version.clone(),
+        display_name: version,
         channel: channel(wire.release_type),
         published,
         game_versions,
         loaders,
-        relations: relation.collect(),
         files,
     })
+}
+
+fn to_version(mut wire: WireFile) -> Result<ProjectVersion> {
+    let dependencies = std::mem::take(&mut wire.dependencies);
+    let relations = dependencies
+        .into_iter()
+        .filter_map(|dependency| {
+            Some(Relation {
+                project: ProjectRef::new(ProviderId::CurseForge, dependency.mod_id.to_string()),
+                version: None,
+                kind: relation_kind(dependency.relation_type)?,
+            })
+        })
+        .collect();
+    Ok(to_summary(wire)?.with_relations(relations))
 }
 
 #[derive(Deserialize)]
@@ -585,6 +726,10 @@ struct WireMod {
     #[serde(default)]
     download_count: u64,
     #[serde(default)]
+    categories: Vec<WireCategory>,
+    #[serde(default)]
+    latest_files_indexes: Vec<WireFileIndex>,
+    #[serde(default)]
     logo: Option<WireAsset>,
 }
 
@@ -592,17 +737,37 @@ impl WireMod {
     fn into_summary(self) -> Option<ProjectSummary> {
         let kind = content_type(self.class_id?)?;
         let page_url = page_url(kind, &self.slug);
+        let categories = dedup(self.categories.into_iter().map(category_tag).collect());
+        let loaders = dedup(
+            self.latest_files_indexes
+                .iter()
+                .filter_map(|index| index.mod_loader_type)
+                .filter_map(loader_from_type)
+                .map(loader_tag)
+                .collect(),
+        );
         Some(ProjectSummary {
             project: ProjectRef::new(ProviderId::CurseForge, self.id.to_string()),
             slug: self.slug,
             page_url,
             name: self.name,
             description: self.summary,
+            categories,
+            loaders,
             icon_url: self.logo.and_then(|logo| logo.thumbnail_url),
             kind,
             downloads: self.download_count,
         })
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireFileIndex {
+    #[serde(default)]
+    game_version: Option<String>,
+    #[serde(default)]
+    mod_loader_type: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -710,9 +875,10 @@ mod tests {
 
         assert_eq!(version.project.id, "7");
         assert_eq!(version.id, "42");
+        assert_eq!(version.display_name, "1.0.0");
         assert_eq!(version.channel, Channel::Beta);
         assert_eq!(version.game_versions, ["1.20.1"]);
-        assert_eq!(version.loaders, [Loader::Fabric]);
+        assert_eq!(version.loaders, [LoaderTag::new("fabric", "Fabric")]);
         assert_eq!(version.relations[0].project.id, "9");
         assert_eq!(version.relations[0].kind, RelationKind::Required);
         assert_eq!(version.primary_file().unwrap().sha1.as_deref(), Some("aa"));
@@ -730,11 +896,71 @@ mod tests {
     }
 
     #[test]
+    fn version_list_summary_keeps_display_fields() {
+        let version = to_summary(wire_file()).unwrap();
+        assert_eq!(version.id, "42");
+        assert_eq!(version.version, "1.0.0");
+        assert_eq!(
+            version.primary_file().unwrap().filename,
+            "example-1.0.0.jar"
+        );
+    }
+
+    #[test]
+    fn summary_collects_categories_and_loaders() {
+        let summary = WireMod {
+            id: 7,
+            name: "Sodium".to_string(),
+            slug: "sodium".to_string(),
+            summary: String::new(),
+            class_id: Some(6),
+            download_count: 1,
+            categories: vec![
+                WireCategory {
+                    id: 1,
+                    name: "Optimization".to_string(),
+                },
+                WireCategory {
+                    id: 1,
+                    name: "Optimization".to_string(),
+                },
+            ],
+            latest_files_indexes: vec![
+                WireFileIndex {
+                    game_version: Some("1.20.1".to_string()),
+                    mod_loader_type: Some(4),
+                },
+                WireFileIndex {
+                    game_version: Some("1.20.1".to_string()),
+                    mod_loader_type: Some(6),
+                },
+                WireFileIndex {
+                    game_version: Some("1.19.2".to_string()),
+                    mod_loader_type: Some(99),
+                },
+            ],
+            logo: None,
+        }
+        .into_summary()
+        .unwrap();
+
+        assert_eq!(summary.categories, [Category::new("1", "优化")]);
+        assert_eq!(
+            summary.loaders,
+            [
+                LoaderTag::new("fabric", "Fabric"),
+                LoaderTag::new("neoforge", "NeoForge")
+            ]
+        );
+    }
+
+    #[test]
     fn loaders_map_to_mod_loader_types() {
-        assert_eq!(loader_type(Loader::Fabric), Some(4));
-        assert_eq!(loader_type(Loader::NeoForge), Some(6));
-        assert_eq!(loader_type(Loader::Rift), None);
-        assert_eq!(loader_from_name("NeoForge"), Some(Loader::NeoForge));
+        assert_eq!(loader_type("fabric"), Some(4));
+        assert_eq!(loader_type("neoforge"), Some(6));
+        assert_eq!(loader_type("rift"), None);
+        assert_eq!(loader_from_type(40), None);
+        assert_eq!(loader_from_name("NeoForge"), Some("neoforge"));
         assert_eq!(loader_from_name("4"), None);
     }
 

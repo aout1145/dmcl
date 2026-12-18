@@ -535,7 +535,7 @@ async fn scan_lists_top_level_jar_files_with_sha1() {
     );
     std::fs::write(mods.join("broken.jar"), b"not a zip").unwrap();
 
-    let scanned = scan(&dir).await.unwrap();
+    let scanned = scan(&dir.join("mods")).await.unwrap();
     let names: Vec<_> = scanned
         .iter()
         .map(|content| {
@@ -565,7 +565,7 @@ async fn scan_lists_top_level_jar_files_with_sha1() {
 async fn scan_missing_mods_dir_is_empty() {
     let dir = temp_dir();
 
-    assert!(scan(&dir).await.unwrap().is_empty());
+    assert!(scan(&dir.join("mods")).await.unwrap().is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -583,7 +583,7 @@ async fn scan_keeps_file_order_when_parsing_in_parallel() {
         );
     }
 
-    let scanned = scan(&dir).await.unwrap();
+    let scanned = scan(&dir.join("mods")).await.unwrap();
     let ids: Vec<_> = scanned
         .iter()
         .map(|content| content.entries[0].id.as_deref().unwrap())
