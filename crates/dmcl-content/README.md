@@ -32,9 +32,9 @@ src/
 - 平台差异只出现在 `provider/` 的实现里；对外统一用 `model.rs` 的类型。平台项目页链接、
   版本详情页链接（`Provider::version_page_url`）、内容类型映射、分页和排序都由实现自己
   处理。
-- CurseForge 需要 API key：编译时读 `DMCL_CURSEFORGE_API_KEY`，未设置时仍可编译，但调用方
-  不应把 CurseForge 注册进 `Providers`。识别用 Murmur2 指纹（去掉空白字节、seed 1，按 u32
-  的小写十六进制与平台交换）。
+- CurseForge 需要 API key：编译时读取 `DMCL_CURSEFORGE_API_KEY` 作为内置值，调用方也可以
+  传入自定义 key；没有可用的 key 时不应把 CurseForge 注册进 `Providers`。识别用 Murmur2
+  指纹（去掉空白字节、seed 1，按 u32 的小写十六进制与平台交换）。
 - 各平台在自己的实现里维护加载器 id 到展示名的映射（统一小写，未知 id 回退原文）；
   本地 `Loader` 枚举到 `LoaderTag` 的转换由 `provider/mod.rs` 的 `From<Loader>` 完成，
   查询筛选仍传字符串 id。

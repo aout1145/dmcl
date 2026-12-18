@@ -38,6 +38,8 @@ pub struct DownloadConfig {
     pub retry_max_delay_ms: u64,
     /// 安装器 processor 用哪个 Java，或自动选择。
     pub java: JavaChoice,
+    /// 自定义 CurseForge API key；`None` 或空白字符串时回退到编译时内置的 key。
+    pub curseforge_api_key: Option<String>,
 }
 
 impl Default for DownloadConfig {
@@ -55,6 +57,7 @@ impl Default for DownloadConfig {
             retry_base_delay_ms: defaults.retry_base_delay.as_millis() as u64,
             retry_max_delay_ms: defaults.retry_max_delay.as_millis() as u64,
             java: JavaChoice::Auto,
+            curseforge_api_key: None,
         }
     }
 }
@@ -66,6 +69,14 @@ impl DownloadConfig {
             Duration::from_millis(self.retry_base_delay_ms),
             Duration::from_millis(self.retry_max_delay_ms),
         )
+    }
+
+    /// 自定义 CurseForge API key；未配置或为空白时返回 `None`。
+    pub fn curseforge_api_key(&self) -> Option<&str> {
+        self.curseforge_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
     }
 }
 
@@ -151,5 +162,19 @@ mod tests {
         assert_eq!(download.max_retries, 5);
         assert_eq!(download.retry_base_delay, Duration::from_millis(250));
         assert_eq!(download.retry_max_delay, Duration::from_millis(8_000));
+    }
+
+    #[test]
+    fn curseforge_api_key_ignores_empty_configured_values() {
+        let mut download = DownloadConfig::default();
+        assert_eq!(download.curseforge_api_key(), None);
+
+        download.curseforge_api_key = Some("  custom-key  ".to_string());
+        assert_eq!(download.curseforge_api_key(), Some("custom-key"));
+
+        for empty in ["", "   "] {
+            download.curseforge_api_key = Some(empty.to_string());
+            assert_eq!(download.curseforge_api_key(), None);
+        }
     }
 }

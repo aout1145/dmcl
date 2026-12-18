@@ -33,7 +33,8 @@
 //!     "官方启动器": "…"
 //!   },
 //!   "minecraft_root": "官方启动器",
-//!   "download": { "max_connections": 64, "skip_music": false, "java": "autoselect", … },
+//!   "download": { "max_connections": 64, "skip_music": false, "java": "autoselect",
+//!                 "curseforge_api_key": null, … },
 //!   "gtk4": { "theme": "system", "accent": "system", "font_scale": 100,
 //!             "renderer": "auto", "window_width": 960, "window_height": 640,
 //!             "window_maximized": false }
@@ -918,7 +919,11 @@ mod tests {
             },
             "minecraft_roots": { "test": "/mc" },
             "minecraft_root": "test",
-            "download": { "mirror": "mirror-first", "skip_music": true }
+            "download": {
+                "mirror": "mirror-first",
+                "skip_music": true,
+                "curseforge_api_key": "custom-key"
+            }
         }"#;
         let (config, warnings) = Config::parse(text);
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -951,6 +956,10 @@ mod tests {
         assert_eq!(config.minecraft_root, "test");
         assert_eq!(config.download.mirror, MirrorPolicy::MirrorFirst);
         assert!(config.download.skip_music);
+        assert_eq!(
+            config.download.curseforge_api_key.as_deref(),
+            Some("custom-key")
+        );
     }
 
     #[test]

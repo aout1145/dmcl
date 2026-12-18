@@ -294,8 +294,13 @@ impl SimpleComponent for ContentPage {
             effective_game_dir(&config, &root_path, &name)
         };
 
-        let source = config.read().download_source();
-        let (providers, _) = content_providers(&source);
+        let (source, providers) = {
+            let config = config.read();
+            let source = config.download_source();
+            let curseforge_api_key = config.download.curseforge_api_key().map(str::to_owned);
+            let (providers, _) = content_providers(&source, curseforge_api_key.as_deref());
+            (source, providers)
+        };
 
         let download = gtk::Button::builder()
             .child(

@@ -451,9 +451,14 @@ impl SimpleComponent for ContentDownloadPage {
         let window: gtk::Window = app_window.upcast();
         let page_toast = PageToast::new(&root_widget);
         let config = config_store::store().config();
-        let source = config.read().download_source();
-
-        let (providers, provider_ids) = content_providers(&source);
+        let (source, providers, provider_ids) = {
+            let config = config.read();
+            let source = config.download_source();
+            let curseforge_api_key = config.download.curseforge_api_key().map(str::to_owned);
+            let (providers, provider_ids) =
+                content_providers(&source, curseforge_api_key.as_deref());
+            (source, providers, provider_ids)
+        };
         let provider = provider_ids[0];
         let instance_game_version = game_version.clone();
 
@@ -1289,13 +1294,16 @@ fn sync_dropdown(
     syncing.set(false);
 }
 
-pub(crate) fn content_providers(source: &Source) -> (Arc<Providers>, Vec<ProviderId>) {
+pub(crate) fn content_providers(
+    source: &Source,
+    curseforge_api_key: Option<&str>,
+) -> (Arc<Providers>, Vec<ProviderId>) {
     let mut entries: Vec<(ProviderId, Arc<dyn Provider>)> = vec![(
         ProviderId::Modrinth,
         Arc::new(Modrinth::new(source.clone())),
     )];
     let mut provider_ids = vec![ProviderId::Modrinth];
-    if let Some(api_key) = CURSEFORGE_API_KEY {
+    if let Some(api_key) = curseforge_api_key.or(CURSEFORGE_API_KEY) {
         entries.push((
             ProviderId::CurseForge,
             Arc::new(CurseForge::new(source.clone(), api_key)),

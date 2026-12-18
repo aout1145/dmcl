@@ -1,4 +1,4 @@
-//! 首选项里的「下载」分类：下载源、并发、分块、重试与安装器 Java。
+//! 首选项里的「下载」分类：下载源、并发、分块、重试、安装器 Java 与 CurseForge API key。
 //!
 //! 改动先写进本页副本，防抖后整段写回共享配置。下载任务在开始时读取配置，所以修改从下一次
 //! 安装或启动起生效。
@@ -52,6 +52,7 @@ pub(super) enum DownloadMsg {
     MaxRetriesChanged(u32),
     RetryBaseDelayChanged(u32),
     RetryMaxDelayChanged(u32),
+    CurseForgeKeyChanged(String),
     JavaSelected(u32),
     /// 某个 Java 探测结束。
     Probed {
@@ -95,6 +96,7 @@ pub(super) struct DownloadPage {
     max_retries_row: adw::SpinRow,
     retry_base_delay_row: adw::SpinRow,
     retry_max_delay_row: adw::SpinRow,
+    curseforge_api_key_row: adw::PasswordEntryRow,
     java_expander: adw::ExpanderRow,
 }
 
@@ -149,6 +151,13 @@ impl SimpleComponent for DownloadPage {
                 retry_base_delay_row -> adw::SpinRow {},
                 #[local_ref]
                 retry_max_delay_row -> adw::SpinRow {},
+            },
+
+            add = &adw::PreferencesGroup {
+                set_title: "CurseForge",
+                set_description: Some("访问 CurseForge 在线内容所需的 API key，留空时使用内置 key。"),
+                #[local_ref]
+                curseforge_api_key_row -> adw::PasswordEntryRow {},
             },
 
             add = &adw::PreferencesGroup {
@@ -308,6 +317,23 @@ impl SimpleComponent for DownloadPage {
             DownloadMsg::RetryMaxDelayChanged,
         );
 
+        let curseforge_api_key_row = adw::PasswordEntryRow::builder().title("API key").build();
+        if let Some(key) = &download.curseforge_api_key {
+            curseforge_api_key_row.set_text(key);
+        }
+        curseforge_api_key_row.connect_changed({
+            let sender = sender.clone();
+            let syncing = Rc::clone(&syncing);
+            move |row| {
+                if syncing.get() {
+                    return;
+                }
+                let _ = sender
+                    .input_sender()
+                    .send(DownloadMsg::CurseForgeKeyChanged(row.text().to_string()));
+            }
+        });
+
         let java_expander = adw::ExpanderRow::builder()
             .title("安装器 Java")
             .use_markup(false)
@@ -346,6 +372,7 @@ impl SimpleComponent for DownloadPage {
             max_retries_row: max_retries_row.clone(),
             retry_base_delay_row: retry_base_delay_row.clone(),
             retry_max_delay_row: retry_max_delay_row.clone(),
+            curseforge_api_key_row: curseforge_api_key_row.clone(),
             java_expander: java_expander.clone(),
         };
 
@@ -408,6 +435,14 @@ impl SimpleComponent for DownloadPage {
             DownloadMsg::RetryMaxDelayChanged(value) => {
                 self.download.retry_max_delay_ms = u64::from(value);
                 self.mark_dirty(&sender);
+            }
+            DownloadMsg::CurseForgeKeyChanged(text) => {
+                let value = text.trim();
+                let next = (!value.is_empty()).then(|| value.to_string());
+                if self.download.curseforge_api_key != next {
+                    self.download.curseforge_api_key = next;
+                    self.mark_dirty(&sender);
+                }
             }
             DownloadMsg::JavaSelected(index) => {
                 if index as usize > self.java_list.javas().len() {
@@ -477,6 +512,14 @@ impl DownloadPage {
             self.download.retry_base_delay_ms,
         );
         set_spin(&self.retry_max_delay_row, self.download.retry_max_delay_ms);
+        let api_key = self
+            .download
+            .curseforge_api_key
+            .as_deref()
+            .unwrap_or_default();
+        if self.curseforge_api_key_row.text() != api_key {
+            self.curseforge_api_key_row.set_text(api_key);
+        }
 
         let index = self.java_list.index_for_choice(&self.download.java);
         self.java_list.sync(index, true);
