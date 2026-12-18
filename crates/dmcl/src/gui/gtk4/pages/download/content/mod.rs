@@ -372,11 +372,44 @@ impl SimpleComponent for ContentDownloadPage {
                             set_description: Some("可以换个名称或放宽检索条件后再试。"),
                         },
 
-                        add_named[Some("failed")] = &adw::StatusPage {
-                            set_icon_name: Some("dialog-error-symbolic"),
-                            set_title: "搜索失败",
-                            #[watch]
-                            set_description: model.error.as_deref(),
+                        add_named[Some("failed")] = &gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 12,
+                            set_halign: gtk::Align::Center,
+                            set_valign: gtk::Align::Center,
+                            set_margin_start: 32,
+                            set_margin_end: 32,
+
+                            gtk::Image {
+                                set_icon_name: Some("dialog-error-symbolic"),
+                                set_pixel_size: 48,
+                                add_css_class: "error",
+                            },
+
+                            gtk::Label {
+                                set_label: "搜索失败",
+                                add_css_class: "title-2",
+                            },
+
+                            gtk::Label {
+                                set_use_markup: true,
+                                #[watch]
+                                set_label: model.error.as_deref().unwrap_or(""),
+                                set_wrap: true,
+                                set_justify: gtk::Justification::Center,
+                                set_max_width_chars: 56,
+                                add_css_class: "dim-label",
+                            },
+
+                            gtk::Button {
+                                set_label: "重试",
+                                set_halign: gtk::Align::Center,
+                                add_css_class: "pill",
+                                add_css_class: "suggested-action",
+                                connect_clicked[sender] => move |_| {
+                                    sender.input(ContentMsg::Search);
+                                },
+                            },
                         },
 
                         add_named[Some("list")] = &gtk::Box {

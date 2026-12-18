@@ -164,7 +164,13 @@ impl Fetcher {
                     let retry_after = err
                         .downcast_ref::<HttpStatusError>()
                         .and_then(|error| error.retry_after);
-                    last = Some(err.context(format!("从 {candidate} 取数失败")));
+                    let is_status_error = err.downcast_ref::<HttpStatusError>().is_some();
+                    // HTTP 状态错误自己已经带上 URL，不再重复包一层候选地址。
+                    last = Some(if is_status_error {
+                        err
+                    } else {
+                        err.context(format!("从 {candidate} 取数失败"))
+                    });
                     if attempt == attempts {
                         break;
                     }
@@ -194,11 +200,19 @@ impl Fetcher {
             builder = builder.body(body.clone());
         }
 
-        let response = ensure_success(builder.send().await?, url)?;
+        // 调用方会给非 HTTP 状态错误包上候选 URL，这里去掉 reqwest 自带的 URL，
+        // 避免同一条错误里出现两遍地址。
+        let response = builder
+            .send()
+            .await
+            .map_err(|err| anyhow::Error::new(err.without_url()))
+            .and_then(|response| ensure_success(response, url))?;
         let headers = response.headers().clone();
-        let bytes = response.bytes().await?;
-        let text = String::from_utf8(bytes.to_vec())
-            .with_context(|| format!("{url} 的响应不是合法 UTF-8"))?;
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|err| anyhow::Error::new(err.without_url()))?;
+        let text = String::from_utf8(bytes.to_vec()).context("响应不是合法 UTF-8")?;
         Ok(Fetched { headers, text })
     }
 }
