@@ -43,7 +43,7 @@ rc_mutex = "warn"
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.96"
 license = "GPL-3.0-or-later"
 authors = ["a_out_"]
 
