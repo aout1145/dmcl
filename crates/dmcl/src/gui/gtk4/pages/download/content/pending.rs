@@ -9,10 +9,9 @@ use relm4::gtk::gdk;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
-use dmcl_content::{ContentType, Providers, VersionSummary};
+use dmcl_content::{ContentType, Providers, ResolvedContent, VersionSummary};
 use dmcl_mirror::Source;
 
-use super::resolve::PendingItem;
 use super::versions::{VersionBrowser, VersionBrowserInit};
 use crate::gui::gtk4::DIALOG_PADDING;
 use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
@@ -20,7 +19,7 @@ use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_l
 pub(crate) struct PendingInit {
     pub(crate) window: gtk::Window,
     pub(crate) providers: Arc<Providers>,
-    pub(crate) pending: Vec<PendingItem>,
+    pub(crate) pending: Vec<ResolvedContent>,
     pub(crate) loading: bool,
     pub(crate) source: Source,
     pub(crate) icons: IconCache,
@@ -42,7 +41,7 @@ pub(crate) enum PendingOut {
 
 #[derive(Debug)]
 pub(crate) enum PendingMsg {
-    SetItems(Vec<PendingItem>),
+    SetItems(Vec<ResolvedContent>),
     SetLoading(bool),
     RowAction(PendingRowOut),
     ChooserOut(ChooserOut),
@@ -54,7 +53,7 @@ pub(crate) struct PendingDialog {
     dialog: adw::Dialog,
     window: gtk::Window,
     providers: Arc<Providers>,
-    pending: Vec<PendingItem>,
+    pending: Vec<ResolvedContent>,
     loading: bool,
     source: Source,
     icons: IconCache,
@@ -288,7 +287,7 @@ enum PendingRowMsg {
 }
 
 struct PendingRow {
-    item: PendingItem,
+    item: ResolvedContent,
     icon: OnlineIcon,
     source: Source,
     icons: IconCache,
@@ -309,7 +308,8 @@ impl PendingRow {
             return self.item.version.version.clone();
         }
         self.item
-            .file()
+            .version
+            .primary_file()
             .map(|file| file.filename.clone())
             .unwrap_or_else(|| "没有文件".to_string())
     }
@@ -317,7 +317,7 @@ impl PendingRow {
 
 #[relm4::factory(pub(crate))]
 impl FactoryComponent for PendingRow {
-    type Init = (PendingItem, Source, IconCache);
+    type Init = (ResolvedContent, Source, IconCache);
     type Input = PendingRowMsg;
     type Output = PendingRowOut;
     type CommandOutput = ();

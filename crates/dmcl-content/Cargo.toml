@@ -1,6 +1,6 @@
 [package]
 name = "dmcl-content"
-description = "Manage Minecraft content: local scan and online content providers."
+description = "Manage Minecraft content: local scan, online providers, identification and dependency resolution."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

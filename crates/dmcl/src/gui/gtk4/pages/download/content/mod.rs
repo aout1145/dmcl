@@ -1,8 +1,8 @@
 //! 通用内容下载页：在线搜索项目、查看详情并解析依赖加入待下载列表。
 //!
-//! 页面按内容类型与目标安装目录构造；游戏版本、加载器由调用方传入默认值，用户可在顶部
-//! 检索选项里修改。详情对话框只取版本列表做展示和选择，点击下载项时再单独取完整版本并
-//! 递归解析 Required 依赖。
+//! 页面按内容类型与目标安装目录构造；游戏版本、加载器由调用方传入实例值，用户可在顶部
+//! 检索选项里修改检索条件，但依赖解析与实例兼容性始终按传入值判断。详情对话框只取版本
+//! 列表做展示和选择，点击下载项时再单独取完整版本并递归解析 Required 依赖。
 
 mod confirm;
 mod detail;
@@ -25,8 +25,8 @@ use dmcl_content::provider::Provider;
 use dmcl_content::provider::curseforge::{CURSEFORGE_API_KEY, CurseForge};
 use dmcl_content::provider::modrinth::Modrinth;
 use dmcl_content::{
-    Category, ContentType, Loader, LoaderTag, ProjectSummary, ProviderId, Providers, SearchPage,
-    SearchQuery, Sort,
+    Category, ContentType, Loader, LoaderTag, ProjectSummary, ProviderId, Providers,
+    ResolvedContent, SearchPage, SearchQuery, Sort, add_with_dependencies,
 };
 use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mirror::Source;
@@ -40,7 +40,7 @@ use crate::gui::gtk4::widgets::online_icon::{IconCache, icon_cache};
 
 use detail::{DetailDialog, DetailInit, DetailOut};
 use pending::{PendingDialog, PendingInit, PendingMsg, PendingOut};
-use resolve::{PendingItem, add_with_dependencies, download_items, download_task};
+use resolve::{download_items, download_task};
 
 /// 搜索每页条数。
 const SEARCH_LIMIT: u32 = 40;
@@ -68,9 +68,9 @@ pub(crate) struct ContentDownloadArgs {
     /// 内容安装目录（如 `.../mods`）。
     pub install_dir: PathBuf,
     pub kind: ContentType,
-    /// 默认检索游戏版本。
+    /// 实例的游戏版本；作为默认检索条件，并固定用于依赖解析与兼容性判断。
     pub game_version: Option<String>,
-    /// 默认检索加载器；仅模组页使用。
+    /// 实例的加载器；仅模组页使用，作为默认检索条件并固定用于依赖解析与兼容性判断。
     pub loader: Option<Loader>,
     /// 关闭标签前是否需要确认：有待下载项或正在解析依赖时置 true。
     pub pending_dirty: Rc<Cell<bool>>,
@@ -85,6 +85,9 @@ pub(crate) struct ContentDownloadPage {
     instance_name: String,
     install_dir: PathBuf,
     kind: ContentType,
+    /// 实例的目标游戏版本与加载器；依赖解析和兼容性判断固定使用。
+    instance_game_version: Option<String>,
+    instance_loader: Option<String>,
     source: Source,
     providers: Arc<Providers>,
     provider_ids: Vec<ProviderId>,
@@ -124,7 +127,7 @@ pub(crate) struct ContentDownloadPage {
     // 详情 / 待下载列表。
     detail_dialog: Option<Controller<DetailDialog>>,
     pending_dialog: Option<Controller<PendingDialog>>,
-    pending: Vec<PendingItem>,
+    pending: Vec<ResolvedContent>,
     pending_busy: bool,
     pending_dirty: Rc<Cell<bool>>,
 }
@@ -176,7 +179,7 @@ pub(crate) enum ContentMsg {
     },
     DetailOut(DetailOut),
     AddResolved {
-        result: Result<(Vec<PendingItem>, usize), String>,
+        result: Result<(Vec<ResolvedContent>, usize), String>,
     },
     FabClicked,
     PendingOut(PendingOut),
@@ -450,6 +453,7 @@ impl SimpleComponent for ContentDownloadPage {
 
         let (providers, provider_ids) = content_providers(&source);
         let provider = provider_ids[0];
+        let instance_game_version = game_version.clone();
 
         let syncing = Rc::new(Cell::new(false));
 
@@ -517,6 +521,7 @@ impl SimpleComponent for ContentDownloadPage {
         } else {
             None
         };
+        let instance_loader = default_loader_tag.as_ref().map(|tag| tag.id.clone());
         let loader = default_loader_tag.as_ref().map(|tag| tag.id.clone());
         let loader_options = if kind == ContentType::Mod {
             let mut options = vec![None];
@@ -585,6 +590,8 @@ impl SimpleComponent for ContentDownloadPage {
             instance_name,
             install_dir,
             kind,
+            instance_game_version,
+            instance_loader,
             source: source.clone(),
             providers: Arc::clone(&providers),
             provider_ids,
@@ -743,6 +750,8 @@ impl SimpleComponent for ContentDownloadPage {
                         icons: Arc::clone(&self.icons),
                         game_version: self.game_version.clone(),
                         loader,
+                        instance_game_version: self.instance_game_version.clone(),
+                        instance_loader: self.instance_loader.clone(),
                         kind: self.kind,
                     })
                     .forward(sender.input_sender(), ContentMsg::DetailOut);
@@ -895,17 +904,13 @@ impl SimpleComponent for ContentDownloadPage {
                     let providers = Arc::clone(&self.providers);
                     let kind = self.kind;
                     let install_dir = self.install_dir.clone();
-                    let game_version = self.game_version.clone();
-                    let loader = if kind == ContentType::Mod {
-                        self.loader.clone()
-                    } else {
-                        None
-                    };
+                    let game_version = self.instance_game_version.clone();
+                    let loader = self.instance_loader.clone();
                     let mut pending = self.pending.clone();
                     let previous_count = pending.len();
                     let sender = sender.clone();
                     relm4::spawn(async move {
-                        let result: Result<(Vec<PendingItem>, usize), String> = async {
+                        let result: Result<(Vec<ResolvedContent>, usize), String> = async {
                             add_with_dependencies(
                                 &providers,
                                 kind,

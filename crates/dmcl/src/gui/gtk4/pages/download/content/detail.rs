@@ -31,6 +31,9 @@ pub(crate) struct DetailInit {
     pub(crate) game_version: Option<String>,
     /// 检索时选择的加载器 id。
     pub(crate) loader: Option<String>,
+    /// 实例的目标游戏版本与加载器；确认框据此判断所选版本是否兼容。
+    pub(crate) instance_game_version: Option<String>,
+    pub(crate) instance_loader: Option<String>,
     pub(crate) kind: ContentType,
 }
 
@@ -76,6 +79,8 @@ pub(crate) struct DetailDialog {
     icons: IconCache,
     browser: Controller<VersionBrowser>,
     confirm_dialog: Option<Controller<ConfirmDialog>>,
+    instance_game_version: Option<String>,
+    instance_loader: Option<String>,
 }
 
 impl DetailDialog {
@@ -208,6 +213,8 @@ impl SimpleComponent for DetailDialog {
             icons,
             game_version,
             loader,
+            instance_game_version,
+            instance_loader,
             kind,
         } = init;
 
@@ -248,6 +255,8 @@ impl SimpleComponent for DetailDialog {
             icons,
             browser,
             confirm_dialog: None,
+            instance_game_version,
+            instance_loader,
         };
         let header_icon_widget = model.header_icon.widget().clone();
         let browser_widget = model.browser.widget().clone();
@@ -306,6 +315,8 @@ impl SimpleComponent for DetailDialog {
                         providers: Arc::clone(&self.providers),
                         source: self.source.clone(),
                         icons: Arc::clone(&self.icons),
+                        instance_game_version: self.instance_game_version.clone(),
+                        instance_loader: self.instance_loader.clone(),
                     })
                     .forward(sender.input_sender(), DetailMsg::ConfirmOut);
                 self.confirm_dialog = Some(controller);

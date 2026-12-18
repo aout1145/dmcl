@@ -1,9 +1,10 @@
 # dmcl-content
 
-本地内容扫描、在线内容提供方（Modrinth 与 CurseForge）与已装内容识别。负责把游戏目录里的
-内容文件解析成展示信息，并按哈希在线反查版本；不读配置文件。
+本地内容扫描、在线内容提供方（Modrinth 与 CurseForge）、已装内容识别与依赖解析。负责把
+内容目录里的内容文件解析成展示信息、按哈希在线反查版本，并从已选版本递归解析要一并安装
+的依赖；不读配置文件，也不写盘。
 
-`game_dir` 和内容提供方都由调用方传入；本地元数据只用于展示。
+内容目录和内容提供方都由调用方传入；本地元数据只用于展示。
 
 ## 模块布局
 
@@ -19,6 +20,7 @@ src/
     mods/         mods/ 扫描、并行解析、sha1、各加载器元数据
     packs/        resourcepacks/ 与 shaderpacks/ 扫描，zip 或目录
   contents.rs     已装内容：单类扫描与多平台识别
+  resolve.rs      依赖解析：递归补齐 Required 依赖并合并到已选列表
 ```
 
 ## 约定
@@ -65,8 +67,15 @@ src/
   `VersionSummary::display_name` 保存平台提供的可读标题：Modrinth 取版本的 `name`，
   CurseForge 取文件的 `displayName`，缺失时回退版本号或文件名。依赖关系映射成
   `Relation { project, version, kind }`：`Required` / `Optional` / `Incompatible` /
-  `Bundled` 原样保留，具体怎么用由调用方决定；安装流程只自动处理 `Required` 并跳过
+  `Bundled` 原样保留，具体怎么用由调用方决定；依赖解析只自动处理 `Required` 并跳过
   `Bundled`。Modrinth 的版本级依赖在解析单个版本时用 `/v2/versions?ids=` 批量补出项目 id。
+- 依赖解析由 `resolve` 负责：调用方传入手动选择的项目版本、确认后的可选依赖与已有已选
+  列表，递归补齐未安装的 `Required` 依赖。手动选择的版本与给定游戏版本或加载器不兼容时
+  只加入该版本，不解析依赖。已装内容按同平台项目 id 或跨平台 slug 跳过；
+  同一项目已在已选列表里时，依赖只在发布时间更新时替换，手动选择总是替换同项目。依赖版本
+  优先使用平台钉住且兼容当前游戏版本与加载器的版本；否则按 Modrinth App 的规则，在当前
+  游戏版本与加载器兼容的版本中先取最新正式版（`Release`），没有正式版才放宽到 `Beta`，
+  再没有才取 `Alpha`。
 - 两个平台的版本列表都在本地按发布时间从新到旧排序，不依赖 API 返回顺序。
 - 资源包和光影可以是 zip 或未打包目录：名称取文件 / 目录名（去掉 `.disabled` 和 `.zip`），
   图标取根目录的 `pack.png`，资源包再读 `pack.mcmeta` 的描述（文本组件摊平成纯文本，去掉旧版

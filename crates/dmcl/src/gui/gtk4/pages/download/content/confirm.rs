@@ -1,4 +1,5 @@
-//! 添加下载项前的确认对话框：展示当前下载项与直接声明的依赖分组。
+//! 添加下载项前的确认对话框：展示当前下载项与直接声明的依赖分组；与当前实例不兼容时
+//! 显示警告，依赖只作为手动安装提示。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use relm4::prelude::*;
 
 use dmcl_content::{
     ProjectRef, ProjectSummary, ProjectVersion, Providers, Relation, RelationKind, VersionSummary,
+    is_compatible,
 };
 use dmcl_mirror::Source;
 
@@ -28,6 +30,8 @@ pub(crate) struct ConfirmInit {
     pub(crate) providers: Arc<Providers>,
     pub(crate) source: Source,
     pub(crate) icons: IconCache,
+    pub(crate) instance_game_version: Option<String>,
+    pub(crate) instance_loader: Option<String>,
 }
 
 /// 确认对话框发给详情对话框的消息。
@@ -252,6 +256,7 @@ pub(crate) struct ConfirmDialog {
     icon_class: &'static str,
     loading: bool,
     fetch_started: bool,
+    incompatible_warning: Option<String>,
     error: Option<String>,
     required_items: Vec<DependencyItem>,
     optional_items: Vec<OptionalDependency>,
@@ -355,6 +360,23 @@ impl SimpleComponent for ConfirmDialog {
                             set_margin_bottom: DIALOG_PADDING,
                             set_margin_start: DIALOG_PADDING,
                             set_margin_end: DIALOG_PADDING,
+
+                            adw::PreferencesGroup {
+                                #[watch]
+                                set_visible: model.incompatible_warning.is_some(),
+
+                                add = &adw::ActionRow {
+                                    set_use_markup: false,
+                                    set_title: model.incompatible_warning.as_deref().unwrap_or_default(),
+                                    set_title_lines: 0,
+
+                                    add_prefix = &gtk::Image {
+                                        set_icon_name: Some("dialog-warning-symbolic"),
+                                        set_valign: gtk::Align::Center,
+                                        add_css_class: "warning",
+                                    },
+                                },
+                            },
 
                             adw::PreferencesGroup {
                                 add = &adw::ActionRow {
@@ -470,10 +492,31 @@ impl SimpleComponent for ConfirmDialog {
             providers,
             source,
             icons,
+            instance_game_version,
+            instance_loader,
         } = init;
+        let incompatible_warning = (!is_compatible(
+            &version,
+            instance_game_version.as_deref(),
+            instance_loader.as_deref(),
+        ))
+        .then(|| {
+            format!(
+                "该{}与当前实例不兼容，自动依赖解析已禁用",
+                super::content_kind_label(summary.kind)
+            )
+        });
+        let incompatible = incompatible_warning.is_some();
         let downloadable = is_downloadable(&version);
         let dialog_title = format!("下载 {}", download_title(&version));
-        let required_title = format!("以下{}会一并安装", super::content_kind_label(summary.kind));
+        let required_title = if incompatible {
+            format!(
+                "需要手动安装以下{}",
+                super::content_kind_label(summary.kind)
+            )
+        } else {
+            format!("以下{}会一并安装", super::content_kind_label(summary.kind))
+        };
         let item_title_markup = download_title_markup(&version, downloadable);
         let item_subtitle = published_label(&version);
         let item_url = providers
@@ -505,6 +548,7 @@ impl SimpleComponent for ConfirmDialog {
             icon_class,
             loading: true,
             fetch_started: false,
+            incompatible_warning,
             error: None,
             required_items: Vec::new(),
             optional_items: Vec::new(),
@@ -548,14 +592,18 @@ impl SimpleComponent for ConfirmDialog {
                         self.version = version.summary.clone();
                         self.full_version = Some(version);
                         self.required_items = required;
-                        self.optional_items = optional
-                            .into_iter()
-                            .map(|(item, relation)| OptionalDependency {
-                                item,
-                                relation,
-                                selected: false,
-                            })
-                            .collect();
+                        self.optional_items = if self.incompatible_warning.is_some() {
+                            Vec::new()
+                        } else {
+                            optional
+                                .into_iter()
+                                .map(|(item, relation)| OptionalDependency {
+                                    item,
+                                    relation,
+                                    selected: false,
+                                })
+                                .collect()
+                        };
                         self.sync_dependency_rows();
                     }
                     Err(err) => {
