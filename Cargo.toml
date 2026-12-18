@@ -98,6 +98,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 shell-words = "1"
 libc = "0.2"
 notify = "9"
+notify-debouncer-full = { version = "0.8", features = ["tokio"] }
 relm4 = { version = "0.11", features = ["libadwaita", "gnome_50"] }
 gtk4 = { version = "0.11", features = ["v4_24"] }
 libadwaita = { version = "0.9", features = ["v1_10"] }

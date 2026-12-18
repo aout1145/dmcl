@@ -2,6 +2,7 @@
 
 pub(crate) mod app;
 pub(crate) mod pages;
+pub(crate) mod watch;
 pub(crate) mod widgets;
 
 use crate::config::{Gtk4Renderer, LoadedConfig};

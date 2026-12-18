@@ -2,13 +2,13 @@
 //!
 //! 模组、资源包、光影共用这一个页面，由 [`ContentType`] 决定目录、文件后缀和文案。
 //! 载入时扫描本地文件、按哈希识别版本并批量取项目摘要，列表出现时名称、描述和版本已经
-//! 就绪；图标在行进入视口附近后分块下载。内容目录用 notify
+//! 就绪；图标在行进入视口附近后分块下载。内容目录由 [`crate::gui::gtk4::watch`]
 //! 监听，增删文件后自动重扫；分类显示时才扫描，jar 解析、图标解码和在线请求都在后台进行，
 //! 避免阻塞主线程。每行提供禁用 / 启用与升级按钮（无法在线识别的内容不显示升级），顶部可
 //! 一次检查并升级全部可升级内容。关闭版本隔离时只管理共享的根目录，页面顶部提示未开启，开启
 //! 后可使用完整功能。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -21,8 +21,8 @@ use dmcl_content::{
 use dmcl_game::VersionRef;
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mirror::Source;
+use notify::Event;
 use notify::event::{EventKind, ModifyKind};
-use notify::{Event, RecursiveMode, Watcher};
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
@@ -34,6 +34,7 @@ use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::download::content::{
     content_download_label, content_icon_name, content_kind_label, content_providers, download_task,
 };
+use crate::gui::gtk4::watch::{DirWatcher, WatchPolicy, nearest_existing};
 use crate::gui::gtk4::widgets::content_list::{
     ContentAction, ContentList, ContentListEntry, ContentListInit, ContentListItem, ContentListMsg,
     ContentListOut,
@@ -1308,76 +1309,47 @@ async fn load_summaries(
     providers.projects(&refs).await
 }
 
-/// 监听内容目录；目录还不存在时监听最近的存在祖先，等它出现后再换过去。
+/// 内容目录的监听策略。
+struct ContentWatch {
+    dir: PathBuf,
+    spec: ContentSpec,
+}
+
+impl WatchPolicy for ContentWatch {
+    fn dirs(&self) -> BTreeSet<PathBuf> {
+        nearest_existing(&self.dir).into_iter().collect()
+    }
+
+    fn accepts(&self, event: &Event) -> bool {
+        event_changes_content(event, &self.dir, self.spec)
+    }
+}
+
+/// 监听内容目录；目录还不存在时监听最近存在的祖先，等它出现后再换过去。
 async fn watch_content(
     content_dir: PathBuf,
     spec: ContentSpec,
     sender: ComponentSender<ContentPage>,
 ) {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
-    let mut watcher = match notify::recommended_watcher(move |event: notify::Result<Event>| {
-        if let Ok(event) = event {
-            let _ = tx.send(event);
-        }
-    }) {
+    let policy = ContentWatch {
+        dir: content_dir,
+        spec,
+    };
+    let mut watcher = match DirWatcher::new(RELOAD_DELAY, policy) {
         Ok(watcher) => watcher,
         Err(_) => return,
     };
-    let mut watched: Option<PathBuf> = None;
 
     loop {
-        let target = watch_target(&content_dir);
-        if target != watched {
-            if let Some(old) = watched.take() {
-                let _ = watcher.unwatch(&old);
-            }
-            match target {
-                Some(path) => match watcher.watch(&path, RecursiveMode::NonRecursive) {
-                    Ok(()) => watched = Some(path),
-                    Err(_) => return,
-                },
-                None => return,
-            }
-        }
-
-        let Some(event) = rx.recv().await else {
-            break;
-        };
-        if !event_changes_content(&event, &content_dir, spec) {
-            continue;
-        }
-
-        // 连续写入时不断推迟截止时间，等事件静默后再扫一次，避免边写边扫。
-        let mut deadline = tokio::time::Instant::now() + RELOAD_DELAY;
-        loop {
-            tokio::select! {
-                event = rx.recv() => {
-                    let Some(event) = event else {
-                        return;
-                    };
-                    if event_changes_content(&event, &content_dir, spec) {
-                        deadline = tokio::time::Instant::now() + RELOAD_DELAY;
-                    }
+        match watcher.next_change().await {
+            Ok(()) => {
+                if sender.input_sender().send(ContentMsg::Reload).is_err() {
+                    break;
                 }
-                _ = tokio::time::sleep_until(deadline) => break,
             }
-        }
-        if sender.input_sender().send(ContentMsg::Reload).is_err() {
-            break;
+            Err(_) => return,
         }
     }
-}
-
-/// 优先监听内容目录本身；不存在时监听最近的存在祖先。
-fn watch_target(content_dir: &Path) -> Option<PathBuf> {
-    if content_dir.exists() {
-        return Some(content_dir.to_path_buf());
-    }
-    let mut current = content_dir;
-    while !current.exists() {
-        current = current.parent()?;
-    }
-    Some(current.to_path_buf())
 }
 
 /// 只关心内容目录本身及其直接子项里的内容文件：增删、重命名或整体重写。

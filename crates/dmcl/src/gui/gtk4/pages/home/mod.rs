@@ -3,7 +3,7 @@
 //! 每个主页固定绑定一个根目录，并从程序启动起常驻。关闭标签只影响显示，
 //! 不会结束游戏进程，也不会丢失运行状态；运行状态由本页持有的 [`dmcl_launch::GameMonitor`] 监视。
 //!
-//! 版本目录用 `notify` watch，出现变更事件后再重新读取列表，不做固定轮询。
+//! 版本目录由 [`crate::gui::gtk4::watch`] 监听，相关变更静默后再重新读取列表，不做固定轮询。
 
 mod category_section;
 mod crash_report;
@@ -19,8 +19,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use notify::Event;
 use notify::event::{EventKind, ModifyKind};
-use notify::{Event, RecursiveMode, Watcher};
 use relm4::adw;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
@@ -33,6 +33,7 @@ use dmcl_task::CancelHandle;
 
 use crate::config::{LaunchConfig, read_instance_category};
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
+use crate::gui::gtk4::watch::{DirWatcher, WatchPolicy, nearest_existing};
 use crate::gui::gtk4::widgets::instance_icon::{IconKind, InstanceIcon};
 
 use category_section::{CategorySection, group_instances};
@@ -861,17 +862,24 @@ fn spawn_monitor(
     })
 }
 
-/// 要 watch 的路径：优先 `versions`；还不存在就 watch 最近的存在祖先，
-/// 等它被创建后再重新挂到 `versions`。
-fn watch_target(versions: &Path) -> Option<PathBuf> {
-    if versions.exists() {
-        return Some(versions.to_path_buf());
+/// 主页版本列表的监听策略。
+struct VersionsWatch {
+    versions: PathBuf,
+}
+
+impl WatchPolicy for VersionsWatch {
+    fn dirs(&self) -> BTreeSet<PathBuf> {
+        if !self.versions.exists() {
+            return nearest_existing(&self.versions).into_iter().collect();
+        }
+        let mut dirs = watched_version_dirs(&self.versions);
+        dirs.insert(self.versions.clone());
+        dirs
     }
-    let mut current = versions;
-    while !current.exists() {
-        current = current.parent()?;
+
+    fn accepts(&self, event: &Event) -> bool {
+        event_changes_versions(event, &self.versions)
     }
-    Some(current.to_path_buf())
 }
 
 /// 只关心直接改变 `versions` 子项的事件：创建 / 删除 / 重命名；此外实例自己的
@@ -880,24 +888,24 @@ fn watch_target(versions: &Path) -> Option<PathBuf> {
 ///
 /// 版本目录内部的其它文件写入、目录 metadata 变化、访问事件都不算列表变化。即使某个平台
 /// 的 watcher 仍然把子目录里的事件送上来，这个过滤也能把它们挡掉。
-fn event_changes_versions(event: &Event, watched: &Path) -> bool {
-    let touches_watched = event
+fn event_changes_versions(event: &Event, versions: &Path) -> bool {
+    let touches_versions = event
         .paths
         .iter()
-        .any(|path| path == watched || path.parent() == Some(watched));
+        .any(|path| path == versions || path.parent() == Some(versions));
     let touches_instance_config = event
         .paths
         .iter()
-        .any(|path| is_instance_config(path, watched));
+        .any(|path| is_instance_config(path, versions));
     let touches_version_json = event
         .paths
         .iter()
-        .any(|path| is_version_json(path, watched));
+        .any(|path| is_version_json(path, versions));
     let touches_logo = event
         .paths
         .iter()
-        .any(|path| is_instance_logo(path, watched));
-    if !touches_watched && !touches_instance_config && !touches_version_json && !touches_logo {
+        .any(|path| is_instance_logo(path, versions));
+    if !touches_versions && !touches_instance_config && !touches_version_json && !touches_logo {
         return false;
     }
     if touches_instance_config || touches_version_json || touches_logo {
@@ -951,126 +959,35 @@ fn is_instance_config(path: &Path, versions: &Path) -> bool {
         && dir.parent().and_then(Path::parent) == Some(versions)
 }
 
-/// watch 版本目录；出现变更事件后重新扫描，不做固定轮询。
+/// 版本目录事件静默后再重新扫描；安装 / 删除一次会制造一串事件。
+const WATCH_DELAY: Duration = Duration::from_millis(200);
+
+/// 监听版本目录；出现相关变更并静默后重新扫描，不做固定轮询。
 async fn watch_versions(root: PathBuf, sender: ComponentSender<HomePage>) {
-    let versions_dir = root.join("versions");
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
-    let mut watcher = match notify::recommended_watcher(move |event: notify::Result<Event>| {
-        if let Ok(event) = event {
-            let _ = tx.send(event);
-        }
-    }) {
+    let versions = root.join("versions");
+    let policy = VersionsWatch { versions };
+    let mut watcher = match DirWatcher::new(WATCH_DELAY, policy) {
         Ok(watcher) => watcher,
         Err(err) => {
             let _ = sender
                 .input_sender()
-                .send(HomeMsg::WatchFailed(format!("{err}")));
+                .send(HomeMsg::WatchFailed(err.to_string()));
             return;
         }
     };
 
-    let mut watched: Option<PathBuf> = None;
-    let mut watched_dirs: BTreeSet<PathBuf> = BTreeSet::new();
     loop {
-        let target = watch_target(&versions_dir);
-        if target != watched {
-            if let Some(old) = watched.take() {
-                let _ = watcher.unwatch(&old);
-            }
-            // 换监听目标时旧版本目录的监听一并撤掉；当前目标是 `versions` 时再重建。
-            for dir in std::mem::take(&mut watched_dirs) {
-                let _ = watcher.unwatch(&dir);
-            }
-            match target {
-                Some(path) => match watcher.watch(&path, RecursiveMode::NonRecursive) {
-                    Ok(()) => watched = Some(path),
-                    Err(err) => {
-                        let _ = sender
-                            .input_sender()
-                            .send(HomeMsg::WatchFailed(format!("{err}")));
-                        return;
-                    }
-                },
-                None => {
-                    let _ = sender
-                        .input_sender()
-                        .send(HomeMsg::WatchFailed("找不到可监听的版本目录".to_string()));
-                    return;
+        match watcher.next_change().await {
+            Ok(()) => {
+                if sender.input_sender().send(HomeMsg::Reload).is_err() {
+                    break;
                 }
             }
-            if watched.as_deref() == Some(versions_dir.as_path()) {
-                sync_version_watches(&mut watcher, &versions_dir, &mut watched_dirs, &sender);
-            }
-        }
-
-        let Some(event) = rx.recv().await else {
-            break;
-        };
-        let Some(watched_path) = watched.as_deref() else {
-            continue;
-        };
-        if !event_changes_versions(&event, watched_path) {
-            continue;
-        }
-
-        // 新版本目录或 `.dmcl` 目录出现后要马上挂上监听，否则安装完成后写入的分类会漏掉。
-        // 这里不等待 debounce，先同步监听集合。
-        if touches_version_list(&event, watched_path) || touches_version_dir(&event, watched_path) {
-            sync_version_watches(&mut watcher, &versions_dir, &mut watched_dirs, &sender);
-        }
-
-        // 安装器一次会制造一串事件，合并成一次 Reload。
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        while rx.try_recv().is_ok() {}
-        if sender.input_sender().send(HomeMsg::Reload).is_err() {
-            break;
-        }
-    }
-}
-
-/// 事件是否直接发生在 `versions` 这一层（新建 / 删除 / 重命名版本目录）。
-fn touches_version_list(event: &Event, versions: &Path) -> bool {
-    event
-        .paths
-        .iter()
-        .any(|path| path == versions || path.parent() == Some(versions))
-}
-
-/// 事件是否发生在某个版本目录这一层（`.dmcl` 出现 / 消失）。
-fn touches_version_dir(event: &Event, versions: &Path) -> bool {
-    event
-        .paths
-        .iter()
-        .any(|path| path.parent().and_then(Path::parent) == Some(versions))
-}
-
-/// 让每个版本目录和它的 `.dmcl` 目录被非递归监听，用于接收实例配置的变化。
-fn sync_version_watches(
-    watcher: &mut notify::RecommendedWatcher,
-    versions: &Path,
-    watched: &mut BTreeSet<PathBuf>,
-    sender: &ComponentSender<HomePage>,
-) {
-    let current = watched_version_dirs(versions);
-
-    let stale: Vec<PathBuf> = watched.difference(&current).cloned().collect();
-    for dir in stale {
-        let _ = watcher.unwatch(&dir);
-        watched.remove(&dir);
-    }
-
-    let added: Vec<PathBuf> = current.difference(watched).cloned().collect();
-    for dir in added {
-        match watcher.watch(&dir, RecursiveMode::NonRecursive) {
-            Ok(()) => {
-                watched.insert(dir);
-            }
-            // 扫描到这里之后目录可能又被删了；下一轮事件会再同步，不当作致命错误。
-            Err(_) if !dir.exists() => {}
             Err(err) => {
                 let _ = sender
                     .input_sender()
-                    .send(HomeMsg::WatchFailed(format!("{err}")));
+                    .send(HomeMsg::WatchFailed(err.to_string()));
+                return;
             }
         }
     }
@@ -1163,23 +1080,7 @@ mod tests {
     }
 
     #[test]
-    fn watch_target_uses_versions_or_the_nearest_existing_parent() {
-        let root = std::env::temp_dir().join(format!("dmcl-home-watch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let versions = root.join("versions");
-
-        // versions 还不存在：先 watch root，等 versions 被创建。
-        assert_eq!(watch_target(&versions), Some(root.clone()));
-
-        std::fs::create_dir_all(&versions).unwrap();
-        assert_eq!(watch_target(&versions), Some(versions.clone()));
-
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn version_watches_include_the_dmcl_directory() {
+    fn version_watches_include_versions_and_the_dmcl_directory() {
         let root =
             std::env::temp_dir().join(format!("dmcl-home-watch-dirs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1189,9 +1090,17 @@ mod tests {
         std::fs::create_dir_all(configured.join(".dmcl")).unwrap();
         std::fs::create_dir_all(&plain).unwrap();
 
+        let policy = VersionsWatch {
+            versions: versions.clone(),
+        };
         assert_eq!(
-            watched_version_dirs(&versions),
-            BTreeSet::from([configured.clone(), configured.join(".dmcl"), plain])
+            policy.dirs(),
+            BTreeSet::from([
+                versions,
+                configured.clone(),
+                configured.join(".dmcl"),
+                plain
+            ])
         );
 
         std::fs::remove_dir_all(&root).unwrap();

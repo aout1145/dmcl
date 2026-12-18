@@ -5,7 +5,8 @@
 翻译成各业务 crate 的 `*Options`，再分发命令或驱动界面。
 
 它是库（`dmcl`）与可执行文件（`dacite`）。在 workspace 内依赖全部业务 crate；
-`relm4` / `sysinfo` / `notify` 只在 `gtk4` feature 下编译，`keyring` 只在应用层使用。
+`relm4` / `sysinfo` / `notify` / `notify-debouncer-full` 只在 `gtk4` feature 下编译，
+`keyring` 只在应用层使用。
 
 ## 模块布局
 
