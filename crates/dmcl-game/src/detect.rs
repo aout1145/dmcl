@@ -311,10 +311,10 @@ fn detect_libraries(libraries: &[Library]) -> DetectedVersion {
             }
             ("net.neoforged", "forge") => {
                 neoforge.seen(&loader_version_label(DetectedLoaderKind::NeoForge, version));
-                if version.contains('-') {
-                    if let Some(mc) = version.split('-').next() {
-                        insert_version(&mut minecraft, mc);
-                    }
+                if version.contains('-')
+                    && let Some(mc) = version.split('-').next()
+                {
+                    insert_version(&mut minecraft, mc);
                 }
             }
             ("net.neoforged.fancymodloader", "loader" | "earlydisplay") => neoforge.present(),

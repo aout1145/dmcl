@@ -22,9 +22,9 @@ const DEFAULT_MAX_RETRIES: u32 = 3;
 /// 第 1 次重试的基础等待时间。
 const DEFAULT_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
 /// 指数退避的上限。
-const DEFAULT_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
+const DEFAULT_RETRY_MAX_DELAY: Duration = Duration::from_mins(1);
 /// 服务器要求等待的上限：`Retry-After` 再大也不真的睡那么久。
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
+const MAX_RETRY_AFTER: Duration = Duration::from_mins(5);
 /// 建立连接的超时。
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// 两次读取之间的空闲超时。

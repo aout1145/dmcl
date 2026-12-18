@@ -227,7 +227,7 @@ mod tests {
     where
         O: Send + Sync + 'static,
         F: Fn(TaskContext) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = anyhow::Result<O>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<O>> + Send + 'static,
     {
         let mut builder = TaskGraphBuilder::new("测试");
         let step = builder.step("测试");

@@ -287,10 +287,10 @@ fn arguments_for(json: &VersionJson, key: &str) -> Vec<String> {
             Argument::Plain(value) => args.push(value.clone()),
             Argument::Ruled(ruled) => {
                 // 没有 rules 视为无条件；有 rules 则命中了才加上
-                if rules_allow(&ruled.rules, &rules) {
-                    if let Some(value) = &ruled.value {
-                        value.push_into(&mut args);
-                    }
+                if rules_allow(&ruled.rules, &rules)
+                    && let Some(value) = &ruled.value
+                {
+                    value.push_into(&mut args);
                 }
             }
             Argument::Other(_) => {}
@@ -512,7 +512,7 @@ mod tests {
     where
         O: Send + Sync + 'static,
         F: Fn(TaskContext) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = anyhow::Result<O>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<O>> + Send + 'static,
     {
         let mut builder = TaskGraphBuilder::new("测试");
         let step = builder.step("测试");

@@ -32,10 +32,10 @@ pub(crate) async fn run(root_path: &Path) -> Result<()> {
 /// Minecraft 版本与版本名相同（常见于原版实例）时不再重复显示。
 fn summary(detected: &DetectedVersion, name: &str) -> Option<String> {
     let mut parts = Vec::new();
-    if let Some(minecraft) = &detected.minecraft {
-        if minecraft != name {
-            parts.push(minecraft.clone());
-        }
+    if let Some(minecraft) = &detected.minecraft
+        && minecraft != name
+    {
+        parts.push(minecraft.clone());
     }
     for loader in &detected.loaders {
         let name = loader.kind.display_name();

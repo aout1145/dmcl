@@ -7,7 +7,7 @@ use dmcl_mirror::DEFAULT_USER_AGENT;
 /// 第 1 次重试的基础等待时间。
 const DEFAULT_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
 /// 指数退避的上限。
-const DEFAULT_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
+const DEFAULT_RETRY_MAX_DELAY: Duration = Duration::from_mins(1);
 
 /// 下载的并发与分块策略。
 ///

@@ -52,14 +52,14 @@ pub async fn generate_launcher_profiles(root_path: impl AsRef<std::path::Path>) 
     let profiles = object
         .entry("profiles")
         .or_insert_with(|| serde_json::json!({}));
-    if let Some(profiles) = profiles.as_object_mut() {
-        if !profiles.contains_key("(Default)") {
-            profiles.insert(
-                "(Default)".to_string(),
-                serde_json::json!({ "name": "(Default)" }),
-            );
-            changed = true;
-        }
+    if let Some(profiles) = profiles.as_object_mut()
+        && !profiles.contains_key("(Default)")
+    {
+        profiles.insert(
+            "(Default)".to_string(),
+            serde_json::json!({ "name": "(Default)" }),
+        );
+        changed = true;
     }
 
     if changed {

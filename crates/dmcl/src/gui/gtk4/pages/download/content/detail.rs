@@ -272,13 +272,13 @@ impl SimpleComponent for DetailDialog {
         let fit_title_row = widgets.title_row.clone();
         let surface_watched = Rc::new(Cell::new(false));
         model.dialog.connect_map(move |_| {
-            if !surface_watched.replace(true) {
-                if let Some(surface) = fit_title_row.native().and_then(|native| native.surface()) {
-                    let width_sender = sender.clone();
-                    surface.connect_width_notify(move |_| {
-                        let _ = width_sender.input_sender().send(DetailMsg::FitCategories);
-                    });
-                }
+            if !surface_watched.replace(true)
+                && let Some(surface) = fit_title_row.native().and_then(|native| native.surface())
+            {
+                let width_sender = sender.clone();
+                surface.connect_width_notify(move |_| {
+                    let _ = width_sender.input_sender().send(DetailMsg::FitCategories);
+                });
             }
             let idle_sender = sender.clone();
             glib::idle_add_local_once(move || {

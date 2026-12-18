@@ -17,7 +17,8 @@ pub(crate) fn apply(renderer: Gtk4Renderer) {
     let Some(name) = gsk_name(renderer) else {
         return;
     };
-    std::env::set_var("GSK_RENDERER", name);
+    // SAFETY: 见模块文档：GTK 初始化前、进程尚未启动其它线程。
+    unsafe { std::env::set_var("GSK_RENDERER", name) };
 
     // Windows 上 GL / Vulkan 的 surface 通过 DirectComposition 呈现。GTK 4.24 起默认
     // 不创建 DComp 设备（只有 `GDK_DEBUG=dcomp` 才启用），缺了它 GPU 渲染器 attach
@@ -39,7 +40,8 @@ fn enable_dcomp() {
     let Some(value) = dcomp_debug_value(std::env::var("GDK_DEBUG").ok().as_deref()) else {
         return;
     };
-    std::env::set_var("GDK_DEBUG", value);
+    // SAFETY: 由 `apply` 在 GTK 初始化前、进程尚未启动其它线程时调用。
+    unsafe { std::env::set_var("GDK_DEBUG", value) };
 }
 
 /// `Auto` 返回 `None`：不碰环境变量，保留用户自己的调试设置。

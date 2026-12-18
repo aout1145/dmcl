@@ -171,17 +171,16 @@ impl Task<Arc<ResolvedVersion>, JavaOption> for SelectJavaTask {
         if !downloaded
             && compatibility.allows_auto_install()
             && !java_is_suitable(&java, required_major)
+            && let Some(jre) = &self.jre
         {
-            if let Some(jre) = &self.jre {
-                match self
-                    .auto_install_java(preferred.as_deref(), required_major, jre, &ctx)
-                    .await
-                {
-                    Ok(installed) => java = installed,
-                    Err(err) => ctx.log(format!(
-                        "警告：自动下载 Java 失败，继续使用已选的 Java：{err:#}"
-                    )),
-                }
+            match self
+                .auto_install_java(preferred.as_deref(), required_major, jre, &ctx)
+                .await
+            {
+                Ok(installed) => java = installed,
+                Err(err) => ctx.log(format!(
+                    "警告：自动下载 Java 失败，继续使用已选的 Java：{err:#}"
+                )),
             }
         }
 

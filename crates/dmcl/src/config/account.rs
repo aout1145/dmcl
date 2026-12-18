@@ -168,17 +168,17 @@ pub(super) fn validate_selection(
 ) -> Vec<ConfigWarning> {
     let mut warnings = Vec::new();
 
-    if let Some(name) = launch.account.clone() {
-        if !accounts.contains_key(&name) {
-            launch.account = None;
-            warnings.push(ConfigWarning {
-                action: ConfigWarningAction::Repaired {
-                    key: "launch.account".to_string(),
-                    message: format!("指向的账户不存在：{name}，已改为未选择"),
-                },
-                reason: "请编辑配置选择已有账户".to_string(),
-            });
-        }
+    if let Some(name) = launch.account.clone()
+        && !accounts.contains_key(&name)
+    {
+        launch.account = None;
+        warnings.push(ConfigWarning {
+            action: ConfigWarningAction::Repaired {
+                key: "launch.account".to_string(),
+                message: format!("指向的账户不存在：{name}，已改为未选择"),
+            },
+            reason: "请编辑配置选择已有账户".to_string(),
+        });
     }
 
     warnings

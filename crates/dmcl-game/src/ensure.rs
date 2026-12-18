@@ -130,7 +130,7 @@ mod tests {
     async fn run_node<F, Fut>(f: F) -> anyhow::Result<()>
     where
         F: Fn(TaskContext) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let mut builder = TaskGraphBuilder::new("测试");
         let step = builder.step("测试");

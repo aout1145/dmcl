@@ -19,10 +19,10 @@ pub(crate) async fn run(id: &str, config: &mut Config) -> Result<()> {
     config.save().await?;
     println!("已删除账户：{id}");
 
-    if matches!(account, AccountConfig::Microsoft { .. }) {
-        if let Err(err) = KeyringTokenStore::new(id).delete().await {
-            eprintln!("警告：已删除账户，但清理系统钥匙串凭据失败：{err:#}");
-        }
+    if matches!(account, AccountConfig::Microsoft { .. })
+        && let Err(err) = KeyringTokenStore::new(id).delete().await
+    {
+        eprintln!("警告：已删除账户，但清理系统钥匙串凭据失败：{err:#}");
     }
     Ok(())
 }

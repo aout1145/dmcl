@@ -13,7 +13,6 @@
 //! 读 guard 要短命：`std::sync::RwLock` 不可重入，持着 guard 调 `update` 会自锁。用
 //! `#[watch]` 读配置时一条语句内读完，不要让 guard 活到会写配置的回调里。
 
-use std::future::Future;
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard};
 
 use tokio::sync::watch;
@@ -104,10 +103,10 @@ impl ConfigStore {
     ///
     /// 修改与通知**同步**完成，调用方随后 `reload` 也能立刻读到新值；返回的 future 只负责
     /// 拿保存锁、克隆快照并写文件。后台任务可以直接 `.await` 它并自行决定怎么处理保存错误。
-    pub fn update_async(
+    pub fn update_async<T: FnOnce(&mut Config)>(
         &self,
-        f: impl FnOnce(&mut Config),
-    ) -> impl Future<Output = anyhow::Result<()>> + 'static {
+        f: T,
+    ) -> impl Future<Output = anyhow::Result<()>> + 'static + use<T> {
         self.apply(f);
 
         let config = Arc::clone(&self.config);

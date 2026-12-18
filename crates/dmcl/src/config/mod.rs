@@ -663,10 +663,8 @@ where
             has_unknown = true;
         }
     }
-    if !has_unknown {
-        if let Ok(value) = serde_json::from_value::<T>(Value::Object(candidate)) {
-            return value;
-        }
+    if !has_unknown && let Ok(value) = serde_json::from_value::<T>(Value::Object(candidate)) {
+        return value;
     }
 
     for (field, raw) in entries {

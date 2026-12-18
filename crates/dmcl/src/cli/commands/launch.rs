@@ -39,15 +39,15 @@ pub(crate) async fn run(
     config: &Config,
     root_path: &Path,
 ) -> Result<()> {
-    if let Some(account) = account {
-        if !config.accounts.contains_key(account) {
-            return Err(anyhow::anyhow!("账户不存在：{account}"));
-        }
+    if let Some(account) = account
+        && !config.accounts.contains_key(account)
+    {
+        return Err(anyhow::anyhow!("账户不存在：{account}"));
     }
-    if let Some(name) = java {
-        if !config.javas.contains_key(name) {
-            return Err(anyhow::anyhow!("Java 不存在：{name}"));
-        }
+    if let Some(name) = java
+        && !config.javas.contains_key(name)
+    {
+        return Err(anyhow::anyhow!("Java 不存在：{name}"));
     }
 
     let loaded = config.load_instance(root_path, vername).await;

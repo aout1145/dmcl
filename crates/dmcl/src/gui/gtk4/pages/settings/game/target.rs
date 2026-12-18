@@ -125,10 +125,10 @@ impl InstanceGameOptionsTarget {
 
 impl GameOptionsTarget for InstanceGameOptionsTarget {
     fn load(&self) -> GameOptionsState {
-        if self.pending.get() > 0 {
-            if let Some(state) = self.optimistic.borrow().as_ref() {
-                return state.clone();
-            }
+        if self.pending.get() > 0
+            && let Some(state) = self.optimistic.borrow().as_ref()
+        {
+            return state.clone();
         }
         let state = self.read_state();
         *self.optimistic.borrow_mut() = Some(state.clone());

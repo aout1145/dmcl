@@ -43,22 +43,20 @@ pub(crate) fn is_compatible(
     game_version: Option<&str>,
     loader: Option<&str>,
 ) -> bool {
-    if let Some(wanted) = game_version {
-        if !version.game_versions.is_empty()
-            && !version.game_versions.iter().any(|value| value == wanted)
-        {
-            return false;
-        }
+    if let Some(wanted) = game_version
+        && !version.game_versions.is_empty()
+        && !version.game_versions.iter().any(|value| value == wanted)
+    {
+        return false;
     }
-    if let Some(wanted) = loader {
-        if !version.loaders.is_empty()
-            && !version
-                .loaders
-                .iter()
-                .any(|loader| loader.id.eq_ignore_ascii_case(wanted))
-        {
-            return false;
-        }
+    if let Some(wanted) = loader
+        && !version.loaders.is_empty()
+        && !version
+            .loaders
+            .iter()
+            .any(|loader| loader.id.eq_ignore_ascii_case(wanted))
+    {
+        return false;
     }
     true
 }
@@ -246,12 +244,11 @@ async fn resolve_dependency_version(
     game_version: Option<&str>,
     loader: Option<&str>,
 ) -> Result<ProjectVersion> {
-    if let Some(version_id) = relation.version.as_deref() {
-        if let Ok(version) = provider.version(&relation.project.id, version_id).await {
-            if is_compatible(&version.summary, game_version, loader) {
-                return Ok(version);
-            }
-        }
+    if let Some(version_id) = relation.version.as_deref()
+        && let Ok(version) = provider.version(&relation.project.id, version_id).await
+        && is_compatible(&version.summary, game_version, loader)
+    {
+        return Ok(version);
     }
     let filter = VersionFilter {
         game_version: game_version.map(str::to_string),
@@ -367,11 +364,11 @@ pub(crate) fn sort_game_versions(
     preferred: Option<&str>,
 ) -> Vec<String> {
     versions.sort_by(|left, right| compare_mc_versions(right, left).then_with(|| left.cmp(right)));
-    if let Some(preferred) = preferred {
-        if let Some(index) = versions.iter().position(|version| version == preferred) {
-            let version = versions.remove(index);
-            versions.insert(0, version);
-        }
+    if let Some(preferred) = preferred
+        && let Some(index) = versions.iter().position(|version| version == preferred)
+    {
+        let version = versions.remove(index);
+        versions.insert(0, version);
     }
     versions
 }

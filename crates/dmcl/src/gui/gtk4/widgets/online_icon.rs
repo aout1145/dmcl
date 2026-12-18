@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use dmcl_mirror::Source;
 use relm4::adw;
@@ -64,10 +64,10 @@ impl IconCacheData {
 }
 
 /// 全进程共用的在线图标缓存，各页面和详情对话框共享，避免重复下载同一图标。
-static ICON_CACHE: OnceLock<IconCache> = OnceLock::new();
+static ICON_CACHE: LazyLock<IconCache> = LazyLock::new(|| Arc::new(IconCacheData::new()));
 
 pub(crate) fn icon_cache() -> IconCache {
-    Arc::clone(ICON_CACHE.get_or_init(|| Arc::new(IconCacheData::new())))
+    Arc::clone(&ICON_CACHE)
 }
 
 fn hash_icon(bytes: &[u8]) -> u64 {

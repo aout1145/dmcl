@@ -277,10 +277,10 @@ impl TaskCenter {
         {
             let mut guard = self.cards.guard();
             for index in (0..guard.len()).rev() {
-                if guard.get(index).is_some_and(TaskCard::is_succeeded) {
-                    if let Some(card) = guard.remove(index) {
-                        removed.push(card.id);
-                    }
+                if guard.get(index).is_some_and(TaskCard::is_succeeded)
+                    && let Some(card) = guard.remove(index)
+                {
+                    removed.push(card.id);
                 }
             }
         }

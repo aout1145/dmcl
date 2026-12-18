@@ -116,15 +116,15 @@ impl Rule {
     /// 这条规则的**条件**是否命中（与 [`Rule::action`] 无关）。
     pub fn matches(&self, ctx: &RuleContext) -> bool {
         if let Some(os) = &self.os {
-            if let Some(name) = &os.name {
-                if name != ctx.os_name {
-                    return false;
-                }
+            if let Some(name) = &os.name
+                && name != ctx.os_name
+            {
+                return false;
             }
-            if let Some(arch) = &os.arch {
-                if arch != ctx.arch {
-                    return false;
-                }
+            if let Some(arch) = &os.arch
+                && arch != ctx.arch
+            {
+                return false;
             }
             if let Some(pattern) = &os.version {
                 let Ok(regex) = Regex::new(pattern) else {

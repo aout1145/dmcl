@@ -30,8 +30,6 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use std::future::Future;
-
 /// 一个可选项。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VersionItem {
@@ -185,7 +183,7 @@ pub(crate) enum SelectIn {
     /// 取数结果回来了（`relm4::spawn` 里发出）。
     Loaded {
         /// 发起时的代际；不是当前代就是过期响应，丢弃。
-        gen: u64,
+        generation: u64,
         result: Result<Vec<VersionItem>, String>,
     },
 }
@@ -240,7 +238,7 @@ pub(crate) struct VersionSelect {
     /// 当前选择来自外部（实例已安装的加载器），列表里没有时不要清掉。
     keep_selection_on_load: bool,
     /// 取数代际：发起一次取数 +1，过期响应丢弃。
-    gen: u64,
+    generation: u64,
     /// 搜索词（小写比较在过滤函数里做）。
     search: String,
     /// 每个 chip 是否参与过滤（顺序对应 `chips`；初始值取自 `KindChip::default_selected`）。
@@ -431,8 +429,8 @@ impl VersionSelect {
         let Some(context) = self.context.clone() else {
             return;
         };
-        self.gen += 1;
-        let gen = self.gen;
+        self.generation += 1;
+        let generation = self.generation;
         self.state = LoadState::Loading;
         self.refresh_rows();
         self.sync_view();
@@ -445,7 +443,9 @@ impl VersionSelect {
                 .map_err(|err| format!("{err:#}"));
             // 页面可能已经关掉（例如点安装后立即关页）：组件通道关了只说明没人要结果，
             // 用 `input_sender().send` 静默丢弃，别让后台取数把进程 panic 掉。
-            let _ = sender.input_sender().send(SelectIn::Loaded { gen, result });
+            let _ = sender
+                .input_sender()
+                .send(SelectIn::Loaded { generation, result });
         });
     }
 }
@@ -800,7 +800,7 @@ impl SimpleComponent for VersionSelect {
             state: LoadState::Idle,
             selected: None,
             keep_selection_on_load: false,
-            gen: 0,
+            generation: 0,
             search: String::new(),
             kinds_on,
             pinned_rows,
@@ -827,7 +827,7 @@ impl SimpleComponent for VersionSelect {
                 }
                 self.context = context.clone();
                 // 换上下文后，旧请求的响应一律作废（Idle 分支也要作废）。
-                self.gen += 1;
+                self.generation += 1;
                 if self.allow_none && self.selected.is_some() {
                     // 换上下文 = 旧选择失效（比如 MC 版本换了，Forge 选的构建没了）。
                     self.selected = None;
@@ -896,7 +896,7 @@ impl SimpleComponent for VersionSelect {
                     self.select(item, &sender);
                 }
             }
-            SelectIn::Loaded { gen, result } if gen == self.gen => {
+            SelectIn::Loaded { generation, result } if generation == self.generation => {
                 match result {
                     Ok(items) if !items.is_empty() => {
                         // 旧选择不在新列表里：清掉并输出（页面据此调整装配态）。
@@ -930,7 +930,7 @@ impl SimpleComponent for VersionSelect {
                     }
                 }
             }
-            // 过期响应（gen != self.gen），丢弃。
+            // 过期响应（generation != self.generation），丢弃。
             SelectIn::Loaded { .. } => {}
         }
     }

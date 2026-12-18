@@ -1,6 +1,6 @@
 //! 首选项里的「外观」分类：界面颜色样式、强调色、字体大小与渲染器。
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, LazyCell};
 use std::rc::Rc;
 
 use relm4::adw;
@@ -52,7 +52,15 @@ pub(crate) fn apply_theme(theme: Gtk4Theme) {
 
 thread_local! {
     /// 应用级强调色覆盖。切换时重载同一个 provider，避免反复注册。
-    static ACCENT_PROVIDER: OnceCell<gtk::CssProvider> = const { OnceCell::new() };
+    static ACCENT_PROVIDER: LazyCell<gtk::CssProvider> = LazyCell::new(|| {
+        let provider = gtk::CssProvider::new();
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().expect("GTK 已初始化"),
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        provider
+    });
 }
 
 /// 应用配置里的强调色。
@@ -60,18 +68,7 @@ thread_local! {
 /// libadwaita 只暴露系统强调色，应用级覆盖走它的 CSS 变量；`--accent-color`
 /// 由 libadwaita 按当前明暗样式从背景色派生，不需要手动给。
 pub(crate) fn apply_accent(accent: Gtk4Accent) {
-    ACCENT_PROVIDER.with(|cell| {
-        let provider = cell.get_or_init(|| {
-            let provider = gtk::CssProvider::new();
-            gtk::style_context_add_provider_for_display(
-                &gtk::gdk::Display::default().expect("GTK 已初始化"),
-                &provider,
-                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-            );
-            provider
-        });
-        provider.load_from_string(&accent_css(accent));
-    });
+    ACCENT_PROVIDER.with(|provider| provider.load_from_string(&accent_css(accent)));
 }
 
 fn accent_css(accent: Gtk4Accent) -> String {
@@ -92,7 +89,15 @@ fn accent_css(accent: Gtk4Accent) -> String {
 
 thread_local! {
     /// 应用级字体缩放。100% 时清空，交给系统和主题决定字号。
-    static FONT_PROVIDER: OnceCell<gtk::CssProvider> = const { OnceCell::new() };
+    static FONT_PROVIDER: LazyCell<gtk::CssProvider> = LazyCell::new(|| {
+        let provider = gtk::CssProvider::new();
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().expect("GTK 已初始化"),
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        provider
+    });
 }
 
 /// 应用配置里的字体缩放百分比。
@@ -100,18 +105,7 @@ thread_local! {
 /// 用 `em` 相对系统字号缩放，而不是写死 pt：这样 100% 能跟随系统字体和
 /// 桌面环境的文字缩放，跨平台也保持同样的相对效果。
 pub(crate) fn apply_font_scale(percent: u32) {
-    FONT_PROVIDER.with(|cell| {
-        let provider = cell.get_or_init(|| {
-            let provider = gtk::CssProvider::new();
-            gtk::style_context_add_provider_for_display(
-                &gtk::gdk::Display::default().expect("GTK 已初始化"),
-                &provider,
-                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-            );
-            provider
-        });
-        provider.load_from_string(&font_css(percent));
-    });
+    FONT_PROVIDER.with(|provider| provider.load_from_string(&font_css(percent)));
 }
 
 fn font_css(percent: u32) -> String {

@@ -277,10 +277,10 @@ impl PatchRequirement {
                         ("since", release.since.as_deref()),
                         ("until", release.until.as_deref()),
                     ] {
-                        if let Some(value) = value {
-                            if parse_release_date(value).is_none() {
-                                bail!("Minecraft 发布时间范围的 {name} 无法解析：{value}");
-                            }
+                        if let Some(value) = value
+                            && parse_release_date(value).is_none()
+                        {
+                            bail!("Minecraft 发布时间范围的 {name} 无法解析：{value}");
                         }
                     }
                 }
@@ -619,15 +619,15 @@ fn check_requirement(
                     None => format!("需要补丁「{}」，但补丁不存在", reference.id),
                 });
             };
-            if let Some(version) = &reference.version {
-                if !version.matches(actual.version) {
-                    return Some(format!(
-                        "需要补丁「{}」版本 {}，当前为 {}",
-                        reference.id,
-                        version.describe(),
-                        actual.version
-                    ));
-                }
+            if let Some(version) = &reference.version
+                && !version.matches(actual.version)
+            {
+                return Some(format!(
+                    "需要补丁「{}」版本 {}，当前为 {}",
+                    reference.id,
+                    version.describe(),
+                    actual.version
+                ));
             }
             None
         }

@@ -861,11 +861,11 @@ fn start_probe(
     // 同一条路径正在探测：复用那次探测，只记下是否需要接着保存。
     {
         let mut state = state.borrow_mut();
-        if let Some(in_flight) = &state.in_flight {
-            if same_java_path(in_flight, &path) {
-                state.save_when_done |= save_button.is_some();
-                return;
-            }
+        if let Some(in_flight) = &state.in_flight
+            && same_java_path(in_flight, &path)
+        {
+            state.save_when_done |= save_button.is_some();
+            return;
         }
     }
 
@@ -933,10 +933,8 @@ fn start_probe(
 
                 show_notice(&notice_label, &summary, false);
                 refresh();
-                if save_now {
-                    if let Some(save_button) = save_button {
-                        save_button.emit_clicked();
-                    }
+                if save_now && let Some(save_button) = save_button {
+                    save_button.emit_clicked();
                 }
             }
             Ok(_) => {

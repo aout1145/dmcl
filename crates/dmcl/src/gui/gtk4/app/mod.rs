@@ -517,16 +517,14 @@ impl AppModel {
         // 向导里可能刚新增了目录；先把主页补建出来，再打开标签。
         self.sync_roots(roots, sender);
 
-        if root != self.startup_root {
-            if let Some(home) = self
+        if root != self.startup_root
+            && let Some(home) = self
                 .homes
                 .iter()
                 .find(|home| home.name == self.startup_root)
-            {
-                if let Some(tab) = &home.page.tab {
-                    self.tab_view.close_page(tab);
-                }
-            }
+            && let Some(tab) = &home.page.tab
+        {
+            self.tab_view.close_page(tab);
         }
         self.open_home(&root);
     }

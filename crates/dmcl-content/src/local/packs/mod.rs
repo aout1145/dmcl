@@ -98,15 +98,15 @@ fn parse(pack: Pack, kind: ContentType) -> LocalContent {
     };
 
     if pack.archive {
-        if let Ok(file) = File::open(&pack.path) {
-            if let Ok(mut archive) = ZipArchive::new(file) {
-                if kind == ContentType::ResourcePack {
-                    entry.description = read_entry(&mut archive, "pack.mcmeta", MAX_META_BYTES)
-                        .as_deref()
-                        .and_then(meta::description);
-                }
-                entry.icon = read_entry(&mut archive, "pack.png", MAX_ICON_BYTES);
+        if let Ok(file) = File::open(&pack.path)
+            && let Ok(mut archive) = ZipArchive::new(file)
+        {
+            if kind == ContentType::ResourcePack {
+                entry.description = read_entry(&mut archive, "pack.mcmeta", MAX_META_BYTES)
+                    .as_deref()
+                    .and_then(meta::description);
             }
+            entry.icon = read_entry(&mut archive, "pack.png", MAX_ICON_BYTES);
         }
     } else {
         if kind == ContentType::ResourcePack {

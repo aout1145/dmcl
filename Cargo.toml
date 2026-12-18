@@ -16,7 +16,7 @@
 # Nothing but `dmcl` itself knows about the config file: every other crate is
 # configured by the caller (see each crate's `*Options` struct).
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/dmcl",
     "crates/dmcl-task",
@@ -42,7 +42,7 @@ rc_mutex = "warn"
 
 [workspace.package]
 version = "0.0.1"
-edition = "2021"
+edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
 authors = ["a_out_"]

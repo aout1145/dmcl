@@ -218,10 +218,10 @@ fn loader_patch_requests(
     let mut included = HashSet::new();
     for patch in existing {
         if let Some(kind) = LoaderKind::from_patch_id(&patch.id) {
-            if let Some(request) = loaders.iter().find(|request| request.kind == kind) {
-                if included.insert(kind) {
-                    requests.push(PatchRequest::Loader(request.clone()));
-                }
+            if let Some(request) = loaders.iter().find(|request| request.kind == kind)
+                && included.insert(kind)
+            {
+                requests.push(PatchRequest::Loader(request.clone()));
             }
         } else if let Some(builtin) = crate::patch::builtin_patch(&patch.id) {
             if builtin.applies(base, &views) {
@@ -443,13 +443,13 @@ fn plan_update(
         if !existing_ids.insert(patch.id.to_ascii_lowercase()) {
             bail!("实例的 patch 历史里有重复的 id：{}", patch.id);
         }
-        if let Some(kind) = LoaderKind::from_patch_id(&patch.id) {
-            if !existing_loader_kinds.insert(kind) {
-                bail!(
-                    "实例的 patch 历史里有多个 {} patch，无法判断当前加载器",
-                    kind.display_name()
-                );
-            }
+        if let Some(kind) = LoaderKind::from_patch_id(&patch.id)
+            && !existing_loader_kinds.insert(kind)
+        {
+            bail!(
+                "实例的 patch 历史里有多个 {} patch，无法判断当前加载器",
+                kind.display_name()
+            );
         }
     }
     let existing_has_forge = existing_loader_kinds.contains(&LoaderKind::Forge);

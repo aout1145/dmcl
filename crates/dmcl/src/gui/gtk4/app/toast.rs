@@ -91,12 +91,11 @@ fn show(layer: &gtk::Box, text: &str) {
     // 到点自动移除（用弱引用，避免控件已经销毁）。
     let weak = label.downgrade();
     glib::timeout_add_seconds_local(TOAST_SECONDS, move || {
-        if let Some(label) = weak.upgrade() {
-            if let Some(parent) = label.parent() {
-                if let Some(layer) = parent.downcast_ref::<gtk::Box>() {
-                    layer.remove(&label);
-                }
-            }
+        if let Some(label) = weak.upgrade()
+            && let Some(parent) = label.parent()
+            && let Some(layer) = parent.downcast_ref::<gtk::Box>()
+        {
+            layer.remove(&label);
         }
         glib::ControlFlow::Break
     });

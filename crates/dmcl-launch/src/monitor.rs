@@ -170,10 +170,10 @@ pub(crate) fn spawn_game(args: &[String], process: &ProcessOptions) -> Result<Ga
 
 /// 打开会话日志文件；目录或文件创建失败时返回 `None`，调用方退回继承输出。
 fn open_log_file(path: &Path) -> Option<tokio::fs::File> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).ok()?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).ok()?;
     }
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -239,10 +239,10 @@ impl Task<Arc<PreparedLaunch>, GameSession> for LaunchTask {
             "命令：{}",
             command_preview(&input.game_dir, &input.args)
         ));
-        if self.process.prefer_discrete_gpu {
-            if let Err(err) = crate::gpu::prepare_process_preference(&input.java.path) {
-                ctx.log(format!("警告：设置高性能显卡偏好失败：{err:#}"));
-            }
+        if self.process.prefer_discrete_gpu
+            && let Err(err) = crate::gpu::prepare_process_preference(&input.java.path)
+        {
+            ctx.log(format!("警告：设置高性能显卡偏好失败：{err:#}"));
         }
         let monitor = spawn_game(&input.args, &self.process)?;
         if self.process.log_path.is_some() && monitor.log_path().is_none() {

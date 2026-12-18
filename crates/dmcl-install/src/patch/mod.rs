@@ -166,15 +166,15 @@ pub(crate) fn select_patches(
                 continue;
             }
             let mut issues = check_patch(&meta.requires, &meta.conflicts, &ctx);
-            if issues.is_empty() {
-                if let Some(other) = included.iter().find_map(|&other_index| {
+            if issues.is_empty()
+                && let Some(other) = included.iter().find_map(|&other_index| {
                     let other = &entries[other_index].0;
                     (other_index != index
                         && conflict_targets_patch(&other.conflicts, &meta.id, &meta.version))
                     .then_some(other)
-                }) {
-                    issues.push(format!("与补丁「{}」冲突", other.id));
-                }
+                })
+            {
+                issues.push(format!("与补丁「{}」冲突", other.id));
             }
             if !issues.is_empty() {
                 removed = Some((position, issues));

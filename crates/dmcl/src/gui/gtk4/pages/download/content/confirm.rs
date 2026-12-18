@@ -565,19 +565,19 @@ impl SimpleComponent for ConfirmDialog {
             }
             ConfirmMsg::DependencyRow(out) => match out {
                 DependencyRowOut::Include(index) => {
-                    if let Some(optional) = self.optional_items.get_mut(index) {
-                        if !optional.selected {
-                            optional.selected = true;
-                            self.sync_dependency_rows();
-                        }
+                    if let Some(optional) = self.optional_items.get_mut(index)
+                        && !optional.selected
+                    {
+                        optional.selected = true;
+                        self.sync_dependency_rows();
                     }
                 }
                 DependencyRowOut::Exclude(index) => {
-                    if let Some(optional) = self.optional_items.get_mut(index) {
-                        if optional.selected {
-                            optional.selected = false;
-                            self.sync_dependency_rows();
-                        }
+                    if let Some(optional) = self.optional_items.get_mut(index)
+                        && optional.selected
+                    {
+                        optional.selected = false;
+                        self.sync_dependency_rows();
                     }
                 }
             },
@@ -701,10 +701,10 @@ async fn dependency_items(
                     if !label.trim().is_empty() {
                         version_name = Some(label);
                     }
-                    if let (Some(provider), Some(summary)) = (provider, summary) {
-                        if let Some(page) = provider.version_page_url(summary, &version.summary) {
-                            url = Some(page);
-                        }
+                    if let (Some(provider), Some(summary)) = (provider, summary)
+                        && let Some(page) = provider.version_page_url(summary, &version.summary)
+                    {
+                        url = Some(page);
                     }
                 }
                 None => version_name = Some(pinned.to_string()),

@@ -604,22 +604,20 @@ fn matches_filter(version: &VersionSummary, filter: &VersionFilter) -> bool {
     {
         return false;
     }
-    if let Some(wanted) = &filter.game_version {
-        if !version.game_versions.is_empty()
-            && !version.game_versions.iter().any(|value| value == wanted)
-        {
-            return false;
-        }
+    if let Some(wanted) = &filter.game_version
+        && !version.game_versions.is_empty()
+        && !version.game_versions.iter().any(|value| value == wanted)
+    {
+        return false;
     }
-    if let Some(wanted) = &filter.loader {
-        if !version.loaders.is_empty()
-            && !version
-                .loaders
-                .iter()
-                .any(|loader| loader.id.eq_ignore_ascii_case(wanted))
-        {
-            return false;
-        }
+    if let Some(wanted) = &filter.loader
+        && !version.loaders.is_empty()
+        && !version
+            .loaders
+            .iter()
+            .any(|loader| loader.id.eq_ignore_ascii_case(wanted))
+    {
+        return false;
     }
     true
 }

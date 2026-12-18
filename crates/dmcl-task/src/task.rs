@@ -1,6 +1,5 @@
 //! [`Task`] 接口本身，以及用闭包实现任务的适配器。
 
-use std::future::Future;
 use std::marker::PhantomData;
 
 use anyhow::Result;

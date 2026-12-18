@@ -763,7 +763,6 @@ fn create_symlink(_path: &Path, _target: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::future::Future;
     use std::sync::Arc;
 
     use dmcl_download::{hash_bytes, DownloadOptions, HashAlgorithm};

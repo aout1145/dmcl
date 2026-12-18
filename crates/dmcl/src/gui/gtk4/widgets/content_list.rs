@@ -323,36 +323,35 @@ impl ContentList {
             if bounds.y() + bounds.height() > -margin
                 && index < self.pending_urls.len()
                 && !self.retry_blocked.contains(&index)
+                && let Some(url) = self.pending_urls[index].take()
             {
-                if let Some(url) = self.pending_urls[index].take() {
-                    let generation = self.generation;
-                    let source = self.source.clone();
-                    let icons = Arc::clone(&self.icons);
-                    let semaphore = Arc::clone(&self.icon_semaphore);
-                    let sender = sender.clone();
-                    let failed_url = url.clone();
-                    relm4::spawn(async move {
-                        let Ok(_permit) = semaphore.acquire_owned().await else {
-                            return;
-                        };
-                        match load_icon(&source, &icons, &url).await {
-                            Some(icon) => {
-                                let _ = sender.input_sender().send(ContentListMsg::IconLoaded {
-                                    generation,
-                                    index,
-                                    icon,
-                                });
-                            }
-                            None => {
-                                let _ = sender.input_sender().send(ContentListMsg::IconFailed {
-                                    generation,
-                                    index,
-                                    url: failed_url,
-                                });
-                            }
+                let generation = self.generation;
+                let source = self.source.clone();
+                let icons = Arc::clone(&self.icons);
+                let semaphore = Arc::clone(&self.icon_semaphore);
+                let sender = sender.clone();
+                let failed_url = url.clone();
+                relm4::spawn(async move {
+                    let Ok(_permit) = semaphore.acquire_owned().await else {
+                        return;
+                    };
+                    match load_icon(&source, &icons, &url).await {
+                        Some(icon) => {
+                            let _ = sender.input_sender().send(ContentListMsg::IconLoaded {
+                                generation,
+                                index,
+                                icon,
+                            });
                         }
-                    });
-                }
+                        None => {
+                            let _ = sender.input_sender().send(ContentListMsg::IconFailed {
+                                generation,
+                                index,
+                                url: failed_url,
+                            });
+                        }
+                    }
+                });
             }
             index += 1;
         }

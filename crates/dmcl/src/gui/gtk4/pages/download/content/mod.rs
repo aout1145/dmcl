@@ -153,14 +153,14 @@ pub(crate) enum ContentMsg {
     Search,
     LoadMore,
     SearchLoaded {
-        gen: u64,
+        generation: u64,
         result: Result<SearchPage, String>,
         append: bool,
     },
     RowOpen(usize),
     GameVersionsLoaded(Result<Vec<String>, String>),
     ProviderOptionsLoaded {
-        gen: u64,
+        generation: u64,
         provider: ProviderId,
         result: Result<(Vec<Category>, Vec<LoaderTag>), String>,
     },
@@ -646,11 +646,11 @@ impl SimpleComponent for ContentDownloadPage {
             ContentMsg::Search => self.start_search(&sender),
             ContentMsg::LoadMore => self.load_more(&sender),
             ContentMsg::SearchLoaded {
-                gen,
+                generation,
                 result,
                 append,
             } => {
-                if gen != self.search_gen {
+                if generation != self.search_gen {
                     return;
                 }
                 if append {
@@ -756,13 +756,12 @@ impl SimpleComponent for ContentDownloadPage {
                         options.push(Some(version));
                     }
                 }
-                if let Some(current) = &current {
-                    if !options
+                if let Some(current) = &current
+                    && !options
                         .iter()
                         .any(|value| value.as_deref() == Some(current.as_str()))
-                    {
-                        options.push(Some(current.clone()));
-                    }
+                {
+                    options.push(Some(current.clone()));
                 }
                 self.game_version_options = options;
                 self.sync_game_version_dropdown();
@@ -772,11 +771,11 @@ impl SimpleComponent for ContentDownloadPage {
                     .page_toast(&self.page_toast, &format!("获取游戏版本失败：{err}"));
             }
             ContentMsg::ProviderOptionsLoaded {
-                gen,
+                generation,
                 provider,
                 result,
             } => {
-                if gen != self.options_gen || provider != self.provider {
+                if generation != self.options_gen || provider != self.provider {
                     return;
                 }
                 match result {
@@ -784,14 +783,13 @@ impl SimpleComponent for ContentDownloadPage {
                         self.categories = std::iter::once(None)
                             .chain(categories.into_iter().map(Some))
                             .collect();
-                        if let Some(selected) = &self.category {
-                            if !self
+                        if let Some(selected) = &self.category
+                            && !self
                                 .categories
                                 .iter()
                                 .any(|item| item.as_ref().is_some_and(|c| &c.id == selected))
-                            {
-                                self.category = None;
-                            }
+                        {
+                            self.category = None;
                         }
                         self.sync_category_dropdown();
                         if self.kind == ContentType::Mod {
@@ -805,17 +803,14 @@ impl SimpleComponent for ContentDownloadPage {
                                     options.push(Some(loader));
                                 }
                             }
-                            if let Some(current) = &self.loader {
-                                if !options
+                            if let Some(current) = &self.loader
+                                && !options
                                     .iter()
                                     .flatten()
                                     .any(|existing| existing.id == *current)
-                                {
-                                    options.push(Some(LoaderTag::new(
-                                        current.clone(),
-                                        current.clone(),
-                                    )));
-                                }
+                            {
+                                options
+                                    .push(Some(LoaderTag::new(current.clone(), current.clone())));
                             }
                             self.loader_options = options;
                             self.sync_loader_dropdown();
@@ -1002,7 +997,7 @@ impl SimpleComponent for ContentDownloadPage {
 impl ContentDownloadPage {
     fn load_provider_options(&mut self, sender: &ComponentSender<Self>) {
         self.options_gen += 1;
-        let gen = self.options_gen;
+        let generation = self.options_gen;
         let provider_id = self.provider;
         let kind = self.kind;
         let providers = Arc::clone(&self.providers);
@@ -1023,7 +1018,7 @@ impl ContentDownloadPage {
             let _ = sender
                 .input_sender()
                 .send(ContentMsg::ProviderOptionsLoaded {
-                    gen,
+                    generation,
                     provider: provider_id,
                     result,
                 });
@@ -1121,7 +1116,7 @@ impl ContentDownloadPage {
 
     fn start_search(&mut self, sender: &ComponentSender<Self>) {
         self.search_gen += 1;
-        let gen = self.search_gen;
+        let generation = self.search_gen;
         self.search_state = SearchState::Loading;
         self.error = None;
         self.results.clear();
@@ -1147,7 +1142,7 @@ impl ContentDownloadPage {
                 None => Err("未注册该下载源".to_string()),
             };
             let _ = sender.input_sender().send(ContentMsg::SearchLoaded {
-                gen,
+                generation,
                 result,
                 append: false,
             });
@@ -1159,7 +1154,7 @@ impl ContentDownloadPage {
             return;
         }
         self.loading_more = true;
-        let gen = self.search_gen;
+        let generation = self.search_gen;
         let provider_id = self.provider;
         let query = self.search_query(self.results.len() as u32);
         let providers = Arc::clone(&self.providers);
@@ -1173,7 +1168,7 @@ impl ContentDownloadPage {
                 None => Err("未注册该下载源".to_string()),
             };
             let _ = sender.input_sender().send(ContentMsg::SearchLoaded {
-                gen,
+                generation,
                 result,
                 append: true,
             });

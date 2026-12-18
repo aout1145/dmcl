@@ -39,19 +39,15 @@ fn real_main() -> anyhow::Result<()> {
         &parsed.command,
         Some(command) if !matches!(command, Commands::Gui { .. })
     );
-    if is_cli {
-        if let Some(error) = &error {
-            cli::print_config_warnings(error);
-        }
+    if is_cli && let Some(error) = &error {
+        cli::print_config_warnings(error);
     }
     let root_name = match parsed.root.as_deref() {
         Some(name) => match config.root_path(name) {
             Ok(_) => name.to_string(),
             Err(err) => {
-                if !is_cli {
-                    if let Some(error) = &error {
-                        cli::print_config_warnings(error);
-                    }
+                if !is_cli && let Some(error) = &error {
+                    cli::print_config_warnings(error);
                 }
                 return Err(anyhow::anyhow!("参数 --root={name} 无效：{err:#}"));
             }
@@ -66,10 +62,8 @@ fn real_main() -> anyhow::Result<()> {
         // 显式 `gui`：前端不可用时直接报错，不回退。
         Some(Commands::Gui { frontend, renderer }) => {
             let gui_available = dmcl::gui::is_available(frontend.as_deref());
-            if !gui_available {
-                if let Some(error) = &loaded.error {
-                    cli::print_config_warnings(error);
-                }
+            if !gui_available && let Some(error) = &loaded.error {
+                cli::print_config_warnings(error);
             }
             dmcl::gui::run(frontend, loaded, root_name, renderer)
         }

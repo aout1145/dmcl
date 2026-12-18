@@ -320,29 +320,29 @@ impl Config {
     /// 实例覆盖里的账户 / Java 选择项失效时回退到全局值。
     fn validate_instance_choices(&self, launch: &mut LaunchConfig) -> Vec<ConfigWarning> {
         let mut warnings = Vec::new();
-        if let Some(name) = launch.account.clone() {
-            if !self.accounts.contains_key(&name) {
-                launch.account = self.launch.account.clone();
-                warnings.push(ConfigWarning {
-                    action: ConfigWarningAction::FieldGlobal {
-                        key: "launch.account".to_string(),
-                        value: serde_json::to_value(&launch.account).expect("账户选择总能序列化"),
-                    },
-                    reason: format!("账户「{name}」不存在"),
-                });
-            }
+        if let Some(name) = launch.account.clone()
+            && !self.accounts.contains_key(&name)
+        {
+            launch.account = self.launch.account.clone();
+            warnings.push(ConfigWarning {
+                action: ConfigWarningAction::FieldGlobal {
+                    key: "launch.account".to_string(),
+                    value: serde_json::to_value(&launch.account).expect("账户选择总能序列化"),
+                },
+                reason: format!("账户「{name}」不存在"),
+            });
         }
-        if let JavaChoice::Named(name) = launch.java.clone() {
-            if !self.javas.contains_key(&name) {
-                launch.java = self.launch.java.clone();
-                warnings.push(ConfigWarning {
-                    action: ConfigWarningAction::FieldGlobal {
-                        key: "launch.java".to_string(),
-                        value: serde_json::to_value(&launch.java).expect("Java 选择总能序列化"),
-                    },
-                    reason: format!("Java「{name}」不存在"),
-                });
-            }
+        if let JavaChoice::Named(name) = launch.java.clone()
+            && !self.javas.contains_key(&name)
+        {
+            launch.java = self.launch.java.clone();
+            warnings.push(ConfigWarning {
+                action: ConfigWarningAction::FieldGlobal {
+                    key: "launch.java".to_string(),
+                    value: serde_json::to_value(&launch.java).expect("Java 选择总能序列化"),
+                },
+                reason: format!("Java「{name}」不存在"),
+            });
         }
         warnings
     }

@@ -75,7 +75,7 @@ impl DownloadContext {
     }
 
     /// 单文件下载任务（下载 → 校验 → rename）。失败直接返回错误，由 DAG FailFast 处理。
-    pub fn task(self: &Arc<Self>, item: DownloadItem) -> impl Task<(), ()> + 'static {
+    pub fn task(self: &Arc<Self>, item: DownloadItem) -> impl Task<(), ()> + 'static + use<> {
         FileDownloadTask {
             context: self.clone(),
             item,
@@ -271,10 +271,10 @@ impl DownloadContext {
                     checksum.hex()
                 );
             }
-        } else if let Some(size) = item.size {
-            if bytes != size {
-                anyhow::bail!("大小不匹配（期望 {size} 字节，实际 {bytes} 字节）");
-            }
+        } else if let Some(size) = item.size
+            && bytes != size
+        {
+            anyhow::bail!("大小不匹配（期望 {size} 字节，实际 {bytes} 字节）");
         }
         drop(worker_permit);
 
