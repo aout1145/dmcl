@@ -1,16 +1,18 @@
 //! 依赖解析：把用户选择的版本加入已选列表，并递归补齐未安装的 Required 依赖。
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
-use crate::contents;
+use crate::contents::{self, InstalledContent};
 use crate::model::{
-    Channel, ContentType, ProjectRef, ProjectSummary, ProjectVersion, Relation, RelationKind,
-    VersionSummary,
+    ContentType, ProjectRef, ProjectSummary, ProjectVersion, Relation, RelationKind, VersionSummary,
 };
-use crate::provider::{Provider, Providers, VersionFilter};
+use crate::provider::{Provider, Providers};
 
 /// 已选定的内容项：项目摘要与选中的版本。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,48 +52,64 @@ pub fn is_compatible(
 }
 
 /// 本地已装内容的轻量索引：项目身份 + 项目 slug（用于跨平台判断）。
-struct InstalledIndex {
+#[derive(Debug, Clone, Default)]
+pub struct InstalledIndex {
     projects: HashSet<ProjectRef>,
     slugs: HashSet<String>,
 }
 
 impl InstalledIndex {
+    /// 用已扫描内容及其项目摘要构造索引，避免升级规划再次扫描和请求摘要。
+    pub fn from_scanned(
+        installed: &[InstalledContent],
+        summaries: &HashMap<ProjectRef, ProjectSummary>,
+    ) -> Self {
+        let projects = installed
+            .iter()
+            .flat_map(|item| {
+                item.identified
+                    .iter()
+                    .map(|version| version.project.clone())
+            })
+            .collect();
+        let slugs = summaries
+            .values()
+            .map(|summary| summary.slug.clone())
+            .filter(|slug| !slug.is_empty())
+            .collect();
+        Self { projects, slugs }
+    }
+
+    /// 扫描并识别内容目录，生成已装索引。
+    pub async fn scan(
+        providers: &Providers,
+        install_dir: &Path,
+        kind: ContentType,
+    ) -> Result<Self> {
+        let installed = contents::scan_dir(install_dir, kind, providers)
+            .await
+            .with_context(|| format!("扫描已安装内容失败：{}", install_dir.display()))?;
+        let refs: Vec<ProjectRef> = installed
+            .iter()
+            .flat_map(|item| {
+                item.identified
+                    .iter()
+                    .map(|version| version.project.clone())
+            })
+            .collect();
+        let summaries = providers.projects(&refs).await;
+        Ok(Self::from_scanned(&installed, &summaries))
+    }
+
     fn contains(&self, project: &ProjectRef, slug: &str) -> bool {
         self.projects.contains(project) || (!slug.is_empty() && self.slugs.contains(slug))
     }
 }
 
-async fn load_installed(
-    install_dir: &Path,
-    kind: ContentType,
-    providers: &Providers,
-) -> Result<InstalledIndex> {
-    let installed = contents::scan_dir(install_dir, kind, providers)
-        .await
-        .with_context(|| format!("扫描已安装内容失败：{}", install_dir.display()))?;
-    let refs: Vec<ProjectRef> = installed
-        .iter()
-        .flat_map(|item| {
-            item.identified
-                .iter()
-                .map(|version| version.project.clone())
-        })
-        .collect();
-    let projects: HashSet<ProjectRef> = refs.iter().cloned().collect();
-    let summaries = providers.projects(&refs).await;
-    let slugs = summaries
-        .values()
-        .map(|summary| summary.slug.clone())
-        .filter(|slug| !slug.is_empty())
-        .collect();
-    Ok(InstalledIndex { projects, slugs })
-}
-
 /// 把用户手动选择的版本加入已选列表，并递归补齐未安装的 Required 依赖。
 ///
-/// 选择的版本与给定的游戏版本或加载器不兼容时只加入该版本，不解析依赖。依赖已装在本地
-/// （同平台项目 id 或跨平台 slug）时跳过；已经在已选列表里时按发布时间取更新的版本。
-/// 结果写回 `selected`。
+/// 选择的版本与给定的游戏版本或加载器不兼容时只加入该版本，不解析依赖。结果写回
+/// `selected`。
 #[allow(clippy::too_many_arguments)]
 pub async fn add_with_dependencies(
     providers: &Providers,
@@ -103,6 +121,7 @@ pub async fn add_with_dependencies(
     summary: ProjectSummary,
     version: ProjectVersion,
     optional_relations: &[Relation],
+    concurrency: usize,
 ) -> Result<()> {
     let root = ResolvedContent {
         summary: summary.clone(),
@@ -113,87 +132,315 @@ pub async fn add_with_dependencies(
         return Ok(());
     }
 
-    let installed = load_installed(install_dir, kind, providers).await?;
+    let installed = InstalledIndex::scan(providers, install_dir, kind).await?;
     upsert_explicit(selected, root);
 
     let mut queue: VecDeque<ResolvedItem> = VecDeque::from([ResolvedItem { summary, version }]);
-    for relation in optional_relations
+    let mut resolver = DependencyResolver::new(concurrency);
+    let optional: Vec<Relation> = optional_relations
         .iter()
         .filter(|relation| relation.kind == RelationKind::Optional)
-    {
-        add_relation_dependency(
+        .cloned()
+        .collect();
+    resolver
+        .resolve_relations(
             providers,
             &installed,
             game_version,
             loader,
             selected,
             &mut queue,
-            relation,
+            &optional,
         )
         .await?;
-    }
-    let mut visited: HashSet<(String, String)> = HashSet::new();
-    while let Some(item) = queue.pop_front() {
-        let visit_key = (
-            project_key(&item.summary.project, &item.summary.slug),
-            item.version.id.clone(),
-        );
-        if !visited.insert(visit_key) {
-            continue;
-        }
-        for relation in item
-            .version
-            .relations
-            .iter()
-            .filter(|relation| relation.kind == RelationKind::Required)
-        {
-            add_relation_dependency(
-                providers,
-                &installed,
-                game_version,
-                loader,
-                selected,
-                &mut queue,
-                relation,
-            )
-            .await?;
-        }
-    }
-    Ok(())
+    resolve_required(
+        providers,
+        &installed,
+        game_version,
+        loader,
+        selected,
+        &mut queue,
+        &mut resolver,
+    )
+    .await
 }
 
-async fn add_relation_dependency(
+/// 批量把多个根项目加入已选列表，并递归补齐未安装的 Required 依赖。
+///
+/// 与 [`add_with_dependencies`] 语义相同；调用方传入已装内容索引与解析并发上限，
+/// 不兼容的根项目只加入自身，不解析依赖。
+pub async fn add_roots_with_dependencies(
+    providers: &Providers,
+    installed: &InstalledIndex,
+    game_version: Option<&str>,
+    loader: Option<&str>,
+    selected: &mut Vec<ResolvedContent>,
+    roots: Vec<(ProjectSummary, ProjectVersion)>,
+    concurrency: usize,
+) -> Result<()> {
+    let mut queue = VecDeque::new();
+    for (summary, version) in roots {
+        let compatible = is_compatible(&version.summary, game_version, loader);
+        let root = ResolvedContent {
+            summary: summary.clone(),
+            version: version.summary.clone(),
+        };
+        upsert_explicit(selected, root);
+        if compatible {
+            queue.push_back(ResolvedItem { summary, version });
+        }
+    }
+    if queue.is_empty() {
+        return Ok(());
+    }
+    let mut resolver = DependencyResolver::new(concurrency);
+    resolve_required(
+        providers,
+        installed,
+        game_version,
+        loader,
+        selected,
+        &mut queue,
+        &mut resolver,
+    )
+    .await
+}
+
+type DependencyKey = (ProjectRef, Option<String>);
+
+/// 依赖解析的跨层缓存：项目摘要按项目缓存，已解析的（项目、钉住版本）直接复用。
+struct DependencyResolver {
+    summaries: HashMap<ProjectRef, ProjectSummary>,
+    resolved: HashMap<DependencyKey, (ProjectSummary, ProjectVersion)>,
+    permits: Arc<Semaphore>,
+}
+
+impl DependencyResolver {
+    fn new(concurrency: usize) -> Self {
+        Self {
+            summaries: HashMap::new(),
+            resolved: HashMap::new(),
+            permits: Arc::new(Semaphore::new(concurrency.max(1))),
+        }
+    }
+
+    /// 并发解析一批依赖关系：先批量取缺失摘要，再并发解析版本，最后按关系顺序合并。
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve_relations(
+        &mut self,
+        providers: &Providers,
+        installed: &InstalledIndex,
+        game_version: Option<&str>,
+        loader: Option<&str>,
+        selected: &mut Vec<ResolvedContent>,
+        queue: &mut VecDeque<ResolvedItem>,
+        relations: &[Relation],
+    ) -> Result<()> {
+        if relations.is_empty() {
+            return Ok(());
+        }
+
+        let mut missing = Vec::new();
+        for relation in relations {
+            let project = &relation.project;
+            if installed.projects.contains(project)
+                || self.summaries.contains_key(project)
+                || missing.contains(project)
+            {
+                continue;
+            }
+            missing.push(project.clone());
+        }
+        if !missing.is_empty() {
+            let fetched = providers.projects(&missing).await;
+            for project in missing {
+                let Some(summary) = fetched.get(&project).cloned() else {
+                    bail!(
+                        "无法获取依赖项目信息：{} ({:?})",
+                        project.id,
+                        project.provider
+                    );
+                };
+                self.summaries.insert(project, summary);
+            }
+        }
+
+        let mut keys: Vec<(DependencyKey, Relation)> = Vec::new();
+        let mut seen = HashSet::new();
+        for relation in relations {
+            if installed.projects.contains(&relation.project) {
+                continue;
+            }
+            let summary = self
+                .summaries
+                .get(&relation.project)
+                .expect("依赖摘要已在上一步补齐");
+            if installed.contains(&relation.project, &summary.slug) {
+                continue;
+            }
+            let key = (relation.project.clone(), relation.version.clone());
+            if seen.insert(key.clone()) {
+                keys.push((key, relation.clone()));
+            }
+        }
+        if keys.is_empty() {
+            return Ok(());
+        }
+
+        let mut results: Vec<Option<(ProjectSummary, ProjectVersion)>> = vec![None; keys.len()];
+        let mut joins: JoinSet<Result<(usize, ProjectSummary, ProjectVersion)>> = JoinSet::new();
+        for (index, (key, relation)) in keys.iter().enumerate() {
+            if let Some(cached) = self.resolved.get(key) {
+                results[index] = Some(cached.clone());
+                continue;
+            }
+            if providers.get(key.0.provider).is_none() {
+                joins.abort_all();
+                bail!("未注册内容源：{:?}", key.0.provider);
+            }
+            let summary = self
+                .summaries
+                .get(&key.0)
+                .cloned()
+                .expect("依赖摘要已在上一步补齐");
+            let providers = providers.clone();
+            let relation = relation.clone();
+            let game_version = game_version.map(str::to_string);
+            let loader = loader.map(str::to_string);
+            let title = summary.name.clone();
+            let project_id = key.0.id.clone();
+            let permits = Arc::clone(&self.permits);
+            joins.spawn(async move {
+                let result = async {
+                    let _permit = permits
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| anyhow!("依赖解析已取消"))?;
+                    let Some(provider) = providers.get(relation.project.provider) else {
+                        bail!("未注册内容源：{:?}", relation.project.provider);
+                    };
+                    let version = resolve_dependency_version(
+                        provider,
+                        &relation,
+                        game_version.as_deref(),
+                        loader.as_deref(),
+                    )
+                    .await
+                    .with_context(|| format!("解析依赖 {title} 的版本失败"))?;
+                    Ok((index, summary, version))
+                };
+                result
+                    .await
+                    .with_context(|| format!("项目 {project_id} 依赖解析失败"))
+            });
+        }
+
+        while let Some(joined) = joins.join_next().await {
+            match joined {
+                Ok(Ok((index, summary, version))) => {
+                    results[index] = Some((summary, version));
+                }
+                Ok(Err(err)) => {
+                    joins.abort_all();
+                    return Err(err);
+                }
+                Err(err) if err.is_cancelled() => {
+                    joins.abort_all();
+                    bail!("依赖解析任务已取消");
+                }
+                Err(err) => {
+                    joins.abort_all();
+                    bail!("依赖解析任务崩溃：{err}");
+                }
+            }
+        }
+
+        for (index, (key, _relation)) in keys.into_iter().enumerate() {
+            let (summary, version) = results[index].take().expect("依赖结果已填齐");
+            self.resolved
+                .insert(key, (summary.clone(), version.clone()));
+            merge_dependency(selected, queue, summary, version);
+        }
+        Ok(())
+    }
+}
+
+async fn resolve_required(
     providers: &Providers,
     installed: &InstalledIndex,
     game_version: Option<&str>,
     loader: Option<&str>,
     selected: &mut Vec<ResolvedContent>,
     queue: &mut VecDeque<ResolvedItem>,
-    relation: &Relation,
+    resolver: &mut DependencyResolver,
 ) -> Result<()> {
-    let provider = providers
-        .get(relation.project.provider)
-        .ok_or_else(|| anyhow!("未注册内容源：{:?}", relation.project.provider))?;
-    let dep_summary = providers
-        .projects(std::slice::from_ref(&relation.project))
-        .await
-        .remove(&relation.project)
-        .with_context(|| {
-            format!(
-                "无法获取依赖项目信息：{} ({:?})",
-                relation.project.id, relation.project.provider
+    let mut visited: HashSet<(String, String)> = HashSet::new();
+    while !queue.is_empty() {
+        let frontier: Vec<ResolvedItem> = queue.drain(..).collect();
+        let mut relations = Vec::new();
+        for item in frontier {
+            let visit_key = (
+                project_key(&item.summary.project, &item.summary.slug),
+                item.version.id.clone(),
+            );
+            if !visited.insert(visit_key) {
+                continue;
+            }
+            let current = selected.iter().any(|existing| {
+                existing.version.id == item.version.summary.id
+                    && matches(existing, &item.summary.project, &item.summary.slug)
+            });
+            if !current {
+                continue;
+            }
+            relations.extend(
+                item.version
+                    .relations
+                    .iter()
+                    .filter(|relation| relation.kind == RelationKind::Required)
+                    .cloned(),
+            );
+        }
+        if relations.is_empty() {
+            continue;
+        }
+        resolver
+            .resolve_relations(
+                providers,
+                installed,
+                game_version,
+                loader,
+                selected,
+                queue,
+                &relations,
             )
-        })?;
-    if installed.contains(&relation.project, &dep_summary.slug) {
-        return Ok(());
+            .await?;
     }
-    let dep_version = resolve_dependency_version(provider, relation, game_version, loader)
-        .await
-        .with_context(|| format!("解析依赖 {} 的版本失败", dep_summary.name))?;
+    Ok(())
+}
 
+/// 当前游戏版本与加载器下的最新兼容版本：先取正式版，没有就回退测试版、内测版。
+pub async fn latest_compatible_version(
+    provider: &dyn Provider,
+    project: &str,
+    game_version: Option<&str>,
+    loader: Option<&str>,
+) -> Result<Option<VersionSummary>> {
+    provider
+        .latest_version(project, game_version, loader)
+        .await
+        .with_context(|| format!("获取项目 {project} 的版本列表失败"))
+}
+
+fn merge_dependency(
+    selected: &mut Vec<ResolvedContent>,
+    queue: &mut VecDeque<ResolvedItem>,
+    summary: ProjectSummary,
+    version: ProjectVersion,
+) {
     let dep = ResolvedContent {
-        summary: dep_summary.clone(),
-        version: dep_version.summary.clone(),
+        summary: summary.clone(),
+        version: version.summary.clone(),
     };
     match selected
         .iter()
@@ -202,21 +449,14 @@ async fn add_relation_dependency(
         Some(index) => {
             if dep.version.published > selected[index].version.published {
                 selected[index] = dep;
-                queue.push_back(ResolvedItem {
-                    summary: dep_summary,
-                    version: dep_version,
-                });
+                queue.push_back(ResolvedItem { summary, version });
             }
         }
         None => {
             selected.push(dep);
-            queue.push_back(ResolvedItem {
-                summary: dep_summary,
-                version: dep_version,
-            });
+            queue.push_back(ResolvedItem { summary, version });
         }
     }
-    Ok(())
 }
 
 /// 用户主动选择的版本：同项目只保留最后一次选择。
@@ -235,8 +475,8 @@ fn matches(item: &ResolvedContent, project: &ProjectRef, slug: &str) -> bool {
         || (!slug.is_empty() && !item.summary.slug.is_empty() && item.summary.slug == slug)
 }
 
-/// 依赖版本：平台钉住的版本兼容就用它；否则按 Modrinth App 的规则，在当前游戏版本和
-/// 加载器下先取最新正式版，没有正式版再逐档放宽到测试版和内测版。
+/// 依赖版本：平台钉住的版本兼容就用它；否则按 Modrinth App 的规则取当前游戏版本与
+/// 加载器下的最新兼容版本。
 async fn resolve_dependency_version(
     provider: &dyn Provider,
     relation: &Relation,
@@ -249,25 +489,13 @@ async fn resolve_dependency_version(
     {
         return Ok(version);
     }
-    for channel in [Channel::Release, Channel::Beta, Channel::Alpha] {
-        let filter = VersionFilter {
-            game_version: game_version.map(str::to_string),
-            loader: loader.map(str::to_string),
-            channel: Some(channel),
-            limit: 1,
-        };
-        let listed = provider
-            .versions(&relation.project.id, &filter)
-            .await
-            .with_context(|| format!("获取项目 {} 的版本列表失败", relation.project.id))?;
-        if let Some(picked) = listed.first() {
-            return provider
-                .version(&relation.project.id, &picked.id)
-                .await
-                .with_context(|| format!("获取版本 {} 的详细信息失败", picked.id));
-        }
-    }
-    bail!("项目 {} 没有兼容的版本", relation.project.id)
+    let picked = latest_compatible_version(provider, &relation.project.id, game_version, loader)
+        .await?
+        .ok_or_else(|| anyhow!("项目 {} 没有兼容的版本", relation.project.id))?;
+    provider
+        .version(&relation.project.id, &picked.id)
+        .await
+        .with_context(|| format!("获取版本 {} 的详细信息失败", picked.id))
 }
 
 fn project_key(project: &ProjectRef, slug: &str) -> String {
@@ -283,6 +511,8 @@ mod tests {
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use anyhow::{Result, anyhow};
     use async_trait::async_trait;
@@ -290,13 +520,23 @@ mod tests {
 
     use super::*;
     use crate::model::{
-        Category, ContentType, HashKind, IdentifiedVersion, LoaderTag, PackageFile, ProviderId,
+        Category, Channel, ContentType, HashKind, IdentifiedVersion, LoaderTag, PackageFile,
+        ProviderId,
     };
-    use crate::provider::{HashMatch, Provider, SearchPage, SearchQuery};
+    use crate::provider::{HashMatch, Provider, SearchPage, SearchQuery, VersionFilter};
+
+    #[derive(Default)]
+    struct ApiCounts {
+        project_calls: AtomicUsize,
+        project_ids: AtomicUsize,
+        versions: Mutex<HashMap<String, usize>>,
+        version: Mutex<HashMap<String, usize>>,
+    }
 
     struct FakeProvider {
         projects: HashMap<String, ProjectSummary>,
         versions: HashMap<String, Vec<ProjectVersion>>,
+        counts: Arc<ApiCounts>,
     }
 
     #[async_trait]
@@ -309,6 +549,10 @@ mod tests {
         }
 
         async fn projects(&self, ids: &[String]) -> Result<Vec<ProjectSummary>> {
+            self.counts.project_calls.fetch_add(1, Ordering::SeqCst);
+            self.counts
+                .project_ids
+                .fetch_add(ids.len(), Ordering::SeqCst);
             Ok(ids
                 .iter()
                 .filter_map(|id| self.projects.get(id).cloned())
@@ -333,6 +577,13 @@ mod tests {
             project: &str,
             filter: &VersionFilter,
         ) -> Result<Vec<VersionSummary>> {
+            *self
+                .counts
+                .versions
+                .lock()
+                .unwrap()
+                .entry(project.to_string())
+                .or_default() += 1;
             let mut versions: Vec<VersionSummary> = self
                 .versions
                 .get(project)
@@ -368,6 +619,13 @@ mod tests {
         }
 
         async fn version(&self, project: &str, version_id: &str) -> Result<ProjectVersion> {
+            *self
+                .counts
+                .version
+                .lock()
+                .unwrap()
+                .entry(project.to_string())
+                .or_default() += 1;
             self.versions
                 .get(project)
                 .and_then(|versions| versions.iter().find(|version| version.id == version_id))
@@ -473,7 +731,10 @@ mod tests {
         .with_relations(relations)
     }
 
-    fn fake_providers(projects: Vec<ProjectSummary>, versions: Vec<ProjectVersion>) -> Providers {
+    fn fake_providers_counted(
+        projects: Vec<ProjectSummary>,
+        versions: Vec<ProjectVersion>,
+    ) -> (Providers, Arc<ApiCounts>) {
         let mut project_map = HashMap::new();
         for project in projects {
             project_map.insert(project.project.id.clone(), project);
@@ -485,13 +746,20 @@ mod tests {
                 .or_default()
                 .push(version);
         }
-        Providers::new(vec![(
+        let counts = Arc::new(ApiCounts::default());
+        let providers = Providers::new(vec![(
             ProviderId::Modrinth,
             Arc::new(FakeProvider {
                 projects: project_map,
                 versions: version_map,
+                counts: Arc::clone(&counts),
             }),
-        )])
+        )]);
+        (providers, counts)
+    }
+
+    fn fake_providers(projects: Vec<ProjectSummary>, versions: Vec<ProjectVersion>) -> Providers {
+        fake_providers_counted(projects, versions).0
     }
 
     fn temp_install_dir(label: &str) -> PathBuf {
@@ -576,6 +844,7 @@ mod tests {
             root_summary,
             root_v,
             &[],
+            8,
         )
         .await
         .unwrap();
@@ -619,6 +888,7 @@ mod tests {
             root_summary.clone(),
             root_v.clone(),
             &[],
+            8,
         )
         .await
         .unwrap();
@@ -635,6 +905,7 @@ mod tests {
             root_summary,
             root_v,
             &[relation],
+            8,
         )
         .await
         .unwrap();
@@ -672,6 +943,7 @@ mod tests {
             root_summary,
             root_v,
             &[],
+            8,
         )
         .await
         .unwrap();
@@ -722,6 +994,7 @@ mod tests {
                 root_summary,
                 root_v,
                 &[optional],
+                8,
             )
             .await
             .unwrap();
@@ -783,6 +1056,7 @@ mod tests {
                 root_summary,
                 root_v,
                 &[],
+                8,
             )
             .await
             .unwrap();
@@ -833,6 +1107,7 @@ mod tests {
             root_summary.clone(),
             root_v,
             &[],
+            8,
         )
         .await
         .unwrap();
@@ -875,6 +1150,7 @@ mod tests {
             root_summary,
             root_v,
             &[],
+            8,
         )
         .await
         .unwrap();
@@ -883,6 +1159,203 @@ mod tests {
             .find(|item| item.summary.project.id == "b")
             .unwrap();
         assert_eq!(dep.version.id, "b-compatible");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn latest_compatible_version_falls_back_across_channels() {
+        let providers = fake_providers(
+            Vec::new(),
+            vec![
+                dep_version("b", "b-beta", Channel::Beta, day(11), vec![]),
+                dep_version("b", "b-alpha", Channel::Alpha, day(12), vec![]),
+            ],
+        );
+        let provider = providers.get(ProviderId::Modrinth).unwrap();
+        let latest = latest_compatible_version(provider, "b", Some("1.21.1"), Some("fabric"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.id, "b-beta");
+
+        let beta = fake_providers(
+            Vec::new(),
+            vec![dep_version("b", "b-alpha", Channel::Alpha, day(12), vec![])],
+        );
+        let provider = beta.get(ProviderId::Modrinth).unwrap();
+        let latest = latest_compatible_version(provider, "b", Some("1.21.1"), Some("fabric"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.id, "b-alpha");
+    }
+
+    #[tokio::test]
+    async fn batch_roots_add_required_dependencies_once() {
+        let a_summary = summary("a", "root");
+        let b_summary = summary("b", "second");
+        let c_summary = summary("c", "dep");
+        let relation = Relation {
+            project: ProjectRef::new(ProviderId::Modrinth, "c"),
+            version: None,
+            kind: RelationKind::Required,
+        };
+        let a_v = dep_version("a", "a-v", Channel::Release, day(1), vec![relation]);
+        let b_v = dep_version("b", "b-v", Channel::Release, day(1), vec![]);
+        let c_v = dep_version("c", "c-v", Channel::Release, day(1), vec![]);
+        let providers = fake_providers(
+            vec![a_summary.clone(), b_summary.clone(), c_summary],
+            vec![a_v.clone(), b_v.clone(), c_v],
+        );
+        let dir = temp_install_dir("batch");
+        let mut selected = Vec::new();
+
+        let installed = InstalledIndex::scan(&providers, &dir.join("mods"), ContentType::Mod)
+            .await
+            .unwrap();
+        add_roots_with_dependencies(
+            &providers,
+            &installed,
+            Some("1.21.1"),
+            Some("fabric"),
+            &mut selected,
+            vec![(a_summary, a_v), (b_summary, b_v)],
+            8,
+        )
+        .await
+        .unwrap();
+
+        let ids: Vec<&str> = selected
+            .iter()
+            .map(|item| item.summary.project.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn superseded_queued_dependency_does_not_expand_its_children() {
+        let a_summary = summary("a", "root");
+        let b_summary = summary("b", "dep");
+        let c_summary = summary("c", "old-child");
+        let root_v = dep_version(
+            "a",
+            "a-v",
+            Channel::Release,
+            day(1),
+            vec![
+                Relation {
+                    project: ProjectRef::new(ProviderId::Modrinth, "b"),
+                    version: Some("b-old".to_string()),
+                    kind: RelationKind::Required,
+                },
+                Relation {
+                    project: ProjectRef::new(ProviderId::Modrinth, "b"),
+                    version: None,
+                    kind: RelationKind::Required,
+                },
+            ],
+        );
+        let b_old = dep_version(
+            "b",
+            "b-old",
+            Channel::Release,
+            day(2),
+            vec![Relation {
+                project: ProjectRef::new(ProviderId::Modrinth, "c"),
+                version: None,
+                kind: RelationKind::Required,
+            }],
+        );
+        let b_new = dep_version("b", "b-new", Channel::Release, day(3), vec![]);
+        let c_v = dep_version("c", "c-v", Channel::Release, day(1), vec![]);
+        let providers = fake_providers(
+            vec![a_summary.clone(), b_summary, c_summary],
+            vec![root_v.clone(), b_old, b_new, c_v],
+        );
+        let dir = temp_install_dir("superseded");
+        let mut selected = Vec::new();
+
+        add_with_dependencies(
+            &providers,
+            ContentType::Mod,
+            &dir,
+            Some("1.21.1"),
+            Some("fabric"),
+            &mut selected,
+            a_summary,
+            root_v,
+            &[],
+            8,
+        )
+        .await
+        .unwrap();
+
+        let ids: Vec<&str> = selected
+            .iter()
+            .map(|item| item.summary.project.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a", "b"]);
+        let b = selected
+            .iter()
+            .find(|item| item.summary.project.id == "b")
+            .unwrap();
+        assert_eq!(b.version.id, "b-new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shared_dependency_is_batched_and_resolved_once() {
+        let a_summary = summary("a", "root-a");
+        let b_summary = summary("b", "root-b");
+        let c_summary = summary("c", "dep");
+        let relation = Relation {
+            project: ProjectRef::new(ProviderId::Modrinth, "c"),
+            version: None,
+            kind: RelationKind::Required,
+        };
+        let a_v = dep_version("a", "a-v", Channel::Release, day(1), vec![relation.clone()]);
+        let b_v = dep_version("b", "b-v", Channel::Release, day(1), vec![relation]);
+        let c_v = dep_version("c", "c-v", Channel::Release, day(1), vec![]);
+        let (providers, counts) = fake_providers_counted(
+            vec![a_summary.clone(), b_summary.clone(), c_summary],
+            vec![a_v.clone(), b_v.clone(), c_v],
+        );
+        let dir = temp_install_dir("shared");
+        let mut selected = Vec::new();
+
+        let installed = InstalledIndex::scan(&providers, &dir.join("mods"), ContentType::Mod)
+            .await
+            .unwrap();
+        add_roots_with_dependencies(
+            &providers,
+            &installed,
+            Some("1.21.1"),
+            Some("fabric"),
+            &mut selected,
+            vec![(a_summary, a_v), (b_summary, b_v)],
+            8,
+        )
+        .await
+        .unwrap();
+
+        let ids: Vec<&str> = selected
+            .iter()
+            .map(|item| item.summary.project.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(counts.project_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(counts.project_ids.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            counts.versions.lock().unwrap().get("c"),
+            Some(&1),
+            "共享依赖的版本列表只应查询一次"
+        );
+        assert_eq!(
+            counts.version.lock().unwrap().get("c"),
+            Some(&1),
+            "共享依赖的完整版本只应查询一次"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

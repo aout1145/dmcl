@@ -17,8 +17,8 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::{
-    Category, HashMatch, Provider, SearchPage, SearchQuery, Sort, VersionFilter, dedup,
-    encode_component, loader_tag,
+    Category, HashMatch, LatestChannelPicker, Provider, SearchPage, SearchQuery, Sort,
+    VersionFilter, dedup, encode_component,
 };
 use crate::model::{
     Channel, ContentType, HashKind, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef,
@@ -182,6 +182,57 @@ impl Provider for CurseForge {
         out.sort_by(|a, b| b.published.cmp(&a.published).then_with(|| b.id.cmp(&a.id)));
         out.truncate(limit);
         Ok(out)
+    }
+
+    async fn latest_version(
+        &self,
+        project: &str,
+        game_version: Option<&str>,
+        loader: Option<&str>,
+    ) -> Result<Option<VersionSummary>> {
+        let filter = VersionFilter {
+            game_version: game_version.map(str::to_string),
+            loader: loader.map(str::to_string),
+            channel: None,
+            limit: u32::MAX,
+        };
+        let mut picker = LatestChannelPicker::default();
+        let mut index = 0u32;
+        loop {
+            let mut params = vec![
+                format!("index={index}"),
+                format!("pageSize={MAX_PAGE_SIZE}"),
+            ];
+            if let Some(game_version) = &filter.game_version {
+                params.push(format!("gameVersion={}", encode_component(game_version)));
+            }
+            if let Some(loader) = filter.loader.as_deref().and_then(loader_type) {
+                params.push(format!("modLoaderType={loader}"));
+            }
+            let page: Page<WireFile> = self
+                .get(&format!(
+                    "{BASE}/mods/{}/files?{}",
+                    encode_component(project),
+                    params.join("&")
+                ))
+                .await?;
+            if page.data.is_empty() {
+                break;
+            }
+            let fetched = page.data.len() as u32;
+            for file in page.data {
+                let version = to_summary(file)?;
+                if !matches_filter(&version, &filter) {
+                    continue;
+                }
+                picker.push(version);
+            }
+            index += fetched;
+            if index >= MAX_INDEX || fetched < MAX_PAGE_SIZE {
+                break;
+            }
+        }
+        Ok(picker.finish())
     }
 
     async fn version(&self, project: &str, version_id: &str) -> Result<ProjectVersion> {
@@ -568,6 +619,21 @@ fn loader_from_type(value: u32) -> Option<&'static str> {
         6 => Some("neoforge"),
         _ => None,
     }
+}
+
+/// CurseForge 加载器名 / id 的展示名映射；id 统一小写，未知值回退为原 id。
+fn loader_tag(id: &str) -> LoaderTag {
+    let id = id.to_ascii_lowercase();
+    let name = match id.as_str() {
+        "forge" => "Forge",
+        "fabric" => "Fabric",
+        "quilt" => "Quilt",
+        "neoforge" => "NeoForge",
+        "liteloader" => "LiteLoader",
+        "rift" => "Rift",
+        _ => return LoaderTag::new(id.clone(), id),
+    };
+    LoaderTag::new(id, name)
 }
 
 /// `gameVersions` 里的加载器名字，统一转成小写加载器 id。

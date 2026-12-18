@@ -13,8 +13,8 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::{
-    Category, HashMatch, Provider, SearchPage, SearchQuery, Sort, VersionFilter, dedup,
-    encode_component, json_array, loader_tag,
+    Category, HashMatch, LatestChannelPicker, Provider, SearchPage, SearchQuery, Sort,
+    VersionFilter, dedup, encode_component, json_array,
 };
 use crate::model::{
     Channel, ContentType, HashKind, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef,
@@ -112,6 +112,44 @@ fn to_summary(wire: WireVersion) -> Result<VersionSummary> {
         ),
         files: wire.files.into_iter().map(PackageFile::from).collect(),
     })
+}
+
+/// Modrinth 加载器标签的展示名映射；id 统一小写，未知加载器回退为原 id。
+fn loader_tag(id: &str) -> LoaderTag {
+    let id = id.to_ascii_lowercase();
+    let name = match id.as_str() {
+        "fabric" => "Fabric",
+        "quilt" => "Quilt",
+        "forge" => "Forge",
+        "neoforge" => "NeoForge",
+        "liteloader" => "LiteLoader",
+        "rift" => "Rift",
+        "babric" => "Babric",
+        "bta-babric" => "BTA Fabric",
+        "bukkit" => "Bukkit",
+        "bungeecord" => "BungeeCord",
+        "canvas" => "Canvas",
+        "datapack" => "Datapack",
+        "folia" => "Folia",
+        "geyser" => "Geyser",
+        "iris" => "Iris",
+        "java-agent" => "Java Agent",
+        "legacy-fabric" => "Legacy Fabric",
+        "minecraft" => "Minecraft",
+        "modloader" => "ModLoader",
+        "nilloader" => "NilLoader",
+        "optifine" => "OptiFine",
+        "ornithe" => "Ornithe",
+        "paper" => "Paper",
+        "purpur" => "Purpur",
+        "spigot" => "Spigot",
+        "sponge" => "Sponge",
+        "vanilla" => "Vanilla",
+        "velocity" => "Velocity",
+        "waterfall" => "Waterfall",
+        _ => return LoaderTag::new(id.clone(), id),
+    };
+    LoaderTag::new(id, name)
 }
 
 /// 识别只需要项目归属和版本号，不解析依赖、发布时间和文件列表。
@@ -220,6 +258,25 @@ impl Provider for Modrinth {
             }
         }
         Ok(out)
+    }
+
+    async fn latest_version(
+        &self,
+        project: &str,
+        game_version: Option<&str>,
+        loader: Option<&str>,
+    ) -> Result<Option<VersionSummary>> {
+        let filter = VersionFilter {
+            game_version: game_version.map(str::to_string),
+            loader: loader.map(str::to_string),
+            channel: None,
+            limit: u32::MAX,
+        };
+        let mut picker = LatestChannelPicker::default();
+        for version in self.versions(project, &filter).await? {
+            picker.push(version);
+        }
+        Ok(picker.finish())
     }
 
     async fn version(&self, project: &str, version_id: &str) -> Result<ProjectVersion> {

@@ -20,56 +20,49 @@ use crate::model::{
     ProjectSummary, ProjectVersion, ProviderId, VersionSummary,
 };
 
-impl From<Loader> for LoaderTag {
-    fn from(loader: Loader) -> Self {
-        let id = match loader {
-            Loader::Fabric => "fabric",
-            Loader::Quilt => "quilt",
-            Loader::Forge => "forge",
-            Loader::NeoForge => "neoforge",
-            Loader::LiteLoader => "liteloader",
-            Loader::Rift => "rift",
+/// 渠道回退选择：优先最新正式版，没有则最新测试版，再没有则最新内测版。
+///
+/// 按渠道保留发布时间最新的一项，不依赖平台返回顺序；最后用 `finish` 取回退值。
+#[derive(Default)]
+pub(crate) struct LatestChannelPicker {
+    release: Option<VersionSummary>,
+    beta: Option<VersionSummary>,
+    alpha: Option<VersionSummary>,
+}
+
+impl LatestChannelPicker {
+    pub(crate) fn push(&mut self, version: VersionSummary) {
+        let slot = match version.channel {
+            Channel::Release => &mut self.release,
+            Channel::Beta => &mut self.beta,
+            Channel::Alpha => &mut self.alpha,
         };
-        loader_tag(id)
+        let newer = slot.as_ref().is_none_or(|current| {
+            version.published > current.published
+                || (version.published == current.published && version.id > current.id)
+        });
+        if newer {
+            *slot = Some(version);
+        }
+    }
+
+    pub(crate) fn finish(self) -> Option<VersionSummary> {
+        self.release.or(self.beta).or(self.alpha)
     }
 }
 
-/// 平台加载器 id 的展示名映射；id 统一小写，未知加载器回退为原 id。
-pub(crate) fn loader_tag(id: &str) -> LoaderTag {
-    let id = id.to_ascii_lowercase();
-    let name = match id.as_str() {
-        "fabric" => "Fabric",
-        "quilt" => "Quilt",
-        "forge" => "Forge",
-        "neoforge" => "NeoForge",
-        "liteloader" => "LiteLoader",
-        "rift" => "Rift",
-        "babric" => "Babric",
-        "bta-babric" => "BTA Fabric",
-        "bukkit" => "Bukkit",
-        "bungeecord" => "BungeeCord",
-        "canvas" => "Canvas",
-        "datapack" => "Datapack",
-        "folia" => "Folia",
-        "geyser" => "Geyser",
-        "iris" => "Iris",
-        "java-agent" => "Java Agent",
-        "legacy-fabric" => "Legacy Fabric",
-        "minecraft" => "Minecraft",
-        "modloader" => "ModLoader",
-        "nilloader" => "NilLoader",
-        "optifine" => "OptiFine",
-        "ornithe" => "Ornithe",
-        "paper" => "Paper",
-        "purpur" => "Purpur",
-        "spigot" => "Spigot",
-        "sponge" => "Sponge",
-        "vanilla" => "Vanilla",
-        "velocity" => "Velocity",
-        "waterfall" => "Waterfall",
-        _ => return LoaderTag::new(id.clone(), id),
-    };
-    LoaderTag::new(id, name)
+impl From<Loader> for LoaderTag {
+    fn from(loader: Loader) -> Self {
+        let (id, name) = match loader {
+            Loader::Fabric => ("fabric", "Fabric"),
+            Loader::Quilt => ("quilt", "Quilt"),
+            Loader::Forge => ("forge", "Forge"),
+            Loader::NeoForge => ("neoforge", "NeoForge"),
+            Loader::LiteLoader => ("liteloader", "LiteLoader"),
+            Loader::Rift => ("rift", "Rift"),
+        };
+        LoaderTag::new(id, name)
+    }
 }
 
 /// 一个内容提供方。
@@ -81,6 +74,29 @@ pub trait Provider: Send + Sync {
     async fn game_versions(&self, project: &str) -> Result<Vec<String>>;
     /// 版本摘要列表，用于展示和选择；不包含依赖关系。
     async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<VersionSummary>>;
+    /// 当前游戏版本与加载器下的最新兼容版本：先正式版，没有就回退测试版、内测版。
+    ///
+    /// 默认实现按渠道最多查询三次；平台实现可在一次请求内完成并覆盖。
+    async fn latest_version(
+        &self,
+        project: &str,
+        game_version: Option<&str>,
+        loader: Option<&str>,
+    ) -> Result<Option<VersionSummary>> {
+        for channel in [Channel::Release, Channel::Beta, Channel::Alpha] {
+            let filter = VersionFilter {
+                game_version: game_version.map(str::to_string),
+                loader: loader.map(str::to_string),
+                channel: Some(channel),
+                limit: 1,
+            };
+            let listed = self.versions(project, &filter).await?;
+            if let Some(picked) = listed.first() {
+                return Ok(Some(picked.clone()));
+            }
+        }
+        Ok(None)
+    }
     /// 单个完整版本，包含依赖关系；依赖解析只能使用这个接口。
     async fn version(&self, project: &str, version_id: &str) -> Result<ProjectVersion>;
     /// 版本的文件详情页地址；项目页由 [`ProjectSummary::page_url`] 提供。
@@ -388,6 +404,57 @@ mod tests {
                 })
                 .collect())
         }
+    }
+
+    fn picker_version(id: &str, channel: Channel) -> VersionSummary {
+        VersionSummary {
+            project: ProjectRef::new(ProviderId::Modrinth, "p"),
+            id: id.to_string(),
+            version: id.to_string(),
+            display_name: id.to_string(),
+            channel,
+            published: time::OffsetDateTime::UNIX_EPOCH,
+            game_versions: Vec::new(),
+            loaders: Vec::new(),
+            files: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn latest_channel_picker_falls_back_from_release_to_beta_to_alpha() {
+        let mut picker = LatestChannelPicker::default();
+        picker.push(picker_version("beta-2", Channel::Beta));
+        picker.push(picker_version("alpha-3", Channel::Alpha));
+        assert_eq!(picker.finish().unwrap().id, "beta-2");
+
+        let mut picker = LatestChannelPicker::default();
+        picker.push(picker_version("alpha-3", Channel::Alpha));
+        assert_eq!(picker.finish().unwrap().id, "alpha-3");
+
+        let mut picker = LatestChannelPicker::default();
+        picker.push(picker_version("release-1", Channel::Release));
+        assert_eq!(picker.finish().unwrap().id, "release-1");
+    }
+
+    #[test]
+    fn latest_channel_picker_keeps_newest_within_channel_regardless_of_order() {
+        let mut picker = LatestChannelPicker::default();
+        let mut old_beta = picker_version("beta-old", Channel::Beta);
+        old_beta.published = time::OffsetDateTime::from_unix_timestamp(10).unwrap();
+        let mut new_beta = picker_version("beta-new", Channel::Beta);
+        new_beta.published = time::OffsetDateTime::from_unix_timestamp(20).unwrap();
+        picker.push(new_beta);
+        picker.push(old_beta);
+        assert_eq!(picker.finish().unwrap().id, "beta-new");
+
+        let mut picker = LatestChannelPicker::default();
+        let mut old_release = picker_version("release-old", Channel::Release);
+        old_release.published = time::OffsetDateTime::from_unix_timestamp(10).unwrap();
+        let mut new_release = picker_version("release-new", Channel::Release);
+        new_release.published = time::OffsetDateTime::from_unix_timestamp(20).unwrap();
+        picker.push(new_release);
+        picker.push(old_release);
+        assert_eq!(picker.finish().unwrap().id, "release-new");
     }
 
     #[tokio::test]

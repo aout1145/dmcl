@@ -8,9 +8,17 @@ pub mod local;
 pub mod model;
 pub mod provider;
 pub mod resolve;
+pub mod upgrade;
 
 pub use contents::InstalledContent;
 pub use local::{LocalContent, LocalEntry};
 pub use model::*;
 pub use provider::{Providers, SearchPage, SearchQuery, Sort, VersionFilter};
-pub use resolve::{ResolvedContent, add_with_dependencies, is_compatible};
+pub use resolve::{
+    InstalledIndex, ResolvedContent, add_roots_with_dependencies, add_with_dependencies,
+    is_compatible, latest_compatible_version,
+};
+pub use upgrade::{
+    CandidateCheck, CheckedUpgrade, UpgradeCandidate, UpgradeCheck, UpgradePlan, UpgradeRoot,
+    check_candidate, plan_upgrades,
+};
