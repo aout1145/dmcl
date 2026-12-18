@@ -8,7 +8,7 @@
 //! 一次检查并升级全部可升级内容。关闭版本隔离时只管理共享的根目录，页面顶部提示未开启，开启
 //! 后可使用完整功能。
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use dmcl_content::{
     ContentType, IdentifiedVersion, InstalledContent, InstalledIndex, LocalContent, ProjectRef,
-    ProjectSummary, Providers, UpgradeCandidate, UpgradeCheck, UpgradePlan, contents,
+    ProjectSummary, Providers, UpgradeCandidate, UpgradeCheck, UpgradePlan, local,
 };
 use dmcl_game::VersionRef;
 use dmcl_mcmeta::layout::version_dir;
@@ -134,6 +134,7 @@ pub(crate) struct Rows {
     items: Vec<ContentListEntry>,
     infos: Vec<RowInfo>,
     installed: InstalledIndex,
+    cache: ContentCache,
 }
 
 /// 一行的本地文件信息，供禁用 / 启用与升级使用。
@@ -144,6 +145,84 @@ struct RowInfo {
     identified: Option<IdentifiedVersion>,
     summary: Option<ProjectSummary>,
     title: String,
+}
+
+/// 跨重扫保留的在线结果：内容识别按 SHA1 缓存，项目摘要按项目缓存。
+#[derive(Debug, Clone, Default)]
+struct ContentCache {
+    identifications: HashMap<String, Vec<IdentifiedVersion>>,
+    summaries: HashMap<ProjectRef, ProjectSummary>,
+}
+
+impl ContentCache {
+    /// 只给缓存里没有的新哈希请求在线识别；同一哈希的多个文件只请求一次。
+    fn pending_identifications(&self, contents: &[LocalContent]) -> Vec<(PathBuf, String)> {
+        let mut pending: Vec<(PathBuf, String)> = Vec::new();
+        let mut seen = HashSet::new();
+        for content in contents {
+            if content.sha1.is_empty()
+                || self.identifications.contains_key(&content.sha1)
+                || !seen.insert(content.sha1.clone())
+            {
+                continue;
+            }
+            pending.push((content.path.clone(), content.sha1.clone()));
+        }
+        pending
+    }
+
+    async fn identify(&mut self, providers: &Providers, pending: Vec<(PathBuf, String)>) {
+        if pending.is_empty() {
+            return;
+        }
+        let mut by_path: HashMap<PathBuf, Vec<IdentifiedVersion>> = HashMap::new();
+        for file in providers.identify(&pending).await {
+            by_path.entry(file.path).or_default().push(file.version);
+        }
+        for (path, sha1) in pending {
+            let identified = by_path.remove(&path).unwrap_or_default();
+            self.identifications.insert(sha1, identified);
+        }
+    }
+
+    /// 只请求缓存里还没有的项目摘要。
+    fn missing_projects(&self, installed: &[InstalledContent]) -> Vec<ProjectRef> {
+        let mut missing = Vec::new();
+        for item in installed {
+            for version in &item.identified {
+                if !self.summaries.contains_key(&version.project)
+                    && !missing.contains(&version.project)
+                {
+                    missing.push(version.project.clone());
+                }
+            }
+        }
+        missing
+    }
+
+    async fn fetch_summaries(&mut self, providers: &Providers, installed: &[InstalledContent]) {
+        let missing = self.missing_projects(installed);
+        if missing.is_empty() {
+            return;
+        }
+        self.summaries.extend(providers.projects(&missing).await);
+    }
+
+    fn installed_summaries(
+        &self,
+        installed: &[InstalledContent],
+    ) -> HashMap<ProjectRef, ProjectSummary> {
+        let mut out = HashMap::new();
+        for item in installed {
+            for version in &item.identified {
+                if let Some(summary) = self.summaries.get(&version.project) {
+                    out.entry(version.project.clone())
+                        .or_insert_with(|| summary.clone());
+                }
+            }
+        }
+        out
+    }
 }
 
 /// 一次检查更新覆盖的范围。
@@ -178,6 +257,8 @@ pub(crate) struct ContentPage {
     rows: Vec<RowInfo>,
     /// 最近一次扫描得到的已装内容索引，升级规划复用它避免重新扫描。
     installed: InstalledIndex,
+    /// 上次扫描得到的在线识别与项目摘要，重扫时只补新增内容。
+    cache: ContentCache,
     has_items: bool,
     /// 页面当前是否显示；隐藏时忽略后台触发的重扫。
     visible: bool,
@@ -396,6 +477,7 @@ impl SimpleComponent for ContentPage {
             refresh_indicator,
             rows: Vec::new(),
             installed: InstalledIndex::default(),
+            cache: ContentCache::default(),
             has_items: false,
             visible: false,
             loading: true,
@@ -591,13 +673,14 @@ impl ContentPage {
         let game_dir = self.game_dir.clone();
         let spec = self.spec;
         let providers = Arc::clone(&self.providers);
+        let mut cache = self.cache.clone();
         let sender = sender.clone();
 
         let task = relm4::spawn(async move {
             // 哈希识别和项目摘要在载入阶段一次取完；列表出现时名称、描述和版本已是最终值，
-            // 只有图标随后按可视范围补。
-            let installed = match contents::scan(&game_dir, spec.kind, &providers).await {
-                Ok(installed) => installed,
+            // 只有图标随后按可视范围补。重扫时缓存命中旧文件，只请求新增或变更的内容。
+            let contents = match local::scan(&game_dir, spec.kind).await {
+                Ok(contents) => contents,
                 Err(err) => {
                     let _ = sender.input_sender().send(ContentMsg::Loaded {
                         generation,
@@ -606,7 +689,28 @@ impl ContentPage {
                     return;
                 }
             };
-            let summaries = load_summaries(&providers, &installed).await;
+            let pending = cache.pending_identifications(&contents);
+            cache.identify(&providers, pending).await;
+            let installed: Vec<InstalledContent> = contents
+                .into_iter()
+                .map(|content| {
+                    let identified = if content.sha1.is_empty() {
+                        Vec::new()
+                    } else {
+                        cache
+                            .identifications
+                            .get(&content.sha1)
+                            .cloned()
+                            .unwrap_or_default()
+                    };
+                    InstalledContent {
+                        content,
+                        identified,
+                    }
+                })
+                .collect();
+            cache.fetch_summaries(&providers, &installed).await;
+            let summaries = cache.installed_summaries(&installed);
             let installed_index = InstalledIndex::from_scanned(&installed, &summaries);
 
             let mut entries = Vec::with_capacity(installed.len());
@@ -634,6 +738,7 @@ impl ContentPage {
                 items,
                 infos,
                 installed: installed_index,
+                cache,
             });
             let _ = sender
                 .input_sender()
@@ -647,10 +752,12 @@ impl ContentPage {
             items,
             infos,
             installed,
+            cache,
         } = rows;
         self.has_items = !items.is_empty();
         self.rows = infos;
         self.installed = installed;
+        self.cache = cache;
         let _ = self.list.sender().send(ContentListMsg::SetItems(items));
     }
 
@@ -1315,22 +1422,6 @@ async fn decode_entries(entries: Vec<ContentEntry>) -> Result<Vec<ContentListEnt
         .map_err(|err| format!("图标解码任务崩溃：{err}"))
 }
 
-/// 按提供方批量取项目摘要；单个源失败时保留本地兜底。
-async fn load_summaries(
-    providers: &Providers,
-    installed: &[InstalledContent],
-) -> HashMap<ProjectRef, ProjectSummary> {
-    let refs: Vec<ProjectRef> = installed
-        .iter()
-        .flat_map(|item| {
-            item.identified
-                .iter()
-                .map(|version| version.project.clone())
-        })
-        .collect();
-    providers.projects(&refs).await
-}
-
 /// 内容目录的监听策略。
 struct ContentWatch {
     dir: PathBuf,
@@ -1577,6 +1668,77 @@ mod tests {
         assert_eq!(entry.title, "Online Name");
         assert_eq!(entry.version.as_deref(), Some("9.9.9"));
         assert_eq!(entry.description, "在线描述");
+    }
+
+    fn content_with_hash(path: &str, sha1: &str) -> LocalContent {
+        let mut content = content_at(path, Vec::new());
+        content.sha1 = sha1.to_string();
+        content
+    }
+
+    fn identified(project: &ProjectRef, version: &str) -> IdentifiedVersion {
+        IdentifiedVersion {
+            project: project.clone(),
+            version: version.to_string(),
+        }
+    }
+
+    #[test]
+    fn cache_only_identifies_new_hashes() {
+        let mut cache = ContentCache::default();
+        cache.identifications.insert("aa".to_string(), Vec::new());
+        let contents = vec![
+            content_with_hash("/mods/a.jar", "aa"),
+            content_with_hash("/mods/b.jar", "bb"),
+            content_with_hash("/mods/c.jar", "bb"),
+            content_with_hash("/mods/dir.zip", ""),
+        ];
+
+        assert_eq!(
+            cache.pending_identifications(&contents),
+            vec![(PathBuf::from("/mods/b.jar"), "bb".to_string())]
+        );
+    }
+
+    #[test]
+    fn cache_only_fetches_missing_project_summaries() {
+        let cached = ProjectRef::new(ProviderId::Modrinth, "cached");
+        let new = ProjectRef::new(ProviderId::CurseForge, "42");
+        let mut cache = ContentCache::default();
+        cache.summaries.insert(
+            cached.clone(),
+            ProjectSummary {
+                project: cached.clone(),
+                slug: "cached".to_string(),
+                page_url: String::new(),
+                name: "Cached".to_string(),
+                description: String::new(),
+                categories: Vec::new(),
+                loaders: Vec::new(),
+                icon_url: None,
+                kind: ContentType::Mod,
+                downloads: 1,
+            },
+        );
+        let installed = vec![
+            InstalledContent {
+                content: content_with_hash("/mods/a.jar", "aa"),
+                identified: vec![identified(&cached, "1.0.0")],
+            },
+            InstalledContent {
+                content: content_with_hash("/mods/b.jar", "bb"),
+                identified: vec![identified(&new, "2.0.0")],
+            },
+            InstalledContent {
+                content: content_with_hash("/mods/c.jar", "cc"),
+                identified: vec![identified(&new, "2.0.0")],
+            },
+        ];
+
+        assert_eq!(cache.missing_projects(&installed), vec![new]);
+        let summaries = cache.installed_summaries(&installed);
+        assert_eq!(summaries.len(), 1);
+        assert!(summaries.contains_key(&cached));
     }
 
     #[test]
