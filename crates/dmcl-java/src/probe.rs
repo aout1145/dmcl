@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use dmcl_mcmeta::os::Arch;
 
 use crate::option::{JavaDetails, JavaOption};

@@ -7,19 +7,19 @@
 use std::fmt;
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use dmcl_download::DownloadContext;
 use dmcl_game::ResolvedVersion;
 use dmcl_mcmeta::vanilla::VersionJson;
 use dmcl_mcpatch::{
-    check_patch, DependencyContext, PatchDependencyView, PatchRequirement, PatchVersion,
-    VersionJsonPatch,
+    DependencyContext, PatchDependencyView, PatchRequirement, PatchVersion, VersionJsonPatch,
+    check_patch,
 };
-use dmcl_task::{task_fn, Task, TaskContext};
+use dmcl_task::{Task, TaskContext, task_fn};
 
 use crate::loader::optifine::{optifine_conflicts, optifine_patch_requirements};
 use crate::options::InstallOptions;
-use crate::spec::{loader_patch_version, BuiltinPatchRequest, LoaderKind, LoaderRequest};
+use crate::spec::{BuiltinPatchRequest, LoaderKind, LoaderRequest, loader_patch_version};
 
 pub mod lwjgl2_ime_fix;
 

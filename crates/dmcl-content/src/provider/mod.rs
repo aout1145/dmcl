@@ -12,7 +12,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use async_trait::async_trait;
 
-pub use curseforge::{CurseForge, CURSEFORGE_API_KEY};
+pub use curseforge::{CURSEFORGE_API_KEY, CurseForge};
 
 pub use crate::model::Category;
 use crate::model::{

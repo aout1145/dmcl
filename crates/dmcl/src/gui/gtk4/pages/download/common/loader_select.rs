@@ -13,8 +13,8 @@ use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mirror::Source;
 
 use super::version_select::{
-    fetcher, Badge, KindChip, SelectAvailability, SelectIn, SelectOut, VersionItem, VersionSelect,
-    VersionSelectInit,
+    Badge, KindChip, SelectAvailability, SelectIn, SelectOut, VersionItem, VersionSelect,
+    VersionSelectInit, fetcher,
 };
 
 /// 加载器表（也是页面上的显示顺序）。

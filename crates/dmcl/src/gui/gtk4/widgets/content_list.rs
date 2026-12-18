@@ -17,7 +17,7 @@ use relm4::gtk::glib;
 use relm4::prelude::*;
 use tokio::sync::Semaphore;
 
-use super::online_icon::{decode_texture, load_icon, IconCache, OnlineIcon};
+use super::online_icon::{IconCache, OnlineIcon, decode_texture, load_icon};
 
 /// 右侧徽章样式（本地内容页与在线下载页共用）。
 pub(crate) const CSS: &str = "\

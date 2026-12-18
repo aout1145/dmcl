@@ -15,8 +15,8 @@ use relm4::prelude::*;
 use crate::config::{Config, JavaChoice, JavaConfig};
 
 use super::{
-    details_arch_text, details_title, java_summary, ChoiceRow, ChoiceRowInit, ChoiceRowMsg,
-    ChoiceRowOut, JavaProbeCache,
+    ChoiceRow, ChoiceRowInit, ChoiceRowMsg, ChoiceRowOut, JavaProbeCache, details_arch_text,
+    details_title, java_summary,
 };
 
 /// 一个可选的 Java：配置项、内部名，以及探测到的完整信息。

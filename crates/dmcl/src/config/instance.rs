@@ -15,9 +15,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use dmcl_game::InstanceLock;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -123,7 +123,7 @@ pub async fn clear_instance_category(
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => {
-            return Err(err).with_context(|| format!("无法读取实例配置 {}", path.display()))
+            return Err(err).with_context(|| format!("无法读取实例配置 {}", path.display()));
         }
     }
 
@@ -221,7 +221,7 @@ async fn edit_instance_document(
         ),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => {
-            return Err(err).with_context(|| format!("无法读取实例配置 {}", path.display()))
+            return Err(err).with_context(|| format!("无法读取实例配置 {}", path.display()));
         }
     };
     let mut document = match value {
@@ -386,9 +386,11 @@ mod tests {
         let root = temp_root("write-missing");
         let name = "gone";
         let lock = lock(&root, name).await;
-        assert!(write_instance_category(&root, name, "整合包", &lock)
-            .await
-            .is_err());
+        assert!(
+            write_instance_category(&root, name, "整合包", &lock)
+                .await
+                .is_err()
+        );
         assert!(!dmcl_mcmeta::layout::version_dir(&root, name).exists());
 
         std::fs::remove_dir_all(&root).unwrap();
@@ -458,17 +460,23 @@ mod tests {
         std::fs::write(&path, original).unwrap();
         let lock = lock(&root, "1.20.1").await;
 
-        assert!(write_instance_category(&root, "1.20.1", "整合包", &lock)
-            .await
-            .is_err());
-        assert!(clear_instance_category(&root, "1.20.1", &lock)
-            .await
-            .is_err());
+        assert!(
+            write_instance_category(&root, "1.20.1", "整合包", &lock)
+                .await
+                .is_err()
+        );
+        assert!(
+            clear_instance_category(&root, "1.20.1", &lock)
+                .await
+                .is_err()
+        );
         let mut set = Map::new();
         set.insert("window_height".to_string(), json!(720));
-        assert!(write_instance_launch(&root, "1.20.1", set, &[], &lock)
-            .await
-            .is_err());
+        assert!(
+            write_instance_launch(&root, "1.20.1", set, &[], &lock)
+                .await
+                .is_err()
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
 
         // 新建实例配置不受影响，直接写入当前格式。
@@ -492,9 +500,11 @@ mod tests {
         std::fs::write(&path, original).unwrap();
         let lock = lock(&root, "1.20.1").await;
 
-        assert!(write_instance_category(&root, "1.20.1", "整合包", &lock)
-            .await
-            .is_err());
+        assert!(
+            write_instance_category(&root, "1.20.1", "整合包", &lock)
+                .await
+                .is_err()
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
 
         std::fs::remove_dir_all(&root).unwrap();
@@ -509,9 +519,11 @@ mod tests {
         let mut set = Map::new();
         set.insert("max_memory".to_string(), json!(4096));
         let lock = lock(&root, "1.20.1").await;
-        assert!(write_instance_launch(&root, "1.20.1", set, &[], &lock)
-            .await
-            .is_err());
+        assert!(
+            write_instance_launch(&root, "1.20.1", set, &[], &lock)
+                .await
+                .is_err()
+        );
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             r#"{"format":1,"launch": 1}"#

@@ -7,7 +7,7 @@ use relm4::prelude::*;
 use crate::gui::gtk4::pages::settings::common::FixedRow;
 
 use super::super::{GameOptionField, GameOptionGroup};
-use super::{notify, GameOptionsMsg, GameOptionsPage, GroupView};
+use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
 
 pub(super) struct GpuPreferenceGroup {
     pub(super) expander: adw::ExpanderRow,

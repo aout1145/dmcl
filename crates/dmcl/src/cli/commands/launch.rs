@@ -13,7 +13,7 @@ use dmcl_java::JavaResolver;
 use super::handle_event;
 use crate::cli::cancel::cancel_on_ctrl_c;
 use crate::cli::progress::ProgressPrinter;
-use crate::config::{resolve_from_config, Config, JavaChoice, JavaConfigs};
+use crate::config::{Config, JavaChoice, JavaConfigs, resolve_from_config};
 
 /// 只认配置的 Java 解析器：不会扫描本机，也不会自动安装。
 ///

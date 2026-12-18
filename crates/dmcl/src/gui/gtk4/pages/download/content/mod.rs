@@ -21,9 +21,9 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
-use dmcl_content::provider::curseforge::{CurseForge, CURSEFORGE_API_KEY};
-use dmcl_content::provider::modrinth::Modrinth;
 use dmcl_content::provider::Provider;
+use dmcl_content::provider::curseforge::{CURSEFORGE_API_KEY, CurseForge};
+use dmcl_content::provider::modrinth::Modrinth;
 use dmcl_content::{
     Category, ContentType, Loader, LoaderTag, ProjectSummary, ProviderId, Providers, SearchPage,
     SearchQuery, Sort,
@@ -32,15 +32,15 @@ use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mirror::Source;
 
 use crate::gui::gtk4::app::page_host::{Page, PageInit, TabTitle};
-use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
+use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::widgets::content_list::{
     ContentList, ContentListEntry, ContentListInit, ContentListItem, ContentListMsg, ContentListOut,
 };
-use crate::gui::gtk4::widgets::online_icon::{icon_cache, IconCache};
+use crate::gui::gtk4::widgets::online_icon::{IconCache, icon_cache};
 
 use detail::{DetailDialog, DetailInit, DetailOut};
 use pending::{PendingDialog, PendingInit, PendingMsg, PendingOut};
-use resolve::{add_with_dependencies, download_items, download_task, PendingItem};
+use resolve::{PendingItem, add_with_dependencies, download_items, download_task};
 
 /// 搜索每页条数。
 const SEARCH_LIMIT: u32 = 40;

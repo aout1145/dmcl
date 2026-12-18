@@ -8,16 +8,16 @@ use anyhow::Result;
 use dmcl_download::DownloadContext;
 use dmcl_game::{ResolvedVersion, VersionRef};
 use dmcl_mcmeta::layout::libraries_dir;
-use dmcl_mcmeta::neoforge::{neoforge_installer_url, InstallProfile};
+use dmcl_mcmeta::neoforge::{InstallProfile, neoforge_installer_url};
 use dmcl_mcmeta::vanilla::VersionJson;
 use dmcl_mcpatch::VersionJsonPatch;
-use dmcl_task::{task_fn, Handle, StepId, TaskContext, TaskGraphBuilder};
+use dmcl_task::{Handle, StepId, TaskContext, TaskGraphBuilder, task_fn};
 
 use crate::archive::{has_entry, open_archive, read_entry};
 use crate::loader::xforge::{
-    download_installer, download_installer_dependencies, download_loader_libraries,
-    extract_maven_entries, installer_patch, installer_temp_path, run_installer_processors,
-    Installer, InstallerDeps, InstallerPlan, ProcessorPlan,
+    Installer, InstallerDeps, InstallerPlan, ProcessorPlan, download_installer,
+    download_installer_dependencies, download_loader_libraries, extract_maven_entries,
+    installer_patch, installer_temp_path, run_installer_processors,
 };
 use crate::options::InstallOptions;
 use crate::spec::LoaderKind;
@@ -373,7 +373,9 @@ mod tests {
                 .unwrap()
                 .url
                 .as_deref(),
-            Some("https://maven.neoforged.net/releases/net/neoforged/srgutils/1.0.0/srgutils-1.0.0.jar")
+            Some(
+                "https://maven.neoforged.net/releases/net/neoforged/srgutils/1.0.0/srgutils-1.0.0.jar"
+            )
         );
     }
 }

@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use dmcl_java::{default_java_roots, find_java, JavaDetails};
+use dmcl_java::{JavaDetails, default_java_roots, find_java};
 use dmcl_mcmeta::layout::absolute;
 use dmcl_mcmeta::os::Arch;
 use relm4::adw;
@@ -14,14 +14,14 @@ use relm4::gtk::gio;
 use relm4::prelude::*;
 
 use crate::config::{
-    configs_from_details, invalid_java_names, merge_javas, same_java_path, unique_java_name,
-    Config, JavaConfig,
-};
-use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
-use crate::gui::gtk4::pages::settings::common::{
-    details_arch_text, details_title, drag_list, java_summary, JavaProbeCache,
+    Config, JavaConfig, configs_from_details, invalid_java_names, merge_javas, same_java_path,
+    unique_java_name,
 };
 use crate::gui::gtk4::DIALOG_PADDING;
+use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
+use crate::gui::gtk4::pages::settings::common::{
+    JavaProbeCache, details_arch_text, details_title, drag_list, java_summary,
+};
 
 /// 搜索按钮的常态标题。
 const SEARCH_TITLE: &str = "搜索已安装的 Java";
@@ -1252,7 +1252,7 @@ mod tests {
 
     use dmcl_mcmeta::os::Arch;
 
-    use super::{duplicate_java, entry_path, validate, Detected};
+    use super::{Detected, duplicate_java, entry_path, validate};
 
     fn java(path: &str, major: u32) -> crate::config::JavaConfig {
         crate::config::JavaConfig {

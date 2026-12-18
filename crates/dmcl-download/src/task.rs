@@ -9,19 +9,19 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use path_clean::PathClean;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use tokio::task::JoinSet;
 
-use dmcl_task::{human_bytes, Cancelled, DynamicHandle, ProgressHandle, StepId, Task, TaskContext};
+use dmcl_task::{Cancelled, DynamicHandle, ProgressHandle, StepId, Task, TaskContext, human_bytes};
 
 use dmcl_mirror::{
-    ensure_success, CandidateRotation, HttpStatusError, RetryTarget, SHORT_RETRY_WAIT,
+    CandidateRotation, HttpStatusError, RetryTarget, SHORT_RETRY_WAIT, ensure_success,
 };
 
-use crate::hash::{file_ok, files_ok_with, hash_file, FileCheck};
+use crate::hash::{FileCheck, file_ok, files_ok_with, hash_file};
 use crate::item::DownloadItem;
 use crate::options::DownloadOptions;
 

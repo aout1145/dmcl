@@ -7,7 +7,7 @@ use dmcl_download::DownloadContext;
 use dmcl_mcmeta::vanilla::AssetIndexFile;
 use dmcl_task::TaskContext;
 
-use crate::options::{download_planned, GameFilesOptions};
+use crate::options::{GameFilesOptions, download_planned};
 use crate::plan::{
     plan_asset_objects, plan_assets_index, plan_client_jar, plan_files, plan_libraries,
 };
@@ -101,15 +101,15 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use dmcl_download::{hash_bytes, DownloadContext, DownloadOptions, HashAlgorithm};
+    use dmcl_download::{DownloadContext, DownloadOptions, HashAlgorithm, hash_bytes};
     use dmcl_mcmeta::layout::version_json_path;
     use dmcl_mcmeta::source::official_source;
-    use dmcl_task::{task_fn, ProgressHandle, TaskContext, TaskGraphBuilder};
+    use dmcl_task::{ProgressHandle, TaskContext, TaskGraphBuilder, task_fn};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::version::{main_jar_path, resolve_version, VersionRef};
+    use crate::version::{VersionRef, main_jar_path, resolve_version};
 
     fn work_dir(tag: &str) -> PathBuf {
         let dir =

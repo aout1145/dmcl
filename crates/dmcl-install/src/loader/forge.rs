@@ -7,20 +7,20 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use dmcl_download::DownloadContext;
-use dmcl_game::{base_name, ResolvedVersion, VersionRef};
-use dmcl_mcmeta::forge::{forge_installer_url, InstallProfile};
+use dmcl_game::{ResolvedVersion, VersionRef, base_name};
+use dmcl_mcmeta::forge::{InstallProfile, forge_installer_url};
 use dmcl_mcmeta::layout::libraries_dir;
 use dmcl_mcmeta::maven::lib_name_to_path;
 use dmcl_mcmeta::vanilla::VersionJson;
 use dmcl_mcpatch::VersionJsonPatch;
-use dmcl_task::{task_fn, Handle, StepId, TaskContext, TaskGraphBuilder};
+use dmcl_task::{Handle, StepId, TaskContext, TaskGraphBuilder, task_fn};
 
 use crate::archive::{has_entry, open_archive, read_entry};
 use crate::io::write_safe;
 use crate::loader::xforge::{
-    download_installer, download_installer_dependencies, download_loader_libraries,
-    extract_maven_entries, installer_patch, installer_temp_path, run_installer_processors,
-    Installer, InstallerDeps, InstallerPlan, ProcessorPlan,
+    Installer, InstallerDeps, InstallerPlan, ProcessorPlan, download_installer,
+    download_installer_dependencies, download_loader_libraries, extract_maven_entries,
+    installer_patch, installer_temp_path, run_installer_processors,
 };
 use crate::options::InstallOptions;
 use crate::spec::LoaderKind;

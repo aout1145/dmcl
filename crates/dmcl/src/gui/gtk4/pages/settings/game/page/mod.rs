@@ -38,8 +38,8 @@ use crate::gui::gtk4::app::ConfigRef;
 use crate::gui::gtk4::pages::settings::common::JavaProbeCache;
 
 use super::{
-    copy_fields, group_overridden, GameOptionField, GameOptionGroup, GameOptionsState,
-    GameOptionsTarget, GameOptionsUpdate,
+    GameOptionField, GameOptionGroup, GameOptionsState, GameOptionsTarget, GameOptionsUpdate,
+    copy_fields, group_overridden,
 };
 
 use account::AccountGroup;

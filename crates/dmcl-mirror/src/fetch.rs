@@ -11,7 +11,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::de::DeserializeOwned;
 
 /// 默认 User-Agent，未显式设置时使用。

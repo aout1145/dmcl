@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use dmcl_download::DownloadContext;
-use dmcl_game::{download_planned, plan_libraries, ResolvedVersion, VersionRef};
+use dmcl_game::{ResolvedVersion, VersionRef, download_planned, plan_libraries};
 use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mcmeta::vanilla::VersionJson;
 use dmcl_mcpatch::VersionJsonPatch;
-use dmcl_task::{task_fn, Handle, StepId, TaskContext, TaskGraphBuilder};
+use dmcl_task::{Handle, StepId, TaskContext, TaskGraphBuilder, task_fn};
 
 use crate::options::InstallOptions;
 use crate::spec::LoaderKind;

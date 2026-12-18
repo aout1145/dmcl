@@ -4,7 +4,7 @@ use std::fs::File;
 
 use zip::ZipArchive;
 
-use super::{read_text, xforge, ParsedMod, MAX_META_BYTES};
+use super::{MAX_META_BYTES, ParsedMod, read_text, xforge};
 use crate::model::Loader;
 
 pub(crate) fn parse(archive: &mut ZipArchive<File>) -> Vec<ParsedMod> {

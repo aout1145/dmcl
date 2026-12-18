@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 use anyhow::Result;
 use serde::Deserialize;
-use version_compare::{compare, Cmp};
+use version_compare::{Cmp, compare};
 
 use crate::json::JsonMap;
 use crate::source::Root;

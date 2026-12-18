@@ -1,7 +1,7 @@
 //! 把 Ctrl-C 接到任务图上。
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dmcl_task::CancelHandle;
 

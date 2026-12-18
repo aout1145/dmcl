@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use dmcl_download::{files_ok, FileCheck};
+use dmcl_download::{FileCheck, files_ok};
 use dmcl_mcmeta::layout::assets_index_path;
 use dmcl_mcmeta::vanilla::AssetIndexFile;
 
@@ -169,7 +169,7 @@ async fn read_local_asset_index(path: &Path) -> Option<AssetIndexFile> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::version::{resolve_version, VersionRef};
+    use crate::version::{VersionRef, resolve_version};
     use dmcl_mcmeta::layout::version_json_path;
     use dmcl_mcmeta::source::official_source;
 
@@ -416,9 +416,11 @@ mod tests {
             .find(|entry| entry.path.ends_with("test.json"))
             .expect("索引本身应当在缺失列表里");
         assert_eq!(index.reason, MissingReason::Incomplete);
-        assert!(status
-            .missing
-            .iter()
-            .all(|entry| !entry.path.starts_with(root.join("assets/objects"))));
+        assert!(
+            status
+                .missing
+                .iter()
+                .all(|entry| !entry.path.starts_with(root.join("assets/objects")))
+        );
     }
 }

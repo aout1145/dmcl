@@ -80,15 +80,15 @@ pub mod memory;
 pub mod monitor;
 
 pub use arguments::{
-    generate_arguments, GameLaunchOptions, GenerateArgsTask, PreparedLaunch, QuickPlay, WindowMode,
-    LAUNCHER_NAME, LAUNCHER_VERSION,
+    GameLaunchOptions, GenerateArgsTask, LAUNCHER_NAME, LAUNCHER_VERSION, PreparedLaunch,
+    QuickPlay, WindowMode, generate_arguments,
 };
-pub use chain::{launch_chain, LaunchChainOptions, LoginTask, ReadVersionTask};
+pub use chain::{LaunchChainOptions, LoginTask, ReadVersionTask, launch_chain};
 pub use files::{GameIntegrity, PrepareLaunchFilesTask, PrepareNativesTask};
 pub use java::{JvmCompatibility, SelectJavaTask};
 pub use memory::{
-    auto_max_memory, resolve_memory, system_available_mib, MemoryOptions, MemorySize,
+    MemoryOptions, MemorySize, auto_max_memory, resolve_memory, system_available_mib,
 };
 pub use monitor::{
-    session_log_path, GameMonitor, GameSession, LaunchTask, ProcessOptions, ProcessPriority,
+    GameMonitor, GameSession, LaunchTask, ProcessOptions, ProcessPriority, session_log_path,
 };

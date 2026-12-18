@@ -5,15 +5,15 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use dmcl_download::DownloadContext;
-use dmcl_game::{base_name, download_planned, PlannedFile, ResolvedVersion};
+use dmcl_game::{PlannedFile, ResolvedVersion, base_name, download_planned};
 use dmcl_mcmeta::layout::libraries_dir;
 use dmcl_mcmeta::maven::lib_name_to_path;
 use dmcl_mcmeta::source::McMetaSource;
-use dmcl_mcmeta::vanilla::{maven_library_url, Library};
-use dmcl_mcpatch::{parse_release_date, PatchRequirement, VersionJsonPatch};
-use dmcl_task::{task_fn, Handle, StepId, TaskContext, TaskGraphBuilder};
-use time::macros::date;
+use dmcl_mcmeta::vanilla::{Library, maven_library_url};
+use dmcl_mcpatch::{PatchRequirement, VersionJsonPatch, parse_release_date};
+use dmcl_task::{Handle, StepId, TaskContext, TaskGraphBuilder, task_fn};
 use time::Date;
+use time::macros::date;
 
 use crate::archive::{has_entry, open_archive, read_entry};
 use crate::io::write_safe;
@@ -553,18 +553,14 @@ mod tests {
 
     #[test]
     fn modlauncher_classpath_needs_the_transformation_service() {
-        assert!(ensure_transformation_service(
-            "1.16.5_HD_U_G8",
-            ForgeMode::ModlauncherClasspath,
-            false
-        )
-        .is_err());
-        assert!(ensure_transformation_service(
-            "1.16.5_HD_U_G8",
-            ForgeMode::ModlauncherClasspath,
-            true
-        )
-        .is_ok());
+        assert!(
+            ensure_transformation_service("1.16.5_HD_U_G8", ForgeMode::ModlauncherClasspath, false)
+                .is_err()
+        );
+        assert!(
+            ensure_transformation_service("1.16.5_HD_U_G8", ForgeMode::ModlauncherClasspath, true)
+                .is_ok()
+        );
         // 1.13 之前的 Forge 仍走 launchwrapper，不需要转换服务。
         assert!(
             ensure_transformation_service("1.12.2_HD_U_E3", ForgeMode::Launchwrapper, false)
@@ -627,19 +623,22 @@ mod tests {
             json.main_class.as_deref(),
             Some("net.minecraft.launchwrapper.Launch")
         );
-        assert!(json
-            .libraries
-            .iter()
-            .any(|library| library.name == "optifine:OptiFine:1.19_HD_U_H8"));
-        assert!(json
-            .libraries
-            .iter()
-            .any(|library| library.name == "net.minecraft:launchwrapper:of-2.2"));
+        assert!(
+            json.libraries
+                .iter()
+                .any(|library| library.name == "optifine:OptiFine:1.19_HD_U_H8")
+        );
+        assert!(
+            json.libraries
+                .iter()
+                .any(|library| library.name == "net.minecraft:launchwrapper:of-2.2")
+        );
         // 原有库原样保留，只在后面追加 OptiFine 的库。
-        assert!(json
-            .libraries
-            .iter()
-            .any(|library| library.name == "net.sf.jopt-simple:jopt-simple:5.0.4"));
+        assert!(
+            json.libraries
+                .iter()
+                .any(|library| library.name == "net.sf.jopt-simple:jopt-simple:5.0.4")
+        );
         assert_eq!(
             json.minecraft_arguments.as_deref(),
             Some("--username ${auth_player_name} --tweakClass optifine.OptiFineTweaker")
@@ -675,14 +674,16 @@ mod tests {
             json.main_class.as_deref(),
             Some("net.minecraft.launchwrapper.Launch")
         );
-        assert!(json
-            .libraries
-            .iter()
-            .any(|library| library.name == "optifine:OptiFine:1.12.2_HD_U_E3"));
-        assert!(json
-            .libraries
-            .iter()
-            .any(|library| library.name == "net.minecraft:launchwrapper:1.7"));
+        assert!(
+            json.libraries
+                .iter()
+                .any(|library| library.name == "optifine:OptiFine:1.12.2_HD_U_E3")
+        );
+        assert!(
+            json.libraries
+                .iter()
+                .any(|library| library.name == "net.minecraft:launchwrapper:1.7")
+        );
     }
 
     #[test]
@@ -715,10 +716,11 @@ mod tests {
             json.main_class.as_deref(),
             Some("net.minecraft.launchwrapper.Launch")
         );
-        assert!(json
-            .libraries
-            .iter()
-            .any(|library| library.name == "optifine:OptiFine:1.12.2_HD_U_E3"));
+        assert!(
+            json.libraries
+                .iter()
+                .any(|library| library.name == "optifine:OptiFine:1.12.2_HD_U_E3")
+        );
         assert_eq!(
             json.minecraft_arguments.as_deref(),
             Some("--username ${auth_player_name} --tweakClass optifine.OptiFineForgeTweaker")
@@ -753,14 +755,17 @@ mod tests {
             json.main_class.as_deref(),
             Some("cpw.mods.modlauncher.Launcher")
         );
-        assert!(json
-            .libraries
-            .iter()
-            .any(|library| library.name == "optifine:OptiFine:1.16.5_HD_U_G8"));
-        assert!(!json
-            .libraries
-            .iter()
-            .any(|library| library.name.starts_with("net.minecraft:launchwrapper")));
+        assert!(
+            json.libraries
+                .iter()
+                .any(|library| library.name == "optifine:OptiFine:1.16.5_HD_U_G8")
+        );
+        assert!(
+            !json
+                .libraries
+                .iter()
+                .any(|library| library.name.starts_with("net.minecraft:launchwrapper"))
+        );
 
         // 只加库：不改游戏参数，也不加 tweaker。
         let game = json.arguments.as_ref().unwrap().game.as_ref().unwrap();
@@ -775,11 +780,13 @@ mod tests {
             forge: ForgeMode::ModlauncherModuleLayer,
         };
 
-        assert!(install_optifine(
-            &files,
-            &optifine_patch_requirements("1.18.2", true),
-            &optifine_conflicts(true),
-        )
-        .is_err());
+        assert!(
+            install_optifine(
+                &files,
+                &optifine_patch_requirements("1.18.2", true),
+                &optifine_conflicts(true),
+            )
+            .is_err()
+        );
     }
 }

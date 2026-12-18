@@ -6,9 +6,9 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
+use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 
-use super::{apply_update, GameOptionsState, GameOptionsTarget, GameOptionsUpdate};
+use super::{GameOptionsState, GameOptionsTarget, GameOptionsUpdate, apply_update};
 
 /// 「全局游戏选项」分类的落点。
 pub(crate) struct GlobalGameOptionsTarget {

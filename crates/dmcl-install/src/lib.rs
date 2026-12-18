@@ -115,16 +115,16 @@ pub use loader::{fabric, forge, neoforge, optifine};
 pub use options::InstallOptions;
 pub use patch::lwjgl2_ime_fix;
 pub use patch::{
-    builtin_patch, builtin_patches, default_builtin_patches, is_reserved_patch_id, BuiltinPatch,
-    BuiltinPatchContext, BuiltinPatchTask,
+    BuiltinPatch, BuiltinPatchContext, BuiltinPatchTask, builtin_patch, builtin_patches,
+    default_builtin_patches, is_reserved_patch_id,
 };
 pub use spec::{
-    default_version_name, install_task, validate_version_name, BuiltinPatchRequest, InstallOutcome,
-    InstallSpec, LoaderKind, LoaderRequest,
+    BuiltinPatchRequest, InstallOutcome, InstallSpec, LoaderKind, LoaderRequest,
+    default_version_name, install_task, validate_version_name,
 };
 pub use support::LoaderAvailability;
 pub use update::{
-    update_loaders_task, update_patches_task, upgrade_builtin_patches_task, LoaderUpdate,
-    PatchRequest, PatchUpdate,
+    LoaderUpdate, PatchRequest, PatchUpdate, update_loaders_task, update_patches_task,
+    upgrade_builtin_patches_task,
 };
-pub use vanilla::{download_vanilla, generate_launcher_profiles, LAUNCHER_PROFILES_JSON};
+pub use vanilla::{LAUNCHER_PROFILES_JSON, download_vanilla, generate_launcher_profiles};

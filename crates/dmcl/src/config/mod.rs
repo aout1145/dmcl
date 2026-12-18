@@ -54,16 +54,16 @@ mod launch;
 mod root;
 
 pub use account::AccountConfig;
-pub(crate) use account::{unique_account_name, KeyringTokenStore};
+pub(crate) use account::{KeyringTokenStore, unique_account_name};
 pub use download::DownloadConfig;
-pub use gtk4::{Gtk4Accent, Gtk4Config, Gtk4Renderer, Gtk4Theme, FONT_SCALE_MAX, FONT_SCALE_MIN};
+pub use gtk4::{FONT_SCALE_MAX, FONT_SCALE_MIN, Gtk4Accent, Gtk4Config, Gtk4Renderer, Gtk4Theme};
 pub use instance::{
     clear_instance_category, instance_config_path, read_instance_category,
     read_instance_category_sync, write_instance_category, write_instance_launch,
 };
 pub use java::{
-    configs_from_details, merge_javas, same_java_path, unique_java_name, JavaChoice, JavaConfig,
-    JavaConfigs,
+    JavaChoice, JavaConfig, JavaConfigs, configs_from_details, merge_javas, same_java_path,
+    unique_java_name,
 };
 #[cfg(feature = "gtk4")]
 pub(crate) use java::{configured_java, scan_configs};
@@ -962,9 +962,11 @@ mod tests {
         let (config, warnings) = Config::parse(r#"{"format":1,"gtk4": {"theme": "sepia"}}"#);
         assert_eq!(config.gtk4.theme, Gtk4Theme::System);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0]
-            .key()
-            .is_some_and(|key| key.contains("gtk4.theme")));
+        assert!(
+            warnings[0]
+                .key()
+                .is_some_and(|key| key.contains("gtk4.theme"))
+        );
     }
 
     #[test]
@@ -976,9 +978,11 @@ mod tests {
         let (config, warnings) = Config::parse(r#"{"format":1,"gtk4": {"accent": "sepia"}}"#);
         assert_eq!(config.gtk4.accent, Gtk4Accent::FollowSystem);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0]
-            .key()
-            .is_some_and(|key| key.contains("gtk4.accent")));
+        assert!(
+            warnings[0]
+                .key()
+                .is_some_and(|key| key.contains("gtk4.accent"))
+        );
     }
 
     #[test]
@@ -997,9 +1001,11 @@ mod tests {
             ));
             assert_eq!(config.gtk4.font_scale, 100);
             assert_eq!(warnings.len(), 1);
-            assert!(warnings[0]
-                .key()
-                .is_some_and(|key| key.contains("gtk4.font_scale")));
+            assert!(
+                warnings[0]
+                    .key()
+                    .is_some_and(|key| key.contains("gtk4.font_scale"))
+            );
         }
     }
 
@@ -1021,9 +1027,11 @@ mod tests {
         let (config, warnings) = Config::parse(r#"{"format":1,"gtk4": {"renderer": "d3d12"}}"#);
         assert_eq!(config.gtk4.renderer, Gtk4Renderer::Auto);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0]
-            .key()
-            .is_some_and(|key| key.contains("gtk4.renderer")));
+        assert!(
+            warnings[0]
+                .key()
+                .is_some_and(|key| key.contains("gtk4.renderer"))
+        );
     }
 
     #[test]
@@ -1039,9 +1047,11 @@ mod tests {
         let (config, warnings) = Config::parse(r#"{"format":1,"gtk4": {"window_width": -1}}"#);
         assert_eq!(config.gtk4.window_width, 960);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0]
-            .key()
-            .is_some_and(|key| key.contains("gtk4.window_width")));
+        assert!(
+            warnings[0]
+                .key()
+                .is_some_and(|key| key.contains("gtk4.window_width"))
+        );
     }
 
     #[test]
@@ -1067,15 +1077,21 @@ mod tests {
         assert_eq!(config.launch.window_height, 720);
         assert_eq!(config.download.max_connections, 8);
         assert_eq!(warnings.len(), 2);
-        assert!(warnings.iter().any(|warning| warning
-            .key()
-            .is_some_and(|key| key.contains("launch.window_width"))));
-        assert!(warnings.iter().any(|warning| warning
-            .key()
-            .is_some_and(|key| key.contains("launch.max_memory"))));
-        assert!(warnings
-            .iter()
-            .all(|warning| warning.reason.contains("invalid value")));
+        assert!(warnings.iter().any(|warning| {
+            warning
+                .key()
+                .is_some_and(|key| key.contains("launch.window_width"))
+        }));
+        assert!(warnings.iter().any(|warning| {
+            warning
+                .key()
+                .is_some_and(|key| key.contains("launch.max_memory"))
+        }));
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| warning.reason.contains("invalid value"))
+        );
     }
 
     #[test]
@@ -1101,9 +1117,11 @@ mod tests {
         assert!(warnings.iter().any(|warning| {
             warning.key() == Some("account") && warning.reason == "未知配置段"
         }));
-        assert!(warnings.iter().any(|warning| warning
-            .key()
-            .is_some_and(|key| key.contains("launch.java_configs"))));
+        assert!(warnings.iter().any(|warning| {
+            warning
+                .key()
+                .is_some_and(|key| key.contains("launch.java_configs"))
+        }));
         assert!(warnings.iter().any(|warning| {
             warning
                 .key()
@@ -1211,10 +1229,12 @@ mod tests {
 
         assert!(loaded.config.launch.account.is_none());
         let error = loaded.error.as_ref().expect("应当有修复警告");
-        assert!(error
-            .warnings
-            .iter()
-            .any(|warning| warning.key() == Some("launch.account")));
+        assert!(
+            error
+                .warnings
+                .iter()
+                .any(|warning| warning.key() == Some("launch.account"))
+        );
         let backup = error
             .backup
             .as_ref()
@@ -1304,9 +1324,11 @@ mod tests {
         assert!(error.backup.as_ref().is_some_and(Result::is_ok));
         assert_eq!(error.write_back, Some(Ok(())));
         assert_eq!(error.warnings.len(), 1);
-        assert!(error.warnings[0]
-            .key()
-            .is_some_and(|key| key.contains("launch.window_width")));
+        assert!(
+            error.warnings[0]
+                .key()
+                .is_some_and(|key| key.contains("launch.window_width"))
+        );
         assert!(error.warnings[0].reason.contains("invalid value"));
 
         std::fs::remove_dir_all(&dir).unwrap();

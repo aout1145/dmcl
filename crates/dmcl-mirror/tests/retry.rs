@@ -1,8 +1,8 @@
 //! 本地 HTTP 测试服务器：`Fetcher` 的候选轮换、退避与限流处理。
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use dmcl_mirror::{FetchOptions, Fetcher, RequestOptions};

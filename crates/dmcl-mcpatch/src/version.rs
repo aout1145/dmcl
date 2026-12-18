@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use dmcl_mcmeta::layout::version_json_path;
 use dmcl_mcmeta::vanilla::VersionJson as VanillaJson;
 
-use crate::history::{read_patch_history, PatchHistory};
+use crate::history::{PatchHistory, read_patch_history};
 
 /// 读一个版本 JSON 文件。
 async fn read_version_file(path: &Path) -> Result<VanillaJson> {
@@ -96,7 +96,7 @@ pub async fn read_resolved_version_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::{patch_history_path, HISTORY_FORMAT};
+    use crate::history::{HISTORY_FORMAT, patch_history_path};
     use dmcl_mcmeta::vanilla::Argument;
     use std::path::PathBuf;
 

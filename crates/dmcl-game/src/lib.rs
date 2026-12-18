@@ -26,17 +26,17 @@ pub mod plan;
 pub mod version;
 
 pub use detect::{
-    detect_version, DetectedLoader, DetectedLoaderKind, DetectedVersion, DetectedVersionKind,
+    DetectedLoader, DetectedLoaderKind, DetectedVersion, DetectedVersionKind, detect_version,
 };
 pub use ensure::{
     ensure_asset_index, ensure_assets, ensure_client_jar, ensure_files, ensure_libraries,
 };
-pub use instance_lock::{hold_instance_lock_task, lock_instance_task, InstanceLock};
-pub use integrity::{check_integrity, IntegrityStatus, MissingFile, MissingReason};
+pub use instance_lock::{InstanceLock, hold_instance_lock_task, lock_instance_task};
+pub use integrity::{IntegrityStatus, MissingFile, MissingReason, check_integrity};
 pub use natives::{ensure_natives, extract_natives};
-pub use options::{download_planned, GameFilesOptions};
+pub use options::{GameFilesOptions, download_planned};
 pub use plan::{
-    base_name, native_artifact, plan_asset_objects, plan_assets_index, plan_client_jar, plan_files,
-    plan_libraries, plan_native_jars, plan_natives, PlannedFile,
+    PlannedFile, base_name, native_artifact, plan_asset_objects, plan_assets_index,
+    plan_client_jar, plan_files, plan_libraries, plan_native_jars, plan_natives,
 };
-pub use version::{main_jar_path, main_jar_path_for, resolve_version, ResolvedVersion, VersionRef};
+pub use version::{ResolvedVersion, VersionRef, main_jar_path, main_jar_path_for, resolve_version};

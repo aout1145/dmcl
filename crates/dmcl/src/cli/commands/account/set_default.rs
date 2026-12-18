@@ -1,6 +1,6 @@
 //! `account set-default` —— 把某个账户设为默认账户。
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 
 use crate::config::Config;
 

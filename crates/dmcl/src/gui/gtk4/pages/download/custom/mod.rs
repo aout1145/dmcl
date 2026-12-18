@@ -26,11 +26,11 @@ use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
 use dmcl_game::{InstanceLock, VersionRef};
-use dmcl_install::{default_version_name, InstallSpec, LoaderKind};
+use dmcl_install::{InstallSpec, LoaderKind, default_version_name};
 use dmcl_mcmeta::layout::version_dir;
 
 use crate::gui::gtk4::app::page_host::{Page, PageInit, TabTitle};
-use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
+use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::download::common::instance_summary::{
     InstanceSummary, SummaryIn, SummaryInit, SummaryOut,
 };
@@ -38,7 +38,7 @@ use crate::gui::gtk4::pages::download::common::loader_select::{LoaderMcContext, 
 use crate::gui::gtk4::pages::download::common::version_select::{
     KindChip, SelectIn, SelectOut, VersionItem, VersionSelect, VersionSelectInit,
 };
-use crate::gui::gtk4::widgets::instance_icon::{save_png, IconKind, InstanceIcon};
+use crate::gui::gtk4::widgets::instance_icon::{IconKind, InstanceIcon, save_png};
 
 use message::CustomMsg;
 use versions::mc_fetcher;

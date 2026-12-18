@@ -14,7 +14,7 @@ mod progress;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use clap::error::{ContextKind, ErrorKind};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
@@ -48,8 +48,7 @@ pub struct Cli {
 // 参数定义仍然只有一份 —— 就是 [`Cli`] 与 [`Commands`] 上的那些属性。
 
 /// 有位置参数的命令（`install`、`list forge` …）。
-const HELP_TEMPLATE_WITH_POSITIONALS: &str =
-    "{about-with-newline}\n用法：{usage}\n\n位置参数：\n{positionals}\n\n选项：\n{options}{after-help}";
+const HELP_TEMPLATE_WITH_POSITIONALS: &str = "{about-with-newline}\n用法：{usage}\n\n位置参数：\n{positionals}\n\n选项：\n{options}{after-help}";
 
 /// 没有位置参数的命令（`list`、`account` …）—— 不打出空的小节。
 const HELP_TEMPLATE_WITHOUT_POSITIONALS: &str =

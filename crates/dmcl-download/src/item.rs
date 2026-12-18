@@ -145,9 +145,11 @@ mod tests {
         );
 
         // 显式传入 None 表示"不做校验"
-        assert!(DownloadItem::new(["u".to_string()], "/tmp/a")
-            .with_sha1(None::<String>)
-            .checksum
-            .is_none());
+        assert!(
+            DownloadItem::new(["u".to_string()], "/tmp/a")
+                .with_sha1(None::<String>)
+                .checksum
+                .is_none()
+        );
     }
 }

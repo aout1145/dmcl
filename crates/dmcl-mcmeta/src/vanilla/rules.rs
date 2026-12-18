@@ -8,7 +8,7 @@ use version_compare::Cmp;
 
 use crate::json::JsonMap;
 use crate::macros::string_enum;
-use crate::os::{os_version, Os};
+use crate::os::{Os, os_version};
 
 string_enum! {
     /// 规则的 `action` —— 原本是裸字符串，到处和 `"allow"` 比较。

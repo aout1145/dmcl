@@ -19,7 +19,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 // 三个 RustCrypto 实现共用同一个 `digest` trait，导入一次即可
 use sha1::Digest;
 use tokio::sync::Semaphore;
@@ -565,10 +565,12 @@ mod tests {
                 hash_bytes(algorithm, &data)
             );
         }
-        assert!(Checksum::sha256(hash_bytes(HashAlgorithm::Sha256, &data))
-            .verify_file(&path)
-            .await
-            .unwrap());
+        assert!(
+            Checksum::sha256(hash_bytes(HashAlgorithm::Sha256, &data))
+                .verify_file(&path)
+                .await
+                .unwrap()
+        );
 
         tokio::fs::remove_dir_all(&dir).await.unwrap();
     }

@@ -4,8 +4,8 @@
 //! cargo test -p dmcl-mcmeta --test online -- --ignored --nocapture
 //! ```
 
-use dmcl_mcmeta::source::{download_source, official_source, McMetaSource};
-use dmcl_mcmeta::vanilla::{current_jre_platform, VersionJson};
+use dmcl_mcmeta::source::{McMetaSource, download_source, official_source};
+use dmcl_mcmeta::vanilla::{VersionJson, current_jre_platform};
 use dmcl_mirror::MirrorPolicy;
 
 #[tokio::test]
@@ -24,10 +24,12 @@ async fn version_manifest_is_fetched_and_officialised() {
             entry.url
         );
         // 地址能展开成可用的候选
-        assert!(source
-            .candidates(&entry.url)
-            .iter()
-            .all(|url| url.starts_with("https://")));
+        assert!(
+            source
+                .candidates(&entry.url)
+                .iter()
+                .all(|url| url.starts_with("https://"))
+        );
     }
 }
 
@@ -115,9 +117,11 @@ async fn optifine_list_can_be_queried() {
         .expect("optifine");
     assert!(versions.iter().any(|entry| !entry.is_preview()));
     assert!(versions.iter().any(|entry| entry.is_preview()));
-    assert!(versions.iter().all(|entry| entry
-        .download_url()
-        .starts_with("https://bmclapi2.bangbang93.com/optifine/")));
+    assert!(versions.iter().all(|entry| {
+        entry
+            .download_url()
+            .starts_with("https://bmclapi2.bangbang93.com/optifine/")
+    }));
 }
 
 #[tokio::test]
@@ -138,10 +142,12 @@ async fn jre_manifest_points_at_a_runtime_for_the_current_platform() {
         .fetch_jre_runtime_manifest(&url)
         .await
         .expect("runtime manifest");
-    assert!(runtime
-        .files
-        .values()
-        .any(|file| file.executable == Some(true)));
+    assert!(
+        runtime
+            .files
+            .values()
+            .any(|file| file.executable == Some(true))
+    );
     for file in runtime.files.values() {
         let Some(downloads) = &file.downloads else {
             continue;

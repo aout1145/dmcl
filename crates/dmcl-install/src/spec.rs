@@ -6,17 +6,17 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use dmcl_download::DownloadContext;
 use dmcl_game::{
-    download_planned, ensure_assets, ensure_client_jar, ensure_libraries, lock_instance_task,
-    plan_native_jars, resolve_version, InstanceLock, ResolvedVersion, VersionRef,
+    InstanceLock, ResolvedVersion, VersionRef, download_planned, ensure_assets, ensure_client_jar,
+    ensure_libraries, lock_instance_task, plan_native_jars, resolve_version,
 };
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mcmeta::os::{Arch, Os};
 use dmcl_mcpatch::{
-    build_version, check_and_order_patches, patch_history_path, PatchDependencyView,
-    PatchRequirement, VersionJsonPatch,
+    PatchDependencyView, PatchRequirement, VersionJsonPatch, build_version,
+    check_and_order_patches, patch_history_path,
 };
-use dmcl_task::{task_fn, Task, TaskContext, TaskGraph, TaskGraphBuilder};
-use sanitize_filename::{is_sanitized_with_options, OptionsForCheck};
+use dmcl_task::{Task, TaskContext, TaskGraph, TaskGraphBuilder, task_fn};
+use sanitize_filename::{OptionsForCheck, is_sanitized_with_options};
 
 use crate::io::write_json_pair_with_rollback;
 use crate::loader::fabric::add_fabric_install;
@@ -25,8 +25,8 @@ use crate::loader::neoforge::add_neoforge_install;
 use crate::loader::optifine::add_optifine_install;
 use crate::options::InstallOptions;
 use crate::patch::{
-    default_builtin_patches, issues_to_error, select_patches, validate_patch_metas, BuiltinPatch,
-    BuiltinPatchContext, InstallPatchScope,
+    BuiltinPatch, BuiltinPatchContext, InstallPatchScope, default_builtin_patches, issues_to_error,
+    select_patches, validate_patch_metas,
 };
 use crate::vanilla::download_vanilla;
 

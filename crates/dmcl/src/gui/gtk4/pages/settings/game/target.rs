@@ -12,7 +12,7 @@ use std::rc::Rc;
 use dmcl_game::{InstanceLock, VersionRef};
 use serde_json::{Map, Value};
 
-use super::{copy_fields, GameOptionField, GameOptionsState, GameOptionsTarget, GameOptionsUpdate};
+use super::{GameOptionField, GameOptionsState, GameOptionsTarget, GameOptionsUpdate, copy_fields};
 use crate::config::{instance_config_path, write_instance_launch};
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell};
 

@@ -4,7 +4,7 @@
 //! 的等待 / 执行 / 完成计数，并记录每个任务的名字与状态（展开 Step 时显示）；
 //! 全局进度只有 `downloaded / total`。
 
-use dmcl_task::{human_bytes, StepDef, TaskEvent, TaskRef};
+use dmcl_task::{StepDef, TaskEvent, TaskRef, human_bytes};
 
 /// 任务的运行状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -491,7 +491,7 @@ impl TaskState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dmcl_task::{task_fn, TaskGraphBuilder};
+    use dmcl_task::{TaskGraphBuilder, task_fn};
     use std::sync::{Arc, Mutex};
 
     #[tokio::test]
@@ -757,10 +757,12 @@ mod tests {
 
         let events = Arc::new(Mutex::new(Vec::new()));
         let collected = events.clone();
-        assert!(graph
-            .run(move |event| collected.lock().unwrap().push(event))
-            .await
-            .is_err());
+        assert!(
+            graph
+                .run(move |event| collected.lock().unwrap().push(event))
+                .await
+                .is_err()
+        );
         trigger.await.unwrap();
 
         let mut state = TaskState::new("任务");

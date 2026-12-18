@@ -8,10 +8,10 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{bail, Result};
-use dmcl_game::{hold_instance_lock_task, InstanceLock, ResolvedVersion, VersionRef};
-use dmcl_mcpatch::{read_patch_history_sync, PatchHistory, PatchVersion, VersionJsonPatch};
-use dmcl_task::{task_fn, TaskGraph, TaskGraphBuilder};
+use anyhow::{Result, bail};
+use dmcl_game::{InstanceLock, ResolvedVersion, VersionRef, hold_instance_lock_task};
+use dmcl_mcpatch::{PatchHistory, PatchVersion, VersionJsonPatch, read_patch_history_sync};
+use dmcl_task::{TaskGraph, TaskGraphBuilder, task_fn};
 
 use crate::loader::fabric::add_fabric_install;
 use crate::loader::forge::add_forge_install;
@@ -19,11 +19,11 @@ use crate::loader::neoforge::add_neoforge_install;
 use crate::loader::optifine::add_optifine_install;
 use crate::options::InstallOptions;
 use crate::patch::{
-    issues_to_error, validate_patch_metas, BuiltinPatch, BuiltinPatchContext, PatchMeta,
+    BuiltinPatch, BuiltinPatchContext, PatchMeta, issues_to_error, validate_patch_metas,
 };
 use crate::spec::{
-    download_client_jar_step, download_libraries_step, write_version_and_history, InstallOutcome,
-    LoaderKind, LoaderRequest,
+    InstallOutcome, LoaderKind, LoaderRequest, download_client_jar_step, download_libraries_step,
+    write_version_and_history,
 };
 
 /// 一次补丁调整。
@@ -1118,10 +1118,12 @@ mod tests {
 
         // 不是 Dacite 创建的实例不生成任务。
         write_instance(&root, json!([]));
-        assert!(upgrade_builtin_patches_task(options(&root), "inst")
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            upgrade_builtin_patches_task(options(&root), "inst")
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         std::fs::remove_dir_all(&root).unwrap();
     }

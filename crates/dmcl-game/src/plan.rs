@@ -16,12 +16,12 @@ use dmcl_mcmeta::layout::{
 use dmcl_mcmeta::maven::{lib_name_get_name, lib_name_get_version, lib_name_to_path};
 use dmcl_mcmeta::os::{Arch, Os};
 use dmcl_mcmeta::vanilla::{
-    asset_object_url, maven_library_url, rules_allow, version_is_higher, Artifact, AssetIndexFile,
-    AssetIndexRef, Library, RuleContext, VersionDownloads,
+    Artifact, AssetIndexFile, AssetIndexRef, Library, RuleContext, VersionDownloads,
+    asset_object_url, maven_library_url, rules_allow, version_is_higher,
 };
 
 use crate::options::GameFilesOptions;
-use crate::version::{main_jar_path_for, ResolvedVersion, VersionRef};
+use crate::version::{ResolvedVersion, VersionRef, main_jar_path_for};
 
 /// 一个计划中的下载项。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -566,13 +566,17 @@ mod tests {
         // forge 的困难库同样按 {url}/{lib_path} 下载（不再跳过）
         assert_eq!(
             planned[3].url.as_deref(),
-            Some("https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0.jar")
+            Some(
+                "https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0.jar"
+            )
         );
         // `downloads: {}` 的 Forge 库也进入计划：安装器负责铺文件，只检查本地
         assert_eq!(planned[4].url, None);
         assert_eq!(
             planned[4].save_to,
-            PathBuf::from("/mc/libraries/net/minecraftforge/forge-extras/1.12.2-14.23.5.2864/forge-extras-1.12.2-14.23.5.2864.jar")
+            PathBuf::from(
+                "/mc/libraries/net/minecraftforge/forge-extras/1.12.2-14.23.5.2864/forge-extras-1.12.2-14.23.5.2864.jar"
+            )
         );
         // 只有 natives 分类器的库不生成普通库计划
         assert!(

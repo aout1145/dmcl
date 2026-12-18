@@ -15,7 +15,7 @@ use crate::config::{JavaChoice, LaunchConfig};
 use crate::gui::gtk4::pages::settings::common::{FixedRow, JavaEntry};
 
 use super::super::{GameOptionField, GameOptionGroup};
-use super::{notify, GameOptionsMsg, GameOptionsPage, GroupView};
+use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
 
 pub(super) struct MemoryGroup {
     pub(super) expander: adw::ExpanderRow,

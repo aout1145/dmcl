@@ -1,6 +1,6 @@
 //! `account logout` —— 从配置删除账户；微软账户同时清理系统钥匙串里的凭据。
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 
 use crate::config::{AccountConfig, Config, KeyringTokenStore};
 

@@ -69,7 +69,7 @@ mod tests {
         let uuid = OfflineAccountSource::offline_uuid("player");
         assert_eq!(uuid.len(), 36);
         assert_eq!(&uuid[14..15], "3"); // version 3
-                                        // RFC-4122 variant：该半字节是 0b10xx，即 8/9/a/b 之一
+        // RFC-4122 variant：该半字节是 0b10xx，即 8/9/a/b 之一
         assert!(
             ["8", "9", "a", "b"].contains(&&uuid[19..20]),
             "variant nibble 不对: {uuid}"

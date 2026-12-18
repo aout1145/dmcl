@@ -5,8 +5,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use dmcl_download::DownloadContext;
 use dmcl_game::{
-    check_integrity, ensure_files, ensure_natives, extract_natives, GameFilesOptions,
-    ResolvedVersion,
+    GameFilesOptions, ResolvedVersion, check_integrity, ensure_files, ensure_natives,
+    extract_natives,
 };
 use dmcl_java::JavaOption;
 use dmcl_mcmeta::os::Os;
@@ -119,9 +119,9 @@ impl Task<(Arc<ResolvedVersion>, Arc<JavaOption>), JavaOption> for PrepareNative
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dmcl_game::{resolve_version, VersionRef};
+    use dmcl_game::{VersionRef, resolve_version};
     use dmcl_mcmeta::source::official_source;
-    use dmcl_task::{task_fn, TaskEvent, TaskGraph};
+    use dmcl_task::{TaskEvent, TaskGraph, task_fn};
     use std::path::Path;
 
     fn game_options() -> Arc<GameFilesOptions> {

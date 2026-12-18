@@ -11,8 +11,8 @@ use anyhow::Result;
 use dmcl_mcmeta::vanilla::{Argument, Library, VersionJson};
 use dmcl_mcpatch::PatchHistory;
 
-use crate::class_parse::{class_strings, constant_pool_strings, Zip};
-use crate::version::{main_jar_path, resolve_version, VersionRef};
+use crate::class_parse::{Zip, class_strings, constant_pool_strings};
+use crate::version::{VersionRef, main_jar_path, resolve_version};
 
 const MINECRAFT_SERVER: &str = "net/minecraft/server/MinecraftServer.class";
 const REALMS_CONSTANTS: &str = "net/minecraft/realms/RealmsSharedConstants.class";

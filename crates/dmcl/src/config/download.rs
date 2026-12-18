@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use dmcl_download::DownloadOptions;
-use dmcl_mirror::{MirrorPolicy, Source, DEFAULT_USER_AGENT};
+use dmcl_mirror::{DEFAULT_USER_AGENT, MirrorPolicy, Source};
 use serde::{Deserialize, Serialize};
 
 use super::{Config, JavaChoice};

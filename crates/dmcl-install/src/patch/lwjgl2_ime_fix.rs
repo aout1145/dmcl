@@ -21,15 +21,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use dmcl_download::{Checksum, DownloadContext};
-use dmcl_game::{base_name, download_planned, PlannedFile, ResolvedVersion};
+use dmcl_game::{PlannedFile, ResolvedVersion, base_name, download_planned};
 use dmcl_mcmeta::layout::libraries_dir;
 use dmcl_mcmeta::maven::{lib_name_get_version, lib_name_to_path};
 use dmcl_mcmeta::os::Os;
-use dmcl_mcmeta::vanilla::{rules_allow, Artifact, Library, RuleContext, VersionJson};
+use dmcl_mcmeta::vanilla::{Artifact, Library, RuleContext, VersionJson, rules_allow};
 use dmcl_mcpatch::{PatchRequirement, VersionConstraint, VersionJsonPatch};
-use dmcl_task::{task_fn, CommandTask, Task, TaskContext};
+use dmcl_task::{CommandTask, Task, TaskContext, task_fn};
 use serde::Deserialize;
 
 use crate::archive::read_entry;

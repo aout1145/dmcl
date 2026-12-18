@@ -182,7 +182,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn find_java_accepts_a_symlinked_executable() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::{PermissionsExt, symlink};
 
         let root = std::env::temp_dir().join(format!("dmcl-java-symlink-{}", std::process::id()));
         let _ = tokio::fs::remove_dir_all(&root).await;

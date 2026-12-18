@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use dmcl_mcmeta::maven::lib_name_get_version;
 use dmcl_mcmeta::vanilla::{Library, VersionJson as VanillaJson};
 use serde::{Deserialize, Serialize};
@@ -550,11 +550,7 @@ pub fn parse_release_date(value: &str) -> Option<Date> {
 }
 
 fn display_name<'a>(name: &'a str, id: &'a str) -> &'a str {
-    if name.trim().is_empty() {
-        id
-    } else {
-        name
-    }
+    if name.trim().is_empty() { id } else { name }
 }
 
 fn check_requirement(
@@ -819,15 +815,17 @@ mod tests {
         );
         let ctx = DependencyContext::from_base(&base, &[]);
 
-        assert!(check_patch(
-            &[PatchRequirement::library(
-                "org.lwjgl.lwjgl:lwjgl",
-                Some(VersionConstraint::one_of(["2.9.4-nightly-20150209"])),
-            )],
-            &[],
-            &ctx,
-        )
-        .is_empty());
+        assert!(
+            check_patch(
+                &[PatchRequirement::library(
+                    "org.lwjgl.lwjgl:lwjgl",
+                    Some(VersionConstraint::one_of(["2.9.4-nightly-20150209"])),
+                )],
+                &[],
+                &ctx,
+            )
+            .is_empty()
+        );
 
         let issues = check_patch(
             &[
@@ -946,10 +944,12 @@ mod tests {
         assert!(!range.matches("1.19.4"));
         assert!(!range.matches("1.21"));
 
-        assert!(serde_json::from_str::<PatchRequirement>(
-            r#"{"kind":"minecraft","version":{"min":"1.20","maximum":"1.21"}}"#
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<PatchRequirement>(
+                r#"{"kind":"minecraft","version":{"min":"1.20","maximum":"1.21"}}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1003,9 +1003,11 @@ mod tests {
 
     #[test]
     fn invalid_requirement_shapes_are_rejected() {
-        assert!(PatchRequirement::library("org.example:demo:1.0", None)
-            .validate()
-            .is_err());
+        assert!(
+            PatchRequirement::library("org.example:demo:1.0", None)
+                .validate()
+                .is_err()
+        );
         assert!(PatchRequirement::patch("", None).validate().is_err());
         assert!(
             PatchRequirement::minecraft_release(Some("not-a-date"), None::<&str>)

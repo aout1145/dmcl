@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dmcl_download::{hash_bytes, DownloadContext, DownloadItem, DownloadOptions, HashAlgorithm};
-use dmcl_task::{task_fn, ProgressHandle, TaskEvent, TaskGraph, TaskGraphBuilder};
+use dmcl_download::{DownloadContext, DownloadItem, DownloadOptions, HashAlgorithm, hash_bytes};
+use dmcl_task::{ProgressHandle, TaskEvent, TaskGraph, TaskGraphBuilder, task_fn};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 

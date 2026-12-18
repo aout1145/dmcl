@@ -3,14 +3,14 @@
 //! GUI 与 CLI 的策略不同：先用配置里仍然存在的 Java；一个都没有时扫描本机，把结果合并
 //! 进 `javas` 后继续启动。自动下载 JRE 成功后由 [`GuiJavaInstalledHook`] 写回配置。
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use dmcl_java::{JavaDetails, JavaInstalledHook, JavaOption, JavaResolver};
 
 use crate::config::{
-    configured_java, merge_javas, resolve_from_config, scan_configs, unique_java_name, JavaChoice,
-    JavaConfig, JavaConfigs,
+    JavaChoice, JavaConfig, JavaConfigs, configured_java, merge_javas, resolve_from_config,
+    scan_configs, unique_java_name,
 };
-use crate::gui::gtk4::app::{config_store, ConfigRef};
+use crate::gui::gtk4::app::{ConfigRef, config_store};
 
 /// 按 GUI 策略选择 Java：读当前配置，必要时扫描本机并写回。
 pub(crate) struct GuiJavaResolver {

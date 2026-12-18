@@ -24,7 +24,7 @@ use dmcl_mcmeta::layout::version_dir;
 use crate::gui::gtk4::widgets::category_picker::{
     CategoryPicker, CategoryPickerInit, CategoryPickerOut,
 };
-use crate::gui::gtk4::widgets::instance_icon::{choose_icon_file, IconKind, InstanceIcon};
+use crate::gui::gtk4::widgets::instance_icon::{IconKind, InstanceIcon, choose_icon_file};
 
 /// 组件输入。
 #[derive(Debug)]

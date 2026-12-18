@@ -6,15 +6,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::Result;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
-use tokio::time::{interval, MissedTickBehavior};
+use tokio::time::{MissedTickBehavior, interval};
 
 use crate::bus::EventBus;
 use crate::context::{AddTaskError, Cancelled, Cleanup, TaskContext};
 use crate::deps::{Deps, DynamicHandle, DynamicHandleImpl, NodeSlot};
 use crate::event::{TaskEvent, TaskStatus};
-use crate::graph::{node_task, NodeTask, StepDef, StepId, TaskGraph};
+use crate::graph::{NodeTask, StepDef, StepId, TaskGraph, node_task};
 use crate::progress::ProgressHandle;
 use crate::task::Task;
 
@@ -660,11 +660,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use crate::Handle;
     use crate::context::AddTaskError;
     use crate::event::TaskEvent;
     use crate::graph::{GraphError, TaskGraph, TaskGraphBuilder};
     use crate::task::task_fn;
-    use crate::Handle;
 
     async fn collect<O: Send + Sync + 'static>(
         graph: TaskGraph<O>,

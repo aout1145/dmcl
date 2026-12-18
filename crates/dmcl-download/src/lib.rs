@@ -40,7 +40,7 @@ mod options;
 mod task;
 
 pub use hash::{
-    file_ok, files_ok, files_ok_with, hash_bytes, hash_file, Checksum, FileCheck, HashAlgorithm,
+    Checksum, FileCheck, HashAlgorithm, file_ok, files_ok, files_ok_with, hash_bytes, hash_file,
 };
 pub use item::DownloadItem;
 pub use options::DownloadOptions;

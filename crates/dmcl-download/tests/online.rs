@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dmcl_download::{hash_file, DownloadContext, DownloadItem, DownloadOptions, HashAlgorithm};
-use dmcl_task::{task_fn, ProgressHandle, TaskEvent, TaskGraphBuilder};
+use dmcl_download::{DownloadContext, DownloadItem, DownloadOptions, HashAlgorithm, hash_file};
+use dmcl_task::{ProgressHandle, TaskEvent, TaskGraphBuilder, task_fn};
 
 /// 一个小而稳定的官方文件（约 200 KiB 的版本清单）。
 const URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest.json";
@@ -104,9 +104,11 @@ async fn chunked_download_matches_single_stream_byte_for_byte() {
     let options = DownloadOptions::default().with_chunking(1024, 4096);
     let (result, _) = run_items(
         downloads(options),
-        vec![DownloadItem::new([URL.to_string()], &chunked)
-            .with_size(Some(size))
-            .with_sha256(Some(sha256))],
+        vec![
+            DownloadItem::new([URL.to_string()], &chunked)
+                .with_size(Some(size))
+                .with_sha256(Some(sha256)),
+        ],
     )
     .await;
     result.unwrap();

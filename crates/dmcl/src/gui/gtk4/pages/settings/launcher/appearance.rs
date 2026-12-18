@@ -8,8 +8,8 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::config::{Gtk4Accent, Gtk4Renderer, Gtk4Theme, FONT_SCALE_MAX, FONT_SCALE_MIN};
-use crate::gui::gtk4::app::{config_store, renderer, Shell};
+use crate::config::{FONT_SCALE_MAX, FONT_SCALE_MIN, Gtk4Accent, Gtk4Renderer, Gtk4Theme};
+use crate::gui::gtk4::app::{Shell, config_store, renderer};
 
 /// 外观分类的样式：主题三色样张与强调色样张。
 pub(crate) const CSS: &str = "\

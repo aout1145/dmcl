@@ -11,16 +11,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use dmcl_game::{
-    download_planned, plan_libraries, plan_native_jars, resolve_version, GameFilesOptions,
-    VersionRef,
+    GameFilesOptions, VersionRef, download_planned, plan_libraries, plan_native_jars,
+    resolve_version,
 };
-use dmcl_install::optifine::{ForgeMode, LaunchWrapper};
 use dmcl_install::InstallOptions;
-use dmcl_java::{resolve_jre_component, JavaOption, JavaRuntimeOptions, JreAutoInstall};
+use dmcl_install::optifine::{ForgeMode, LaunchWrapper};
+use dmcl_java::{JavaOption, JavaRuntimeOptions, JreAutoInstall, resolve_jre_component};
 use dmcl_mcmeta::os::{Arch, Os};
-use dmcl_mcmeta::source::{official_source, McMetaSource};
+use dmcl_mcmeta::source::{McMetaSource, official_source};
 use dmcl_mcmeta::vanilla::current_jre_platform;
-use dmcl_task::{task_fn, ProgressHandle, TaskGraphBuilder};
+use dmcl_task::{ProgressHandle, TaskGraphBuilder, task_fn};
 
 const VERSION: &str = "1.7.10";
 
@@ -119,11 +119,13 @@ async fn planning_holds_for_a_real_version_json() {
         json.jar.as_deref(),
     )
     .unwrap();
-    assert!(client
-        .into_item(&options.game)
-        .urls
-        .iter()
-        .all(|url| url.starts_with("https://")));
+    assert!(
+        client
+            .into_item(&options.game)
+            .urls
+            .iter()
+            .all(|url| url.starts_with("https://"))
+    );
 }
 
 #[tokio::test]
@@ -262,12 +264,14 @@ async fn optifine_downloads_extracts_launchwrapper_and_rewrites_the_json() {
         .expect("安装 OptiFine");
 
     // 1.12.2 G5 自带 launchwrapper 2.2
-    assert!(root
-        .join("libraries/optifine/OptiFine/1.12.2_HD_U_G5/OptiFine-1.12.2_HD_U_G5.jar")
-        .is_file());
-    assert!(root
-        .join("libraries/net/minecraft/launchwrapper/of-2.2/launchwrapper-of-2.2.jar")
-        .is_file());
+    assert!(
+        root.join("libraries/optifine/OptiFine/1.12.2_HD_U_G5/OptiFine-1.12.2_HD_U_G5.jar")
+            .is_file()
+    );
+    assert!(
+        root.join("libraries/net/minecraft/launchwrapper/of-2.2/launchwrapper-of-2.2.jar")
+            .is_file()
+    );
 
     let json: serde_json::Value = serde_json::from_str(
         &tokio::fs::read_to_string(version_dir.join(format!("{version_name}.json")))
@@ -276,20 +280,26 @@ async fn optifine_downloads_extracts_launchwrapper_and_rewrites_the_json() {
     )
     .unwrap();
     assert_eq!(json["mainClass"], "net.minecraft.launchwrapper.Launch");
-    assert!(json["libraries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|library| library["name"] == "optifine:OptiFine:1.12.2_HD_U_G5"));
-    assert!(json["libraries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|library| library["name"] == "net.minecraft:launchwrapper:of-2.2"));
-    assert!(json["minecraftArguments"]
-        .as_str()
-        .unwrap()
-        .ends_with("--tweakClass optifine.OptiFineTweaker"));
+    assert!(
+        json["libraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|library| library["name"] == "optifine:OptiFine:1.12.2_HD_U_G5")
+    );
+    assert!(
+        json["libraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|library| library["name"] == "net.minecraft:launchwrapper:of-2.2")
+    );
+    assert!(
+        json["minecraftArguments"]
+            .as_str()
+            .unwrap()
+            .ends_with("--tweakClass optifine.OptiFineTweaker")
+    );
 }
 
 #[tokio::test]
@@ -323,13 +333,16 @@ async fn optifine_for_1_16_5_is_a_classpath_library_without_a_tweaker() {
     );
     let patch = builder.build(sink).unwrap().run(|_| {}).await.unwrap();
 
-    assert!(root
-        .join("libraries/optifine/OptiFine/1.16.5_HD_U_G8/OptiFine-1.16.5_HD_U_G8.jar")
-        .is_file());
-    assert!(patch
-        .libraries
-        .iter()
-        .any(|library| library.name == "optifine:OptiFine:1.16.5_HD_U_G8"));
+    assert!(
+        root.join("libraries/optifine/OptiFine/1.16.5_HD_U_G8/OptiFine-1.16.5_HD_U_G8.jar")
+            .is_file()
+    );
+    assert!(
+        patch
+            .libraries
+            .iter()
+            .any(|library| library.name == "optifine:OptiFine:1.16.5_HD_U_G8")
+    );
     assert!(patch.tweakers.is_empty());
     assert!(patch.main_class.is_none());
 }
@@ -376,11 +389,12 @@ async fn optifine_reads_the_launchwrapper_version_from_its_installer() {
             files.launchwrapper.as_ref(),
             Some(&LaunchWrapper::Maven(expected.to_string()))
         );
-        assert!(root
-            .join(format!(
+        assert!(
+            root.join(format!(
                 "libraries/net/minecraft/launchwrapper/{expected}/launchwrapper-{expected}.jar"
             ))
-            .is_file());
+            .is_file()
+        );
     }
 }
 
@@ -511,18 +525,22 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
         .and_then(|library| library.downloads.as_ref())
         .and_then(|downloads| downloads.artifact.as_ref())
         .expect("2.9.4 的补丁条目应带 lwjgl-platform 主 jar");
-    assert!(platform
-        .url
-        .as_deref()
-        .is_none_or(|url| url.trim().is_empty()));
+    assert!(
+        platform
+            .url
+            .as_deref()
+            .is_none_or(|url| url.trim().is_empty())
+    );
     let platform_suffix = format!(
         "-ime-fix/lwjgl-platform-2.9.4-nightly-20150209-{}-ime-fix.jar",
         dmcl_install::lwjgl2_ime_fix::PATCH_VERSION
     );
-    assert!(platform
-        .path
-        .as_deref()
-        .is_some_and(|path| path.ends_with(&platform_suffix)));
+    assert!(
+        platform
+            .path
+            .as_deref()
+            .is_some_and(|path| path.ends_with(&platform_suffix))
+    );
 
     // 应用 patch 后，规划层要能认出这些本地产物。
     let built = dmcl_mcpatch::build_version(version.json.clone(), std::slice::from_ref(&patch));
@@ -531,13 +549,15 @@ async fn inputfix_repacks_the_official_lwjgl_jars() {
         .find(|file| file.url.is_none())
         .expect("patch 后应规划出中文输入补丁的类 jar");
     assert!(generated_library.url.is_none());
-    assert!(generated_library
-        .save_to
-        .to_string_lossy()
-        .contains(&format!(
-            "-{}-ime-fix",
-            dmcl_install::lwjgl2_ime_fix::PATCH_VERSION
-        )));
+    assert!(
+        generated_library
+            .save_to
+            .to_string_lossy()
+            .contains(&format!(
+                "-{}-ime-fix",
+                dmcl_install::lwjgl2_ime_fix::PATCH_VERSION
+            ))
+    );
     assert!(generated_library.save_to.is_file());
 
     for os in [Os::Linux, Os::Windows] {

@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 use crate::account::{Account, AccountSource};
@@ -374,7 +374,7 @@ async fn poll_device_code(
             Err(error) if error.code == "slow_down" => interval += 5,
             Err(error) if error.code == "expired_token" => return Err(anyhow!("设备代码已过期")),
             Err(error) if error.code == "authorization_declined" => {
-                return Err(anyhow!("登录请求已被拒绝"))
+                return Err(anyhow!("登录请求已被拒绝"));
             }
             Err(error) => return Err(error.into_anyhow()),
         }

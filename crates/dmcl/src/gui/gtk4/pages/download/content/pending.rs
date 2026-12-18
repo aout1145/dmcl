@@ -14,8 +14,8 @@ use dmcl_mirror::Source;
 
 use super::resolve::PendingItem;
 use super::versions::{VersionBrowser, VersionBrowserInit};
-use crate::gui::gtk4::widgets::online_icon::{spawn_icon_load, IconCache, OnlineIcon};
 use crate::gui::gtk4::DIALOG_PADDING;
+use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
 
 pub(crate) struct PendingInit {
     pub(crate) window: gtk::Window,

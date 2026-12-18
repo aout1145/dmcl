@@ -3,9 +3,9 @@
 //! patch 里的字段（库、主类、启动参数、tweaker）本来就不属于 Mojang 的版本 JSON，
 //! 所以单独建模；应用过的 patch 追加到 [`crate::PatchHistory::applied`]。
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use dmcl_mcmeta::vanilla::{
-    combine_libraries, version_is_higher, Argument, Arguments, Library, VersionJson,
+    Argument, Arguments, Library, VersionJson, combine_libraries, version_is_higher,
 };
 
 use crate::deps::PatchRequirement;

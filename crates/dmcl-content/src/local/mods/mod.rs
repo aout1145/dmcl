@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use sha1::{Digest, Sha1};
 
-use crate::local::{parallel_map, LocalContent, LocalEntry};
+use crate::local::{LocalContent, LocalEntry, parallel_map};
 use crate::model::ContentType;
 use meta::ParsedMeta;
 

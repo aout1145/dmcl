@@ -6,8 +6,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 
 use dmcl_install::{
-    default_builtin_patches, default_version_name, install_task, validate_version_name,
-    InstallSpec, LoaderAvailability, LoaderKind,
+    InstallSpec, LoaderAvailability, LoaderKind, default_builtin_patches, default_version_name,
+    install_task, validate_version_name,
 };
 use dmcl_mcmeta::fabric::FabricLoaderEntry;
 use dmcl_mcmeta::forge::ForgeVersionEntry;

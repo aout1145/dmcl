@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mcmeta::vanilla::VersionJson as VanillaJson;
 use serde::{Deserialize, Serialize};

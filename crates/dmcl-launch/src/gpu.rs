@@ -36,8 +36,8 @@ pub(crate) fn apply_process_preference(_command: &mut tokio::process::Command) {
 #[cfg(windows)]
 pub(crate) fn prepare_process_preference(java: &Path) -> anyhow::Result<()> {
     use anyhow::Context;
-    use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
 
     const GPU_PREFERENCES_KEY: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
 
@@ -63,9 +63,11 @@ mod tests {
     fn nvidia_driver_adds_prime_offload_variables() {
         let mesa = linux_env_vars(false);
         assert!(mesa.contains(&("DRI_PRIME", "1")));
-        assert!(!mesa
-            .iter()
-            .any(|(key, _)| *key == "__NV_PRIME_RENDER_OFFLOAD"));
+        assert!(
+            !mesa
+                .iter()
+                .any(|(key, _)| *key == "__NV_PRIME_RENDER_OFFLOAD")
+        );
 
         let nvidia = linux_env_vars(true);
         assert!(nvidia.contains(&("DRI_PRIME", "1")));

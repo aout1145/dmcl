@@ -142,25 +142,29 @@ mod tests {
         tokio::fs::write(second.join("child"), b"x").await.unwrap();
 
         write_safe(&first, b"old").await.unwrap();
-        assert!(write_json_pair_with_rollback(
-            &first,
-            &serde_json::json!({"new": true}),
-            &second,
-            &serde_json::json!({"a": 1})
-        )
-        .await
-        .is_err());
+        assert!(
+            write_json_pair_with_rollback(
+                &first,
+                &serde_json::json!({"new": true}),
+                &second,
+                &serde_json::json!({"a": 1})
+            )
+            .await
+            .is_err()
+        );
         assert_eq!(tokio::fs::read_to_string(&first).await.unwrap(), "old");
 
         let missing_first = dir.join("missing.json");
-        assert!(write_json_pair_with_rollback(
-            &missing_first,
-            &serde_json::json!({"new": true}),
-            &second,
-            &serde_json::json!({"a": 1})
-        )
-        .await
-        .is_err());
+        assert!(
+            write_json_pair_with_rollback(
+                &missing_first,
+                &serde_json::json!({"new": true}),
+                &second,
+                &serde_json::json!({"a": 1})
+            )
+            .await
+            .is_err()
+        );
         assert!(!missing_first.exists());
 
         tokio::fs::remove_dir_all(&dir).await.unwrap();

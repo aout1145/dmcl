@@ -8,7 +8,7 @@ use std::path::Path;
 
 use dmcl_install::LoaderKind;
 use dmcl_mcmeta::vanilla::VersionJson as VanillaJson;
-use dmcl_mcpatch::{read_patch_history_sync, VersionJsonPatch};
+use dmcl_mcpatch::{VersionJsonPatch, read_patch_history_sync};
 
 /// 当前已安装的一个加载器。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,8 +143,8 @@ pub(crate) fn ui_version(kind: LoaderKind, mc_version: &str, version: &str) -> (
 mod tests {
     use super::*;
     use dmcl_mcmeta::layout::version_json_path;
-    use dmcl_mcpatch::{patch_history_path, HISTORY_FORMAT};
-    use serde_json::{json, Value};
+    use dmcl_mcpatch::{HISTORY_FORMAT, patch_history_path};
+    use serde_json::{Value, json};
 
     fn root(tag: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(

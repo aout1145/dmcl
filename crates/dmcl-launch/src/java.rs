@@ -3,12 +3,12 @@
 use std::fmt;
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use dmcl_download::DownloadContext;
 use dmcl_game::{GameFilesOptions, ResolvedVersion};
 use dmcl_java::{
-    install_jre, JavaDetails, JavaInstalledHook, JavaOption, JavaResolver, JavaRuntimeOptions,
-    JreAutoInstall, JreInstallRequest,
+    JavaDetails, JavaInstalledHook, JavaOption, JavaResolver, JavaRuntimeOptions, JreAutoInstall,
+    JreInstallRequest, install_jre,
 };
 use dmcl_mcmeta::os::{Arch, Os};
 use dmcl_task::{Task, TaskContext};
@@ -218,7 +218,7 @@ mod tests {
     use super::*;
     use dmcl_game::VersionRef;
     use dmcl_mcmeta::source::official_source;
-    use dmcl_task::{task_fn, TaskEvent, TaskGraphBuilder};
+    use dmcl_task::{TaskEvent, TaskGraphBuilder, task_fn};
     use std::path::PathBuf;
 
     struct NoopHook;

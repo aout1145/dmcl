@@ -60,6 +60,6 @@ pub use context::{AddTaskError, CancelHandle, Cancelled, TaskContext};
 pub use deps::{Dependency, Deps, DynamicHandle, Handle, TaskHandle, WaitableTaskHandle};
 pub use event::{TaskEvent, TaskRef, TaskStatus};
 pub use graph::{GraphError, StepDef, StepId, TaskGraph, TaskGraphBuilder};
-pub use progress::{human_bytes, ProgressHandle, ProgressSnapshot};
-pub use task::{task_fn, FnTask, Task};
+pub use progress::{ProgressHandle, ProgressSnapshot, human_bytes};
+pub use task::{FnTask, Task, task_fn};
 pub use warning::WarningDecision;

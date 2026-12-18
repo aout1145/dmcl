@@ -21,10 +21,10 @@ mod roots;
 mod runtime;
 mod scan;
 
-pub use executable::{executable, java_dir, JAVA_EXECUTABLE};
+pub use executable::{JAVA_EXECUTABLE, executable, java_dir};
 pub use jre::{
-    fetch_jre_runtime_manifest, install_jre, resolve_jre_component, runtime_dir, JreAutoInstall,
-    JreComponent, JreFileFormat, JreInstallRequest, JreInstalled,
+    JreAutoInstall, JreComponent, JreFileFormat, JreInstallRequest, JreInstalled,
+    fetch_jre_runtime_manifest, install_jre, resolve_jre_component, runtime_dir,
 };
 pub use option::{JavaDetails, JavaOption};
 pub use resolver::{JavaInstalledHook, JavaResolver};

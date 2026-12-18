@@ -13,10 +13,10 @@ use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use crate::config::Config;
-use crate::gui::gtk4::pages::settings::{AccountPage, DirectoryPage};
 use crate::gui::gtk4::DIALOG_PADDING;
+use crate::gui::gtk4::pages::settings::{AccountPage, DirectoryPage};
 
-use super::{config_store, ConfigRef, Shell};
+use super::{ConfigRef, Shell, config_store};
 
 /// 向导的三步。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

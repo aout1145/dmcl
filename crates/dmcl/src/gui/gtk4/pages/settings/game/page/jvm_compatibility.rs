@@ -8,7 +8,7 @@ use crate::config::JvmCompatibility;
 use crate::gui::gtk4::pages::settings::common::FixedRow;
 
 use super::super::{GameOptionField, GameOptionGroup};
-use super::{notify, GameOptionsMsg, GameOptionsPage, GroupView};
+use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
 
 pub(super) struct JvmCompatibilityGroup {
     pub(super) expander: adw::ExpanderRow,

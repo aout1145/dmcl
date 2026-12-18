@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 use anyhow::Result;
 use serde::Deserialize;
-use version_compare::{compare, Cmp};
+use version_compare::{Cmp, compare};
 
 use crate::source::{Mirror, Root};
 use dmcl_mirror::Source;
@@ -106,11 +106,13 @@ mod tests {
         assert_eq!(entry.version, "21.1.257");
         assert_eq!(entry.raw_version.as_deref(), Some("neoforge-21.1.257"));
         assert_eq!(entry.mc_version.as_deref(), Some("1.21.1"));
-        assert!(entry
-            .installer_path
-            .as_deref()
-            .unwrap()
-            .ends_with("-installer.jar"));
+        assert!(
+            entry
+                .installer_path
+                .as_deref()
+                .unwrap()
+                .ends_with("-installer.jar")
+        );
     }
 
     #[test]

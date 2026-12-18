@@ -6,11 +6,11 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use dmcl_task::{Task, TaskContext};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::arguments::{command_preview, PreparedLaunch};
+use crate::arguments::{PreparedLaunch, command_preview};
 
 /// 游戏进程的优先级。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

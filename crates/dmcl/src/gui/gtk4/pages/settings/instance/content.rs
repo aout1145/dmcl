@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dmcl_content::{
-    contents, ContentType, InstalledContent, Loader, LoaderTag, LocalContent, ProjectRef,
-    ProjectSummary, Providers,
+    ContentType, InstalledContent, Loader, LoaderTag, LocalContent, ProjectRef, ProjectSummary,
+    Providers, contents,
 };
 use dmcl_mcmeta::layout::version_dir;
 use notify::event::{EventKind, ModifyKind};
@@ -26,7 +26,7 @@ use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use crate::config::Config;
-use crate::gui::gtk4::app::{config_store, ConfigRef};
+use crate::gui::gtk4::app::{ConfigRef, config_store};
 use crate::gui::gtk4::pages::download::content::{
     content_download_label, content_icon_name, content_providers,
 };
@@ -926,8 +926,8 @@ mod tests {
 
     #[test]
     fn watcher_only_cares_about_content_entries() {
-        use notify::event::CreateKind;
         use notify::EventKind;
+        use notify::event::CreateKind;
 
         let mods = Path::new("/game/mods");
         let created = Event::new(EventKind::Create(CreateKind::File))

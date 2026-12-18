@@ -11,15 +11,15 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{anyhow, Context, Result};
-use dmcl_download::{file_ok, Checksum, DownloadContext};
-use dmcl_game::{base_name, download_planned, plan_libraries, PlannedFile, ResolvedVersion};
+use anyhow::{Context, Result, anyhow};
+use dmcl_download::{Checksum, DownloadContext, file_ok};
+use dmcl_game::{PlannedFile, ResolvedVersion, base_name, download_planned, plan_libraries};
 use dmcl_mcmeta::layout::{libraries_dir, version_jar_path};
 use dmcl_mcmeta::maven::lib_name_to_path;
 use dmcl_mcmeta::os::classpath_separator;
 use dmcl_mcmeta::vanilla::{Library, VersionJson};
 use dmcl_mcpatch::VersionJsonPatch;
-use dmcl_task::{task_fn, CommandTask, StepId, Task, TaskContext};
+use dmcl_task::{CommandTask, StepId, Task, TaskContext, task_fn};
 
 use crate::archive::{main_class_of, open_archive};
 use crate::io::write_safe;

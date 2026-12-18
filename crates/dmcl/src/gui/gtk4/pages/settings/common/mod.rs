@@ -18,7 +18,7 @@ pub(crate) use drag_list::CSS;
 pub(crate) use fixed_row::FixedRow;
 pub(crate) use java_cache::JavaProbeCache;
 pub(crate) use java_display::{details_arch_text, details_title, java_summary};
-pub(crate) use java_list::{java_label, JavaChoices, JavaEntry};
+pub(crate) use java_list::{JavaChoices, JavaEntry, java_label};
 
 /// 收起控件所在的展开行；控件不在展开行里时什么也不做。
 pub(crate) fn collapse_expander(widget: &impl IsA<gtk::Widget>) {

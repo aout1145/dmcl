@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use dmcl_mcmeta::layout::absolute;
 
 use crate::config::Config;

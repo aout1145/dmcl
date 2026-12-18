@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use dmcl_install::{validate_version_name, write_json_safe};
 use dmcl_mcmeta::layout::version_dir;
 use serde_json::Value;

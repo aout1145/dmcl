@@ -3,21 +3,21 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use dmcl_game::{InstanceLock, VersionRef};
 use dmcl_java::{JavaInstalledHook, JavaResolver};
 use dmcl_launch::{
     GameIntegrity as LaunchGameIntegrity, GameLaunchOptions,
-    JvmCompatibility as LaunchJvmCompatibility, LaunchChainOptions, MemoryOptions, ProcessOptions,
-    ProcessPriority as LaunchPriority, QuickPlay as LaunchQuickPlay,
-    WindowMode as LaunchWindowMode, LAUNCHER_NAME,
+    JvmCompatibility as LaunchJvmCompatibility, LAUNCHER_NAME, LaunchChainOptions, MemoryOptions,
+    ProcessOptions, ProcessPriority as LaunchPriority, QuickPlay as LaunchQuickPlay,
+    WindowMode as LaunchWindowMode,
 };
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    account, instance::instance_config_path, java, AccountConfig, Config, ConfigError,
-    ConfigWarning, ConfigWarningAction, JavaChoice, JavaConfigs,
+    AccountConfig, Config, ConfigError, ConfigWarning, ConfigWarningAction, JavaChoice,
+    JavaConfigs, account, instance::instance_config_path, java,
 };
 
 /// 快速游玩的目标类型。
@@ -168,7 +168,7 @@ impl Config {
                 return LoadedInstanceConfig {
                     launch: self.launch.clone(),
                     error: None,
-                }
+                };
             }
             Err(err) => {
                 let warnings = vec![ConfigWarning {
@@ -562,7 +562,7 @@ fn instance_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{temp_dir, JavaConfig};
+    use crate::config::{JavaConfig, temp_dir};
 
     #[test]
     fn default_jvm_args_serialize_as_null() {
@@ -706,16 +706,22 @@ mod tests {
         assert_eq!(loaded.launch.max_memory, Some(3000));
         assert_eq!(loaded.launch.window_width, 1200);
         let error = loaded.error.as_ref().expect("应当有警告");
-        assert!(error.warnings.iter().any(|warning| warning
-            .key()
-            .is_some_and(|key| key.contains("launch.max_memory"))));
-        assert!(error.warnings.iter().any(|warning| warning
-            .key()
-            .is_some_and(|key| key.contains("launch.unknown"))));
-        assert!(error
-            .warnings
-            .iter()
-            .any(|warning| warning.key().is_some_and(|key| key.contains("download"))));
+        assert!(error.warnings.iter().any(|warning| {
+            warning
+                .key()
+                .is_some_and(|key| key.contains("launch.max_memory"))
+        }));
+        assert!(error.warnings.iter().any(|warning| {
+            warning
+                .key()
+                .is_some_and(|key| key.contains("launch.unknown"))
+        }));
+        assert!(
+            error
+                .warnings
+                .iter()
+                .any(|warning| warning.key().is_some_and(|key| key.contains("download")))
+        );
         let backup = error.backup.as_ref().unwrap().as_ref().unwrap();
         assert_eq!(std::fs::read_to_string(backup).unwrap(), original);
         assert_eq!(error.write_back, Some(Ok(())));
@@ -1065,12 +1071,14 @@ mod tests {
         assert!(loaded.launch.java.is_auto());
         let error = loaded.error.as_ref().expect("应当有警告");
         assert_eq!(error.warnings.len(), 2);
-        assert!(config
-            .selected_account_source(&loaded.launch)
-            .err()
-            .expect("应当报错")
-            .to_string()
-            .contains("没有选择账户"));
+        assert!(
+            config
+                .selected_account_source(&loaded.launch)
+                .err()
+                .expect("应当报错")
+                .to_string()
+                .contains("没有选择账户")
+        );
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -188,14 +188,18 @@ async fn broken_zip_is_listed_by_file_name() {
 async fn scan_missing_pack_directory_is_empty() {
     let dir = temp_dir();
 
-    assert!(scan(&dir.join("resourcepacks"), ContentType::ResourcePack)
-        .await
-        .unwrap()
-        .is_empty());
-    assert!(scan(&dir.join("shaderpacks"), ContentType::ShaderPack)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        scan(&dir.join("resourcepacks"), ContentType::ResourcePack)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        scan(&dir.join("shaderpacks"), ContentType::ShaderPack)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

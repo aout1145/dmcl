@@ -1,6 +1,6 @@
 //! 原版的地址与取数（版本清单 / 版本 JSON / 资源索引）。
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 
 use dmcl_mirror::Source;
 

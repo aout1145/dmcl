@@ -9,7 +9,7 @@ use dmcl_mcmeta::os::{Arch, Os};
 use dmcl_task::TaskContext;
 
 use crate::extract::extract_zip;
-use crate::options::{download_planned, GameFilesOptions};
+use crate::options::{GameFilesOptions, download_planned};
 use crate::plan::{native_version_mismatches, plan_native_jars, plan_natives};
 use crate::version::ResolvedVersion;
 
@@ -68,15 +68,15 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use dmcl_download::{hash_bytes, DownloadContext, DownloadOptions, HashAlgorithm};
+    use dmcl_download::{DownloadContext, DownloadOptions, HashAlgorithm, hash_bytes};
     use dmcl_mcmeta::layout::version_json_path;
     use dmcl_mcmeta::source::official_source;
-    use dmcl_task::{task_fn, ProgressHandle, TaskContext, TaskGraphBuilder};
+    use dmcl_task::{ProgressHandle, TaskContext, TaskGraphBuilder, task_fn};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::version::{resolve_version, VersionRef};
+    use crate::version::{VersionRef, resolve_version};
 
     fn work_dir(tag: &str) -> PathBuf {
         let dir =

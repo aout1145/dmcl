@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::{non_empty, ParsedMod};
+use super::{ParsedMod, non_empty};
 use crate::local::mods::meta::ParsedMeta;
 use crate::model::Loader;
 

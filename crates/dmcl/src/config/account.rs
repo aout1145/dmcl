@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use dmcl_account::{
     AccountSource, MicrosoftAccountSource, OfflineAccountSource, RefreshTokenStore,
     StoredCredential,
@@ -350,9 +350,11 @@ mod tests {
         assert!(config.accounts.is_empty());
         assert_eq!(config.launch.account, None);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0]
-            .key()
-            .is_some_and(|key| key.contains("launch.account")));
+        assert!(
+            warnings[0]
+                .key()
+                .is_some_and(|key| key.contains("launch.account"))
+        );
     }
 
     #[test]

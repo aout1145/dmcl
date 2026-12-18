@@ -4,7 +4,7 @@ use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mirror::Source;
 
 use crate::gui::gtk4::pages::download::common::version_select::{
-    fetcher, Badge, FetchVersions, VersionItem,
+    Badge, FetchVersions, VersionItem, fetcher,
 };
 
 /// Minecraft 版本清单的取数器：**忽略上下文**，一次取全清单。

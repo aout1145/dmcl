@@ -9,12 +9,12 @@ use async_trait::async_trait;
 use dmcl_mirror::{RequestOptions, Source};
 use serde::Deserialize;
 use serde_json::json;
-use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use super::{
-    dedup, encode_component, json_array, loader_tag, Category, HashMatch, Provider, SearchPage,
-    SearchQuery, Sort, VersionFilter,
+    Category, HashMatch, Provider, SearchPage, SearchQuery, Sort, VersionFilter, dedup,
+    encode_component, json_array, loader_tag,
 };
 use crate::model::{
     Channel, ContentType, HashKind, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef,

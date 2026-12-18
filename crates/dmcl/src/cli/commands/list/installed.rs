@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use anyhow::Result;
-use dmcl_game::{detect_version, DetectedVersion, VersionRef};
+use dmcl_game::{DetectedVersion, VersionRef, detect_version};
 
 use crate::cli::commands::print_item;
 

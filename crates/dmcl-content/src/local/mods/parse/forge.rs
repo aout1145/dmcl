@@ -5,7 +5,7 @@ use std::fs::File;
 use serde::Deserialize;
 use zip::ZipArchive;
 
-use super::{non_empty, read_text, xforge, ParsedMod, MAX_META_BYTES};
+use super::{MAX_META_BYTES, ParsedMod, non_empty, read_text, xforge};
 use crate::local::mods::meta::ParsedMeta;
 use crate::model::Loader;
 

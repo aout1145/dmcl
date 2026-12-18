@@ -10,9 +10,9 @@ mod game;
 mod instance;
 mod launcher;
 
-pub(crate) use common::{JavaProbeCache, CSS};
-pub(crate) use instance::{effective_game_dir, InstanceMsg, InstanceOut, InstancePage};
+pub(crate) use common::{CSS, JavaProbeCache};
+pub(crate) use instance::{InstanceMsg, InstanceOut, InstancePage, effective_game_dir};
 pub(crate) use launcher::{
-    apply_accent, apply_font_scale, apply_theme, AccountPage, DirectoryPage, PreferencesMsg,
-    PreferencesPage, APPEARANCE_CSS,
+    APPEARANCE_CSS, AccountPage, DirectoryPage, PreferencesMsg, PreferencesPage, apply_accent,
+    apply_font_scale, apply_theme,
 };

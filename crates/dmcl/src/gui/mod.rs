@@ -4,7 +4,7 @@
 //! `gtk4` 门控（默认关，用 `--features gtk4` 开启）。显式的 `gui` 命令在前端不可用时
 //! 直接报错；无子命令走 [`run_default`]（有前端就启动 GUI，否则打印帮助并退出）。
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 
 use crate::config::{Gtk4Renderer, LoadedConfig};
 

@@ -4,8 +4,8 @@
 //! 预发布版、快照就和正式版落在同一条时间轴上。
 
 use dmcl_mcpatch::parse_release_date;
-use time::macros::date;
 use time::Date;
+use time::macros::date;
 
 use crate::LoaderKind;
 

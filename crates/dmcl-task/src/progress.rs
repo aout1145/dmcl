@@ -1,7 +1,7 @@
 //! 全局下载进度。
 
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 /// 整个任务图共享的下载进度。
 #[derive(Clone)]

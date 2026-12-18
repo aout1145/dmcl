@@ -2,12 +2,12 @@
 
 use std::path::Path;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use dmcl_java::JavaDetails;
 use dmcl_mcmeta::layout::absolute;
 
 use super::summary;
-use crate::config::{same_java_path, unique_java_name, Config, JavaConfig};
+use crate::config::{Config, JavaConfig, same_java_path, unique_java_name};
 
 /// `dacite java add <path> [--name=<name>]`。
 ///

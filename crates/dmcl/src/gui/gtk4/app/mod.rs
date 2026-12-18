@@ -29,25 +29,25 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use relm4::Sender;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
-use relm4::Sender;
 
 use dmcl_content::ContentType;
 
 use crate::config::{Config, ConfigError, Gtk4Renderer, LoadedConfig};
 use crate::gui::gtk4::pages::download::common;
 use crate::gui::gtk4::pages::download::content::{
-    ContentDownloadArgs, ContentDownloadPage, ContentMsg as ContentDownloadMsg,
-    CSS as CONTENT_DOWNLOAD_CSS,
+    CSS as CONTENT_DOWNLOAD_CSS, ContentDownloadArgs, ContentDownloadPage,
+    ContentMsg as ContentDownloadMsg,
 };
 use crate::gui::gtk4::pages::download::custom::CustomPage;
 use crate::gui::gtk4::pages::home::{HomeMsg, HomeOut, HomePage};
 use crate::gui::gtk4::pages::settings::{
-    apply_accent, apply_font_scale, apply_theme, effective_game_dir, InstanceMsg, InstanceOut,
-    InstancePage, PreferencesMsg, PreferencesPage, APPEARANCE_CSS,
+    APPEARANCE_CSS, InstanceMsg, InstanceOut, InstancePage, PreferencesMsg, PreferencesPage,
+    apply_accent, apply_font_scale, apply_theme, effective_game_dir,
 };
 use crate::gui::gtk4::widgets::content_list::CSS as CONTENT_LIST_CSS;
 use header::{Header, HeaderMsg, HeaderOut};

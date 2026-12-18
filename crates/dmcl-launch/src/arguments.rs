@@ -13,16 +13,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use dmcl_game::{main_jar_path, ResolvedVersion};
+use dmcl_game::{ResolvedVersion, main_jar_path};
 use dmcl_java::JavaOption;
 use dmcl_mcmeta::layout::{assets_dir, assets_virtual_dir, natives_dir, resources_dir};
 use dmcl_mcmeta::maven::{lib_name_get_name, lib_name_get_version, lib_name_to_path};
-use dmcl_mcmeta::os::{classpath_separator, Os};
-use dmcl_mcmeta::vanilla::{rules_allow, Argument, RuleContext, VersionJson};
+use dmcl_mcmeta::os::{Os, classpath_separator};
+use dmcl_mcmeta::vanilla::{Argument, RuleContext, VersionJson, rules_allow};
 use dmcl_task::{Task, TaskContext};
-use version_compare::{compare_to, Cmp};
+use version_compare::{Cmp, compare_to};
 
-use crate::memory::{resolve_memory, MemoryOptions, MemorySize};
+use crate::memory::{MemoryOptions, MemorySize, resolve_memory};
 use dmcl_account::Account;
 
 /// 启动器名字（替换 `${launcher_name}`）。
@@ -505,7 +505,7 @@ mod tests {
     use super::*;
     use dmcl_game::VersionRef;
     use dmcl_mcmeta::os::Arch;
-    use dmcl_task::{task_fn, TaskEvent, TaskGraphBuilder};
+    use dmcl_task::{TaskEvent, TaskGraphBuilder, task_fn};
     use std::sync::Arc;
 
     async fn run_node<O, F, Fut>(f: F) -> anyhow::Result<Arc<O>>
@@ -824,9 +824,11 @@ mod tests {
         assert!(args.contains(&"--quickPlayMultiplayer".to_string()));
         assert!(args.contains(&"example.org:25565".to_string()));
         // 默认不再附加历史 FML 兼容参数
-        assert!(!args
-            .iter()
-            .any(|arg| arg.contains("ignoreInvalidMinecraftCertificates")));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.contains("ignoreInvalidMinecraftCertificates"))
+        );
         // 调用者追加的额外 JVM 参数原样带上
         assert!(args.contains(&"-Ddmcl.test.extra=1.0".to_string()));
     }

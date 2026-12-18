@@ -8,15 +8,15 @@ pub mod rules;
 pub mod urls;
 pub mod version;
 
-pub use asset::{object_path, AssetIndexFile, AssetObject};
+pub use asset::{AssetIndexFile, AssetObject, object_path};
 pub use jre::{
-    current_jre_platform, jre_platform_key, JreAvailability, JreFileDownloads, JreFileType,
-    JreManifest, JreManifestRef, JreRuntimeEntry, JreRuntimeFile, JreRuntimeManifest,
-    JreRuntimeVersion, JRE_MANIFEST_URL,
+    JRE_MANIFEST_URL, JreAvailability, JreFileDownloads, JreFileType, JreManifest, JreManifestRef,
+    JreRuntimeEntry, JreRuntimeFile, JreRuntimeManifest, JreRuntimeVersion, current_jre_platform,
+    jre_platform_key,
 };
 pub use manifest::{LatestVersions, VersionManifest, VersionManifestEntry};
 pub use merge::{combine_libraries, same_rules, version_is_higher};
-pub use rules::{check_rules, rules_allow, OsRule, Rule, RuleAction, RuleContext, VersionRange};
+pub use rules::{OsRule, Rule, RuleAction, RuleContext, VersionRange, check_rules, rules_allow};
 pub use urls::{asset_object_url, maven_library_url};
 pub use version::{
     Argument, Arguments, Artifact, AssetIndexRef, Extract, JavaVersion, Library, LibraryDownloads,

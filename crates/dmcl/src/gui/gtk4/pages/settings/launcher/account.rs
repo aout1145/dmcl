@@ -3,20 +3,20 @@
 use std::rc::Rc;
 
 use dmcl_account::{
-    device_code_login, DeviceCodeLogin, DeviceCodePresenter, DeviceCodePrompt, RefreshTokenStore,
-    StoredCredential,
+    DeviceCodeLogin, DeviceCodePresenter, DeviceCodePrompt, RefreshTokenStore, StoredCredential,
+    device_code_login,
 };
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::config::{unique_account_name, AccountConfig, Config, KeyringTokenStore};
-use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
+use crate::config::{AccountConfig, Config, KeyringTokenStore, unique_account_name};
+use crate::gui::gtk4::DIALOG_PADDING;
+use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::settings::common::{
     account_avatar_text, account_type_label, account_username,
 };
-use crate::gui::gtk4::DIALOG_PADDING;
 
 /// 「账户」分类收到的消息。
 #[derive(Debug)]

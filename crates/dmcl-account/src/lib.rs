@@ -24,7 +24,7 @@ pub mod offline;
 
 pub use account::{Account, AccountSource};
 pub use microsoft::{
-    device_code_login, DeviceCodeLogin, DeviceCodePresenter, DeviceCodePrompt,
-    MicrosoftAccountSource, RefreshTokenStore, StoredCredential, CLIENT_ID as MICROSOFT_CLIENT_ID,
+    CLIENT_ID as MICROSOFT_CLIENT_ID, DeviceCodeLogin, DeviceCodePresenter, DeviceCodePrompt,
+    MicrosoftAccountSource, RefreshTokenStore, StoredCredential, device_code_login,
 };
 pub use offline::OfflineAccountSource;

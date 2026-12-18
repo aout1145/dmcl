@@ -1,11 +1,11 @@
 //! 把任务事件流渲染成终端进度。
 
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dialoguer::console::{Style, Term};
-use dmcl_task::{human_bytes, StepDef, TaskEvent, TaskRef};
+use dmcl_task::{StepDef, TaskEvent, TaskRef, human_bytes};
 
 /// 一个 Step 的计数。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -15,27 +15,27 @@ use relm4::gtk::gdk;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
-use dmcl_game::{detect_version, InstanceLock, VersionRef};
+use dmcl_game::{InstanceLock, VersionRef, detect_version};
 use dmcl_install::{
-    update_loaders_task, validate_version_name, LoaderKind, LoaderRequest, LoaderUpdate,
+    LoaderKind, LoaderRequest, LoaderUpdate, update_loaders_task, validate_version_name,
 };
 use dmcl_mcmeta::layout::version_dir;
 
 use crate::config::{
     clear_instance_category, read_instance_category_sync, write_instance_category,
 };
-use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
+use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::download::common::loader_select::{
-    LoaderMcContext, LoaderSelector, LOADER_KINDS,
+    LOADER_KINDS, LoaderMcContext, LoaderSelector,
 };
 use crate::gui::gtk4::pages::download::common::version_select::VersionItem;
 use crate::gui::gtk4::widgets::category_picker::{
     CategoryPicker, CategoryPickerInit, CategoryPickerMsg, CategoryPickerOut,
 };
-use crate::gui::gtk4::widgets::instance_icon::{choose_icon_file, save_png, IconKind};
+use crate::gui::gtk4::widgets::instance_icon::{IconKind, choose_icon_file, save_png};
 
 use super::files::{delete_instance, rename_instance};
-use super::loaders::{read_loader_support, CurrentLoader, LoaderSupport};
+use super::loaders::{CurrentLoader, LoaderSupport, read_loader_support};
 
 /// 分类输入防抖：用户连续打字时只写最后一次。
 const CATEGORY_FLUSH_DELAY: Duration = Duration::from_millis(500);

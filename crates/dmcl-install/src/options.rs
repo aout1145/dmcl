@@ -4,10 +4,10 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use dmcl_download::{DownloadContext, DownloadOptions};
 use dmcl_game::{GameFilesOptions, VersionRef};
-use dmcl_java::{install_jre, JavaResolver, JavaRuntimeOptions, JreAutoInstall, JreInstallRequest};
+use dmcl_java::{JavaResolver, JavaRuntimeOptions, JreAutoInstall, JreInstallRequest, install_jre};
 use dmcl_mcmeta::os::{Arch, Os};
 use dmcl_task::TaskContext;
 

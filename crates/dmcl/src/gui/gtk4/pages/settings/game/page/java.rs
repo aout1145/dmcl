@@ -8,13 +8,13 @@ use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::prelude::*;
 
-use crate::config::{configured_java, same_java_path, Config, LaunchConfig};
+use crate::config::{Config, LaunchConfig, configured_java, same_java_path};
 use crate::gui::gtk4::pages::settings::common::{
-    java_label, ChoiceRowOut, FixedRow, JavaChoices, JavaEntry, JavaProbeCache,
+    ChoiceRowOut, FixedRow, JavaChoices, JavaEntry, JavaProbeCache, java_label,
 };
 
 use super::super::{GameOptionField, GameOptionGroup};
-use super::{notify, GameOptionsMsg, GameOptionsPage, GroupView};
+use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
 
 pub(super) struct JavaGroup {
     pub(super) expander: adw::ExpanderRow,

@@ -10,7 +10,7 @@ use relm4::prelude::*;
 
 use dmcl_content::{ProjectRef, Providers, VersionFilter, VersionSummary};
 
-use super::detail::{download_row, VersionSection};
+use super::detail::{VersionSection, download_row};
 use super::resolve::{recommend, sort_game_versions};
 
 /// 推荐区只需要每个渠道的最新版，不必拉取项目全部历史版本。

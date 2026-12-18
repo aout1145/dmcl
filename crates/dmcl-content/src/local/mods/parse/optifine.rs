@@ -7,8 +7,8 @@ use std::fs::File;
 
 use zip::ZipArchive;
 
-use super::fml::Declarations;
 use super::ParsedMod;
+use super::fml::Declarations;
 use crate::local::mods::meta::ParsedMeta;
 use crate::local::read_entry;
 use crate::model::Loader;

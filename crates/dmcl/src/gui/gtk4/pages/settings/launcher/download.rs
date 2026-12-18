@@ -17,7 +17,7 @@ use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use crate::config::DownloadConfig;
-use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
+use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::settings::common::{ChoiceRowOut, JavaChoices, JavaProbeCache};
 
 /// 连续改动合并成一次写回的间隔。

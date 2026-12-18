@@ -4,7 +4,7 @@ use std::fs::File;
 
 use zip::ZipArchive;
 
-use super::{read_text, MAX_META_BYTES};
+use super::{MAX_META_BYTES, read_text};
 
 /// FML 在 `mods/` 里扫描的服务接口（见 Forge 的 `ModDirTransformerDiscoverer`）。
 ///

@@ -17,14 +17,14 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::gui::gtk4::app::{config_store, PageToast, Shell};
+use crate::gui::gtk4::app::{PageToast, Shell, config_store};
 
 use super::common::JavaProbeCache;
 use super::game::{GameOptionsInit, GameOptionsMsg, GameOptionsPage, GlobalGameOptionsTarget};
 use account::AccountMsg;
 pub(crate) use account::AccountPage;
-pub(crate) use appearance::{apply_accent, apply_font_scale, apply_theme, CSS as APPEARANCE_CSS};
 use appearance::{AppearanceMsg, AppearancePage};
+pub(crate) use appearance::{CSS as APPEARANCE_CSS, apply_accent, apply_font_scale, apply_theme};
 use directory::DirectoryMsg;
 pub(crate) use directory::DirectoryPage;
 use download::{DownloadMsg, DownloadPage, DownloadPageInit};

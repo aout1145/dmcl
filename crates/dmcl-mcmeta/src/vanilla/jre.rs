@@ -22,8 +22,7 @@ use crate::os::{Arch, Os};
 use crate::vanilla::version::Artifact;
 
 /// Mojang 的 Java 运行时产品索引地址。
-pub const JRE_MANIFEST_URL: &str =
-    "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+pub const JRE_MANIFEST_URL: &str = "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 
 /// Mojang 平台名 → mcmeta 平台。
 ///
@@ -235,14 +234,18 @@ mod tests {
             .runtime("java-runtime-gamma", (Os::Linux, Arch::X86_64))
             .unwrap();
         assert_eq!(entry.version.as_ref().unwrap().name, "17.0.15");
-        assert!(manifest
-            .runtimes("java-runtime-gamma", (Os::MacOs, Arch::Aarch64))
-            .unwrap()
-            .is_empty());
+        assert!(
+            manifest
+                .runtimes("java-runtime-gamma", (Os::MacOs, Arch::Aarch64))
+                .unwrap()
+                .is_empty()
+        );
         // Mojang 没有 Linux arm64 的运行时；翻译不出来的平台键也被丢掉
-        assert!(manifest
-            .runtime("java-runtime-gamma", (Os::Linux, Arch::Aarch64))
-            .is_none());
+        assert!(
+            manifest
+                .runtime("java-runtime-gamma", (Os::Linux, Arch::Aarch64))
+                .is_none()
+        );
 
         // 回写时恢复成 Mojang 的平台键，未建模的键不再写出
         let written = serde_json::to_value(&manifest).unwrap();

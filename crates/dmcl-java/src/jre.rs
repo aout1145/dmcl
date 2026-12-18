@@ -41,11 +41,11 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use dmcl_download::{Checksum, DownloadContext, DownloadItem, FileCheck};
 use dmcl_mcmeta::os::{Arch, Os};
 use dmcl_mcmeta::source::McMetaSource;
-use dmcl_mcmeta::vanilla::{jre_platform_key, JreFileType, JreManifest, JreRuntimeManifest};
+use dmcl_mcmeta::vanilla::{JreFileType, JreManifest, JreRuntimeManifest, jre_platform_key};
 use dmcl_task::TaskContext;
 
 use crate::probe::major_version_of;
@@ -530,7 +530,7 @@ fn plan_jre_files(
                 format,
             )?),
             Some(JreFileType::Other(kind)) => {
-                return Err(anyhow!("不认识的运行时文件类型：{kind}（{relative}）"))
+                return Err(anyhow!("不认识的运行时文件类型：{kind}（{relative}）"));
             }
             None => return Err(anyhow!("运行时清单条目缺少 type：{relative}")),
         }
@@ -765,9 +765,9 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use dmcl_download::{hash_bytes, DownloadOptions, HashAlgorithm};
+    use dmcl_download::{DownloadOptions, HashAlgorithm, hash_bytes};
     use dmcl_mcmeta::source::official_source;
-    use dmcl_task::{task_fn, ProgressHandle, TaskGraphBuilder};
+    use dmcl_task::{ProgressHandle, TaskGraphBuilder, task_fn};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 

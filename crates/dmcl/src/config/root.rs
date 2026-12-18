@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use dmcl_mcmeta::layout::absolute;
 use indexmap::IndexMap;
 
@@ -273,9 +273,11 @@ mod tests {
         );
         assert!(config.root_path("good").is_ok());
         assert!(config.root_path("bad").is_err());
-        assert!(warnings.iter().any(|warning| warning
-            .key()
-            .is_some_and(|key| key.contains("minecraft_roots.bad"))));
+        assert!(warnings.iter().any(|warning| {
+            warning
+                .key()
+                .is_some_and(|key| key.contains("minecraft_roots.bad"))
+        }));
     }
 
     #[test]
@@ -290,9 +292,11 @@ mod tests {
         assert_eq!(config.minecraft_root, "a");
         assert_eq!(config.root_path("a").unwrap(), absolute("/a"));
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0]
-            .key()
-            .is_some_and(|key| key.contains("minecraft_root")));
+        assert!(
+            warnings[0]
+                .key()
+                .is_some_and(|key| key.contains("minecraft_root"))
+        );
     }
 
     #[test]
@@ -321,12 +325,16 @@ mod tests {
             Some(&PathBuf::from("/mc"))
         );
 
-        assert!(config
-            .add_minecraft_root("  ", PathBuf::from("/other"))
-            .is_err());
-        assert!(config
-            .add_minecraft_root("test", PathBuf::from("/other"))
-            .is_err());
+        assert!(
+            config
+                .add_minecraft_root("  ", PathBuf::from("/other"))
+                .is_err()
+        );
+        assert!(
+            config
+                .add_minecraft_root("test", PathBuf::from("/other"))
+                .is_err()
+        );
         assert_eq!(config.roots().len(), 2);
     }
 
@@ -349,9 +357,11 @@ mod tests {
         assert_eq!(config.root_path("renamed").unwrap(), absolute("/mc"));
 
         // 改成已有名字或空名字都要拒绝，原表保持不变。
-        assert!(config
-            .rename_minecraft_root("renamed", OFFICIAL_ROOT_NAME)
-            .is_err());
+        assert!(
+            config
+                .rename_minecraft_root("renamed", OFFICIAL_ROOT_NAME)
+                .is_err()
+        );
         assert!(config.rename_minecraft_root("renamed", "  ").is_err());
         assert_eq!(config.minecraft_root, "renamed");
         assert!(config.root_path("renamed").is_ok());
@@ -367,9 +377,11 @@ mod tests {
             config.root_path(OFFICIAL_ROOT_NAME).unwrap(),
             absolute("/new")
         );
-        assert!(config
-            .set_minecraft_root_path("nope", PathBuf::from("/new"))
-            .is_err());
+        assert!(
+            config
+                .set_minecraft_root_path("nope", PathBuf::from("/new"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -452,9 +464,11 @@ mod tests {
         );
         assert_eq!(config.minecraft_root, OFFICIAL_ROOT_NAME);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0]
-            .key()
-            .is_some_and(|key| key.contains("minecraft_roots")));
+        assert!(
+            warnings[0]
+                .key()
+                .is_some_and(|key| key.contains("minecraft_roots"))
+        );
     }
 
     #[test]

@@ -26,16 +26,16 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use dmcl_game::{detect_version, VersionRef};
+use dmcl_game::{VersionRef, detect_version};
 use dmcl_launch::GameSession;
 use dmcl_mcmeta::layout::{installed_versions, version_dir};
 use dmcl_task::CancelHandle;
 
-use crate::config::{read_instance_category, LaunchConfig};
-use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
+use crate::config::{LaunchConfig, read_instance_category};
+use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::widgets::instance_icon::{IconKind, InstanceIcon};
 
-use category_section::{group_instances, CategorySection};
+use category_section::{CategorySection, group_instances};
 use instance_card::CardOut;
 pub(crate) use message::{HomeMsg, InstanceEntry};
 

@@ -22,12 +22,12 @@ use relm4::gtk;
 use relm4::prelude::*;
 
 use dmcl_content::{ContentType, Loader};
-use dmcl_game::{detect_version, resolve_version, DetectedLoaderKind, VersionRef};
+use dmcl_game::{DetectedLoaderKind, VersionRef, detect_version, resolve_version};
 
 use crate::config::ConfigError;
 use crate::gui::gtk4::app::config_warning::{backup_and_writeback_summary, warning_message};
 use crate::gui::gtk4::app::page_host::{Page, PageInit, TabTitle};
-use crate::gui::gtk4::app::{config_store, PageToast, Shell};
+use crate::gui::gtk4::app::{PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::settings::JavaProbeCache;
 
 use super::game::{GameOptionsInit, GameOptionsMsg, GameOptionsPage, InstanceGameOptionsTarget};

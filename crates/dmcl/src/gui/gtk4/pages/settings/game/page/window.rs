@@ -11,8 +11,8 @@ use relm4::prelude::*;
 use crate::config::LaunchConfig;
 use crate::gui::gtk4::pages::settings::common::FixedRow;
 
-use super::super::{window_preset, GameOptionField, GameOptionGroup, WINDOW_PRESETS};
-use super::{notify, GameOptionsMsg, GameOptionsPage, GroupView};
+use super::super::{GameOptionField, GameOptionGroup, WINDOW_PRESETS, window_preset};
+use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
 
 pub(super) struct WindowGroup {
     pub(super) expander: adw::ExpanderRow,

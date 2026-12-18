@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use dmcl_game::{
-    lock_instance_task, resolve_version, GameFilesOptions, InstanceLock, ResolvedVersion,
-    VersionRef,
+    GameFilesOptions, InstanceLock, ResolvedVersion, VersionRef, lock_instance_task,
+    resolve_version,
 };
 use dmcl_java::{JavaOption, JavaResolver, JreAutoInstall};
 use dmcl_task::{Task, TaskContext, TaskGraph, TaskGraphBuilder};
@@ -212,7 +212,7 @@ mod tests {
     use dmcl_account::OfflineAccountSource;
     use dmcl_java::{default_java_roots, find_java};
     use dmcl_mcmeta::source::official_source;
-    use dmcl_task::{task_fn, ProgressHandle};
+    use dmcl_task::{ProgressHandle, task_fn};
     use std::sync::Arc;
 
     fn game_options() -> Arc<GameFilesOptions> {

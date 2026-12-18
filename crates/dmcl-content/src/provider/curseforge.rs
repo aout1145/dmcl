@@ -7,18 +7,18 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use dmcl_mirror::{RequestOptions, Source};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::json;
-use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use super::{
-    dedup, encode_component, loader_tag, Category, HashMatch, Provider, SearchPage, SearchQuery,
-    Sort, VersionFilter,
+    Category, HashMatch, Provider, SearchPage, SearchQuery, Sort, VersionFilter, dedup,
+    encode_component, loader_tag,
 };
 use crate::model::{
     Channel, ContentType, HashKind, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef,

@@ -211,12 +211,16 @@ mod tests {
         }
         #[cfg(target_os = "windows")]
         {
-            assert!(roots
-                .iter()
-                .any(|path| path.file_name().is_some_and(|name| name == "Java")));
-            assert!(roots
-                .iter()
-                .any(|path| path.ends_with("Minecraft Launcher/runtime")));
+            assert!(
+                roots
+                    .iter()
+                    .any(|path| path.file_name().is_some_and(|name| name == "Java"))
+            );
+            assert!(
+                roots
+                    .iter()
+                    .any(|path| path.ends_with("Minecraft Launcher/runtime"))
+            );
             if let Some(appdata) = env::var_os("APPDATA").filter(|path| !path.is_empty()) {
                 assert!(roots.contains(&PathBuf::from(appdata).join(".minecraft").join("runtime")));
             }

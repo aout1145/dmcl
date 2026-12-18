@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use dmcl_mcmeta::layout::{version_dir, version_jar_path, version_json_path};
 use dmcl_mcmeta::vanilla::VersionJson;
-use dmcl_mcpatch::{read_resolved_version_json, PatchHistory};
+use dmcl_mcpatch::{PatchHistory, read_resolved_version_json};
 
 /// `.minecraft` 根目录 + 版本名。
 #[derive(Debug, Clone, PartialEq, Eq)]

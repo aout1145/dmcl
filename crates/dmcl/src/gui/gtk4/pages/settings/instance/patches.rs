@@ -19,15 +19,15 @@ use relm4::gtk::gio;
 use relm4::prelude::*;
 
 use dmcl_install::{
-    builtin_patch, builtin_patches, is_reserved_patch_id, update_patches_task, BuiltinPatch,
-    LoaderKind, LoaderRequest, PatchRequest, PatchUpdate,
+    BuiltinPatch, LoaderKind, LoaderRequest, PatchRequest, PatchUpdate, builtin_patch,
+    builtin_patches, is_reserved_patch_id, update_patches_task,
 };
 use dmcl_mcpatch::VersionJsonPatch;
 
-use crate::gui::gtk4::app::{config_store, ConfigRef, PageToast, Shell};
+use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::settings::common::drag_list;
 
-use super::loaders::{read_patch_support, ui_version, PatchState, PatchSupport};
+use super::loaders::{PatchState, PatchSupport, read_patch_support, ui_version};
 
 pub(crate) struct PatchesInit {
     pub shell: Rc<Shell>,
@@ -1047,26 +1047,34 @@ mod tests {
         let user = patch(json!({"id": "custom", "name": "Custom", "version": "1"}));
         assert!(add_user_patch(&mut items, user.clone()).is_ok());
         assert!(add_user_patch(&mut items, user).is_err());
-        assert!(add_user_patch(
-            &mut items,
-            patch(json!({"id": "forge", "name": "Forge", "version": "1"}))
-        )
-        .is_err());
-        assert!(add_user_patch(
-            &mut items,
-            patch(json!({"id": "lwjgl2-ime-fix", "name": "Fix", "version": "1"}))
-        )
-        .is_err());
-        assert!(add_user_patch(
-            &mut items,
-            patch(json!({"id": "", "name": "No Id", "version": "1"}))
-        )
-        .is_err());
-        assert!(add_user_patch(
-            &mut items,
-            patch(json!({"id": "no-name", "name": " ", "version": "1"}))
-        )
-        .is_err());
+        assert!(
+            add_user_patch(
+                &mut items,
+                patch(json!({"id": "forge", "name": "Forge", "version": "1"}))
+            )
+            .is_err()
+        );
+        assert!(
+            add_user_patch(
+                &mut items,
+                patch(json!({"id": "lwjgl2-ime-fix", "name": "Fix", "version": "1"}))
+            )
+            .is_err()
+        );
+        assert!(
+            add_user_patch(
+                &mut items,
+                patch(json!({"id": "", "name": "No Id", "version": "1"}))
+            )
+            .is_err()
+        );
+        assert!(
+            add_user_patch(
+                &mut items,
+                patch(json!({"id": "no-name", "name": " ", "version": "1"}))
+            )
+            .is_err()
+        );
     }
 
     #[test]

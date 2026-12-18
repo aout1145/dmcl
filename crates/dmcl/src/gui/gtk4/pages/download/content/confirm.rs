@@ -17,8 +17,8 @@ use super::detail::{
     channel_icon_class, channel_letter, download_title, download_title_markup, is_downloadable,
     published_label,
 };
-use crate::gui::gtk4::widgets::online_icon::{spawn_icon_load, IconCache, OnlineIcon};
 use crate::gui::gtk4::DIALOG_PADDING;
+use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
 
 /// 确认对话框初始化参数。
 pub(crate) struct ConfirmInit {

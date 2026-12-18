@@ -10,8 +10,8 @@ pub(crate) mod launch;
 pub(crate) mod list;
 pub(crate) mod root;
 
-use dialoguer::console::{Style, Term};
 use dialoguer::Confirm;
+use dialoguer::console::{Style, Term};
 use dmcl_task::TaskEvent;
 
 use crate::cli::progress::ProgressPrinter;

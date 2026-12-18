@@ -6,15 +6,15 @@ use relm4::prelude::*;
 
 use crate::config::{AccountConfig, Config, LaunchConfig};
 use crate::gui::gtk4::pages::settings::common::{
-    account_avatar_text, account_type_label, account_username, ChoiceRow, ChoiceRowInit,
-    ChoiceRowMsg, ChoiceRowOut, FixedRow,
+    ChoiceRow, ChoiceRowInit, ChoiceRowMsg, ChoiceRowOut, FixedRow, account_avatar_text,
+    account_type_label, account_username,
 };
 
 use super::super::{
-    account_for_index, account_index_for, account_label, GameOptionField, GameOptionGroup,
-    ACCOUNT_NONE_INDEX,
+    ACCOUNT_NONE_INDEX, GameOptionField, GameOptionGroup, account_for_index, account_index_for,
+    account_label,
 };
-use super::{notify, GameOptionsMsg, GameOptionsPage, GroupView};
+use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
 
 pub(super) struct AccountGroup {
     pub(super) expander: adw::ExpanderRow,

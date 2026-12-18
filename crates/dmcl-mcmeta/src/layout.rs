@@ -58,7 +58,7 @@ pub async fn installed_versions(root_path: &Path) -> Result<Vec<InstalledVersion
         // 还没装过任何版本
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => {
-            return Err(err).with_context(|| format!("无法读取 {}", versions_dir.display()))
+            return Err(err).with_context(|| format!("无法读取 {}", versions_dir.display()));
         }
     };
 

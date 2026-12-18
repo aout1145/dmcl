@@ -21,13 +21,13 @@ mod patch;
 mod version;
 
 pub use deps::{
+    DependencyContext, LibraryRequirement, MinecraftRequirement, PatchDependencyView,
+    PatchReference, PatchRequirement, PatchVersion, ReleaseRange, VersionConstraint, VersionRange,
     check_and_order_patches, check_history_patches, check_patch, parse_release_date,
-    requires_patch, DependencyContext, LibraryRequirement, MinecraftRequirement,
-    PatchDependencyView, PatchReference, PatchRequirement, PatchVersion, ReleaseRange,
-    VersionConstraint, VersionRange,
+    requires_patch,
 };
 pub use history::{
-    patch_history_path, read_patch_history, read_patch_history_sync, PatchHistory, HISTORY_FORMAT,
+    HISTORY_FORMAT, PatchHistory, patch_history_path, read_patch_history, read_patch_history_sync,
 };
-pub use patch::{build_version, PatchedVersion, VersionJsonPatch};
-pub use version::{read_resolved_version_json, ResolvedVersionJson};
+pub use patch::{PatchedVersion, VersionJsonPatch, build_version};
+pub use version::{ResolvedVersionJson, read_resolved_version_json};

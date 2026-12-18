@@ -6,9 +6,9 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use dmcl_java::{
-    auto_select_java, default_java_roots, find_java, JavaDetails, JavaOption, JavaResolver,
+    JavaDetails, JavaOption, JavaResolver, auto_select_java, default_java_roots, find_java,
 };
 use dmcl_mcmeta::layout::absolute;
 use dmcl_mcmeta::os::{Arch, Os};
@@ -560,15 +560,19 @@ mod tests {
         let (config, warnings) = Config::parse(r#"{"format":1,"launch": {"java": "nope"}}"#);
         assert!(config.launch.java.is_auto());
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0]
-            .key()
-            .is_some_and(|key| key.contains("launch.java")));
+        assert!(
+            warnings[0]
+                .key()
+                .is_some_and(|key| key.contains("launch.java"))
+        );
 
         let (config, warnings) = Config::parse(r#"{"format":1,"download": {"java": "nope"}}"#);
         assert!(config.download.java.is_auto());
-        assert!(warnings.iter().any(|warning| warning
-            .key()
-            .is_some_and(|key| key.contains("download.java"))));
+        assert!(warnings.iter().any(|warning| {
+            warning
+                .key()
+                .is_some_and(|key| key.contains("download.java"))
+        }));
     }
 
     #[tokio::test]

@@ -11,11 +11,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use dmcl::config::{AccountConfig, Config};
-use dmcl_game::{check_integrity, resolve_version, VersionRef};
+use dmcl_game::{VersionRef, check_integrity, resolve_version};
 use dmcl_java::JavaOption;
 use dmcl_launch::generate_arguments;
 use dmcl_mcmeta::source::McMetaSource;
-use dmcl_task::{task_fn, TaskGraphBuilder};
+use dmcl_task::{TaskGraphBuilder, task_fn};
 
 const VERSION: &str = "1.7.10";
 
@@ -59,9 +59,10 @@ async fn the_whole_chain_runs_from_a_config_document() {
     dmcl_install::download_vanilla(&install, VERSION, VERSION)
         .await
         .expect("download_vanilla");
-    assert!(root
-        .join(format!("versions/{VERSION}/{VERSION}.json"))
-        .is_file());
+    assert!(
+        root.join(format!("versions/{VERSION}/{VERSION}.json"))
+            .is_file()
+    );
 
     // 配置 → 启动选项；测试用固定的 Java，避免依赖本机安装。
     let java = JavaOption {

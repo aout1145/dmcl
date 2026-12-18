@@ -8,8 +8,8 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use super::instance_card::{CardOut, InstanceCard};
 use super::InstanceState;
+use super::instance_card::{CardOut, InstanceCard};
 use crate::gui::gtk4::widgets::instance_icon::InstanceIcon;
 
 /// 没有分类（或分类为空白）的实例使用的组名。

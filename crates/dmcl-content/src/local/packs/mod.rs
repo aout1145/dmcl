@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use sha1::{Digest, Sha1};
 use zip::ZipArchive;
 
-use crate::local::{parallel_map, read_entry, LocalContent, LocalEntry};
+use crate::local::{LocalContent, LocalEntry, parallel_map, read_entry};
 use crate::model::ContentType;
 
 /// 元数据文件允许的最大解压大小。

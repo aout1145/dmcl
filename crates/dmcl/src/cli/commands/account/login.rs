@@ -1,12 +1,12 @@
 //! `account login` —— 微软设备代码登录或添加离线账户。
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use clap::ValueEnum;
 use dmcl_account::{
-    device_code_login, DeviceCodePresenter, DeviceCodePrompt, RefreshTokenStore, StoredCredential,
+    DeviceCodePresenter, DeviceCodePrompt, RefreshTokenStore, StoredCredential, device_code_login,
 };
 
-use crate::config::{unique_account_name, AccountConfig, Config, KeyringTokenStore};
+use crate::config::{AccountConfig, Config, KeyringTokenStore, unique_account_name};
 
 /// `--type` 的取值。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]

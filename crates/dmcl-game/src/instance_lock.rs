@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
-use dmcl_task::{task_fn, Task};
+use dmcl_task::{Task, task_fn};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::version::VersionRef;

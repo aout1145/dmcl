@@ -3,15 +3,15 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use dmcl_content::provider::Provider;
 use dmcl_content::{
-    contents, Channel, ContentType, PackageFile, ProjectRef, ProjectSummary, ProjectVersion,
-    Providers, Relation, RelationKind, VersionFilter, VersionSummary,
+    Channel, ContentType, PackageFile, ProjectRef, ProjectSummary, ProjectVersion, Providers,
+    Relation, RelationKind, VersionFilter, VersionSummary, contents,
 };
 use dmcl_download::{Checksum, DownloadItem};
 use dmcl_game::GameFilesOptions;
-use dmcl_task::{task_fn, TaskGraph, TaskGraphBuilder};
+use dmcl_task::{TaskGraph, TaskGraphBuilder, task_fn};
 
 /// 待下载列表中的一项：已选定的项目和版本。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -643,15 +643,17 @@ mod tests {
 
         assert!(download_items(&[item("../a.jar", Some("https://e/a"))], &dir, &source).is_err());
         assert!(download_items(&[item("a.jar", None)], &dir, &source).is_err());
-        assert!(download_items(
-            &[
-                item("a.jar", Some("https://e/a")),
-                item("a.jar", Some("https://e/b")),
-            ],
-            &dir,
-            &source,
-        )
-        .is_err());
+        assert!(
+            download_items(
+                &[
+                    item("a.jar", Some("https://e/a")),
+                    item("a.jar", Some("https://e/b")),
+                ],
+                &dir,
+                &source,
+            )
+            .is_err()
+        );
     }
     struct FakeProvider {
         projects: std::collections::HashMap<String, ProjectSummary>,

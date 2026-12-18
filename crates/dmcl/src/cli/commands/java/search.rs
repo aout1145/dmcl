@@ -8,7 +8,7 @@ use dmcl_java::{default_java_roots, find_java};
 
 use super::summary;
 use crate::cli::commands::print_item;
-use crate::config::{configs_from_details, invalid_java_names, merge_javas, Config, JavaConfigs};
+use crate::config::{Config, JavaConfigs, configs_from_details, invalid_java_names, merge_javas};
 
 /// `dacite java search [--dry-run] [--prune]`。
 pub(crate) async fn run(config: &mut Config, dry_run: bool, prune: bool) -> Result<()> {

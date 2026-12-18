@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use crate::{push, Finding};
+use crate::{Finding, push};
 
 /// 一条结论里最多列出几个名字。
 const MAX_NAMES: usize = 2;
@@ -798,8 +798,7 @@ mod tests {
 
     #[test]
     fn fabric_conflicts_are_named() {
-        let text =
-            "net.fabricmc.loader.impl.discovery.ModResolutionException: Found conflicting mods: \
+        let text = "net.fabricmc.loader.impl.discovery.ModResolutionException: Found conflicting mods: \
                     sodium conflicts with optifabric\n";
         assert_eq!(causes(text), ["mod sodium 与 optifabric 冲突"]);
     }
@@ -868,12 +867,16 @@ mod tests {
     #[test]
     fn java_too_old_reports_the_needed_version() {
         assert_eq!(
-            causes("UnsupportedClassVersionError: class file version 65.0, this version only recognizes class file versions up to 61.0"),
+            causes(
+                "UnsupportedClassVersionError: class file version 65.0, this version only recognizes class file versions up to 61.0"
+            ),
             ["需要 Java 21，当前 Java 17"]
         );
         // Forge 的 boot layer 只报 class 版本，没有当前 Java 的对照。
         assert_eq!(
-            causes("Caused by: java.lang.module.InvalidModuleDescriptorException: Unsupported major.minor version 65.0"),
+            causes(
+                "Caused by: java.lang.module.InvalidModuleDescriptorException: Unsupported major.minor version 65.0"
+            ),
             ["需要 Java 21 或更高版本"]
         );
         assert_eq!(
@@ -905,11 +908,15 @@ mod tests {
     #[test]
     fn file_changes_are_reported_when_the_file_is_known() {
         assert_eq!(
-            causes("java.lang.SecurityException: SHA1 digest error for net/minecraft/client/Main.class"),
+            causes(
+                "java.lang.SecurityException: SHA1 digest error for net/minecraft/client/Main.class"
+            ),
             ["游戏文件被修改：net/minecraft/client/Main.class"]
         );
         assert_eq!(
-            causes("SecurityException: signer information does not match signer information of other classes in the same package"),
+            causes(
+                "SecurityException: signer information does not match signer information of other classes in the same package"
+            ),
             ["游戏文件被修改或签名不一致"]
         );
     }
