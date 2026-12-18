@@ -1,7 +1,7 @@
 //! 待下载项、下载任务构造与版本推荐、版本排序。
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use dmcl_content::{Channel, ResolvedContent, VersionSummary, is_compatible};
@@ -22,10 +22,6 @@ pub(crate) fn download_items(
             .version
             .primary_file()
             .ok_or_else(|| anyhow!("{} 没有可下载的文件", item.summary.name))?;
-        let url = file
-            .url
-            .as_deref()
-            .ok_or_else(|| anyhow!("{} 的文件没有可用下载地址", item.summary.name))?;
         let name = safe_file_name(&file.filename)
             .with_context(|| format!("{} 的文件名不合法", item.summary.name))?;
         let save_to = install_dir.join(name);
@@ -35,19 +31,35 @@ pub(crate) fn download_items(
                 save_to.display()
             );
         }
-        let checksum = file
-            .sha512
-            .as_deref()
-            .map(Checksum::sha512)
-            .or_else(|| file.sha1.as_deref().map(Checksum::sha1));
-        let size = (file.size > 0).then_some(file.size);
-        let download = DownloadItem::from_source(url, save_to, source)
-            .with_checksum(checksum)
-            .with_size(size)
-            .named(format!("{} {}", item.summary.name, item.version.version));
-        out.push(download);
+        out.push(download_item(item, save_to, source)?);
     }
     Ok(out)
+}
+
+/// 把单个待下载项转成下载层条目，目标路径由调用方决定。
+pub(crate) fn download_item(
+    item: &ResolvedContent,
+    save_to: PathBuf,
+    source: &dmcl_mirror::Source,
+) -> Result<DownloadItem> {
+    let file = item
+        .version
+        .primary_file()
+        .ok_or_else(|| anyhow!("{} 没有可下载的文件", item.summary.name))?;
+    let url = file
+        .url
+        .as_deref()
+        .ok_or_else(|| anyhow!("{} 的文件没有可用下载地址", item.summary.name))?;
+    let checksum = file
+        .sha512
+        .as_deref()
+        .map(Checksum::sha512)
+        .or_else(|| file.sha1.as_deref().map(Checksum::sha1));
+    let size = (file.size > 0).then_some(file.size);
+    Ok(DownloadItem::from_source(url, save_to, source)
+        .with_checksum(checksum)
+        .with_size(size)
+        .named(format!("{} {}", item.summary.name, item.version.version)))
 }
 
 fn safe_file_name(filename: &str) -> Result<&str> {

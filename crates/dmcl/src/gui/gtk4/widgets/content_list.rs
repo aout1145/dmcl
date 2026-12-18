@@ -30,6 +30,14 @@ const ICON_PREFETCH_SCREENS: f32 = 0.5;
 /// 行右侧最多显示的徽章数；超出时用 `+N` 收尾，避免撑垮标题区域。
 const MAX_BADGES: usize = 3;
 
+/// 本地内容行的功能按钮动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContentAction {
+    /// 在文件名 / 目录名上添加或去掉 `.disabled`。
+    ToggleDisabled,
+    Upgrade,
+}
+
 /// 一条内容的展示字段。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContentListItem {
@@ -41,6 +49,8 @@ pub(crate) struct ContentListItem {
     pub badges: Vec<String>,
     /// 文件名带 `.disabled` 等停用状态，在徽章末尾额外显示「已禁用」。
     pub disabled: bool,
+    /// 是否显示升级按钮；无法在线识别的内容不显示。
+    pub can_upgrade: bool,
     pub tooltip: Option<String>,
     pub icon_name: &'static str,
     /// 在线图标地址；行进入视口附近后由列表后台下载并替换图标。
@@ -71,6 +81,8 @@ impl ContentListEntry {
 pub(crate) struct ContentListInit {
     /// 行是否可点击；本地已装内容列表为 false，在线结果列表为 true。
     pub(crate) activatable: bool,
+    /// 是否显示本地内容的功能按钮（禁用/启用与升级），替代加载器徽章。
+    pub(crate) actions: bool,
     /// 在线图标下载使用的源与全局共享缓存。
     pub(crate) source: Source,
     pub(crate) icons: IconCache,
@@ -94,17 +106,32 @@ pub(crate) enum ContentListMsg {
     },
     ViewportChanged,
     Activated(DynamicIndex),
+    Action {
+        index: DynamicIndex,
+        action: ContentAction,
+    },
+    /// 把某行开关重置回服务端 / 磁盘状态。
+    SetDisabled {
+        index: usize,
+        disabled: bool,
+    },
+    /// 按行同步升级按钮是否可用。
+    SetUpgradeEnabled(Vec<bool>),
+    /// 同步所有行开关是否可用。
+    SetToggleEnabled(bool),
 }
 
 #[derive(Debug)]
 pub(crate) enum ContentListOut {
     Activated(usize),
+    Action { index: usize, action: ContentAction },
     NearEnd,
 }
 
 pub(crate) struct ContentList {
     rows: FactoryVecDeque<ContentListRow>,
     activatable: bool,
+    actions: bool,
     source: Source,
     icons: IconCache,
     icon_semaphore: Arc<Semaphore>,
@@ -132,9 +159,15 @@ impl SimpleComponent for ContentList {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let rows = FactoryVecDeque::builder()
-            .launch(root.clone())
-            .forward(sender.input_sender(), ContentListMsg::Activated);
+        let rows =
+            FactoryVecDeque::builder()
+                .launch(root.clone())
+                .forward(sender.input_sender(), |out| match out {
+                    ContentRowOut::Activated(index) => ContentListMsg::Activated(index),
+                    ContentRowOut::Action { index, action } => {
+                        ContentListMsg::Action { index, action }
+                    }
+                });
         let viewport_queued = Rc::new(Cell::new(false));
         let map_queued = Rc::clone(&viewport_queued);
         root.connect_map(move |_| {
@@ -143,6 +176,7 @@ impl SimpleComponent for ContentList {
         let model = ContentList {
             rows,
             activatable: init.activatable,
+            actions: init.actions,
             source: init.source,
             icons: init.icons,
             icon_semaphore: Arc::new(Semaphore::new(init.concurrency.max(1))),
@@ -178,7 +212,7 @@ impl SimpleComponent for ContentList {
                     let mut guard = self.rows.guard();
                     guard.clear();
                     for entry in entries {
-                        guard.push_back((entry, self.activatable));
+                        guard.push_back((entry, self.activatable, self.actions));
                     }
                 }
                 self.refresh_visible(&sender);
@@ -193,7 +227,7 @@ impl SimpleComponent for ContentList {
                 {
                     let mut guard = self.rows.guard();
                     for entry in entries {
-                        guard.push_back((entry, self.activatable));
+                        guard.push_back((entry, self.activatable, self.actions));
                     }
                 }
                 self.refresh_visible(&sender);
@@ -225,6 +259,31 @@ impl SimpleComponent for ContentList {
             }
             ContentListMsg::Activated(index) => {
                 let _ = sender.output(ContentListOut::Activated(index.current_index()));
+            }
+            ContentListMsg::Action { index, action } => {
+                let _ = sender.output(ContentListOut::Action {
+                    index: index.current_index(),
+                    action,
+                });
+            }
+            ContentListMsg::SetDisabled { index, disabled } => {
+                if index < self.rows.len() {
+                    self.rows.send(index, ContentRowMsg::SetDisabled(disabled));
+                }
+            }
+            ContentListMsg::SetUpgradeEnabled(enabled) => {
+                for (index, enabled) in enabled.into_iter().enumerate() {
+                    if index < self.rows.len() {
+                        self.rows
+                            .send(index, ContentRowMsg::SetUpgradeEnabled(enabled));
+                    }
+                }
+            }
+            ContentListMsg::SetToggleEnabled(enabled) => {
+                for index in 0..self.rows.len() {
+                    self.rows
+                        .send(index, ContentRowMsg::SetToggleEnabled(enabled));
+                }
             }
         }
     }
@@ -432,6 +491,19 @@ fn visible_badges(badges: &[String]) -> Vec<String> {
 #[derive(Debug)]
 enum ContentRowMsg {
     Icon { icon: gdk::Texture },
+    ActiveChanged { index: DynamicIndex, active: bool },
+    SetDisabled(bool),
+    SetUpgradeEnabled(bool),
+    SetToggleEnabled(bool),
+}
+
+#[derive(Debug)]
+enum ContentRowOut {
+    Activated(DynamicIndex),
+    Action {
+        index: DynamicIndex,
+        action: ContentAction,
+    },
 }
 
 struct ContentListRow {
@@ -443,9 +515,13 @@ struct ContentListRow {
     icon_url: Option<String>,
     badges: Vec<String>,
     disabled: bool,
+    can_upgrade: bool,
     tooltip: Option<String>,
     icon_name: &'static str,
     activatable: bool,
+    show_actions: bool,
+    upgrade_enabled: bool,
+    toggle_enabled: bool,
     badge_rows: FactoryVecDeque<ContentBadge>,
 }
 
@@ -456,11 +532,16 @@ impl ContentListRow {
             && self.description == glib::markup_escape_text(&single_line(&item.description))
             && self.badges == item.badges
             && self.disabled == item.disabled
+            && self.can_upgrade == item.can_upgrade
             && self.tooltip == item.tooltip
             && self.icon_name == item.icon_name
             && self.source_icon_digest == entry.icon_digest
             && self.icon_url == item.icon_url
             && self.activatable == activatable
+    }
+
+    fn toggle_tooltip(&self) -> &'static str {
+        if self.disabled { "启用" } else { "禁用" }
     }
 }
 
@@ -492,9 +573,9 @@ impl FactoryComponent for ContentBadge {
 
 #[relm4::factory(pub(crate))]
 impl FactoryComponent for ContentListRow {
-    type Init = (ContentListEntry, bool);
+    type Init = (ContentListEntry, bool, bool);
     type Input = ContentRowMsg;
-    type Output = DynamicIndex;
+    type Output = ContentRowOut;
     type CommandOutput = ();
     type ParentWidget = adw::PreferencesGroup;
     type Index = DynamicIndex;
@@ -539,14 +620,44 @@ impl FactoryComponent for ContentListRow {
                 set_visible: self.disabled,
             },
 
+            add_suffix = &gtk::Button {
+                add_css_class: "flat",
+                set_valign: gtk::Align::Center,
+                set_icon_name: "software-update-available-symbolic",
+                set_tooltip_text: Some("升级"),
+                #[watch]
+                set_visible: self.show_actions && self.can_upgrade,
+                #[watch]
+                set_sensitive: self.upgrade_enabled,
+                connect_clicked[sender, index] => move |_| {
+                    let _ = sender.output(ContentRowOut::Action {
+                        index: index.clone(),
+                        action: ContentAction::Upgrade,
+                    });
+                },
+            },
+
+            #[name(toggle_switch)]
+            add_suffix = &gtk::Switch {
+                set_valign: gtk::Align::Center,
+                #[watch]
+                set_visible: self.show_actions,
+                #[watch]
+                set_active: !self.disabled,
+                #[watch]
+                set_sensitive: self.toggle_enabled,
+                #[watch]
+                set_tooltip_text: Some(self.toggle_tooltip()),
+            },
+
             connect_activated[sender, index] => move |_| {
-                let _ = sender.output(index.clone());
+                let _ = sender.output(ContentRowOut::Activated(index.clone()));
             },
         }
     }
 
     fn init_model(
-        (entry, activatable): Self::Init,
+        (entry, activatable, show_actions): Self::Init,
         _index: &DynamicIndex,
         _sender: FactorySender<Self>,
     ) -> Self {
@@ -573,9 +684,13 @@ impl FactoryComponent for ContentListRow {
             icon_url: item.icon_url,
             badges: item.badges,
             disabled: item.disabled,
+            can_upgrade: item.can_upgrade,
             tooltip: item.tooltip,
             icon_name: item.icon_name,
             activatable,
+            show_actions,
+            upgrade_enabled: true,
+            toggle_enabled: true,
             badge_rows,
         }
     }
@@ -590,14 +705,39 @@ impl FactoryComponent for ContentListRow {
         let icon_widget = self.icon_view.widget().clone();
         let badges_widget = self.badge_rows.widget();
         let widgets = view_output!();
-        let _ = (sender, index);
+        let switch_index = index.clone();
+        widgets.toggle_switch.connect_active_notify(move |switch| {
+            let _ = sender.input_sender().send(ContentRowMsg::ActiveChanged {
+                index: switch_index.clone(),
+                active: switch.is_active(),
+            });
+        });
         widgets
     }
 
-    fn update(&mut self, message: Self::Input, _sender: FactorySender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: FactorySender<Self>) {
         match message {
             ContentRowMsg::Icon { icon } => {
                 self.icon_view.set_icon(Some(&icon));
+            }
+            ContentRowMsg::ActiveChanged { index, active } => {
+                let disabled = !active;
+                if disabled != self.disabled {
+                    self.disabled = disabled;
+                    let _ = sender.output(ContentRowOut::Action {
+                        index,
+                        action: ContentAction::ToggleDisabled,
+                    });
+                }
+            }
+            ContentRowMsg::SetDisabled(disabled) => {
+                self.disabled = disabled;
+            }
+            ContentRowMsg::SetUpgradeEnabled(enabled) => {
+                self.upgrade_enabled = enabled;
+            }
+            ContentRowMsg::SetToggleEnabled(enabled) => {
+                self.toggle_enabled = enabled;
             }
         }
     }

@@ -40,7 +40,7 @@ use crate::gui::gtk4::widgets::online_icon::{IconCache, icon_cache};
 
 use detail::{DetailDialog, DetailInit, DetailOut};
 use pending::{PendingDialog, PendingInit, PendingMsg, PendingOut};
-use resolve::{download_items, download_task};
+pub(crate) use resolve::{download_item, download_items, download_task};
 
 /// 搜索每页条数。
 const SEARCH_LIMIT: u32 = 40;
@@ -183,6 +183,8 @@ pub(crate) enum ContentMsg {
     },
     FabClicked,
     PendingOut(PendingOut),
+    /// 在线结果列表不显示本地内容的功能按钮；保留分支满足输出类型。
+    ListActionIgnored,
 }
 
 #[relm4::component(pub(crate))]
@@ -572,6 +574,7 @@ impl SimpleComponent for ContentDownloadPage {
         let list = ContentList::builder()
             .launch(ContentListInit {
                 activatable: true,
+                actions: false,
                 source: source.clone(),
                 icons: Arc::clone(&icons),
                 concurrency,
@@ -579,6 +582,7 @@ impl SimpleComponent for ContentDownloadPage {
             .forward(sender.input_sender(), |out| match out {
                 ContentListOut::Activated(index) => ContentMsg::RowOpen(index),
                 ContentListOut::NearEnd => ContentMsg::LoadMore,
+                ContentListOut::Action { .. } => ContentMsg::ListActionIgnored,
             });
 
         let mut model = ContentDownloadPage {
@@ -908,6 +912,7 @@ impl SimpleComponent for ContentDownloadPage {
                     let loader = self.instance_loader.clone();
                     let mut pending = self.pending.clone();
                     let previous_count = pending.len();
+                    let concurrency = self.config.read().download.max_connections.max(1);
                     let sender = sender.clone();
                     relm4::spawn(async move {
                         let result: Result<(Vec<ResolvedContent>, usize), String> = async {
@@ -921,6 +926,7 @@ impl SimpleComponent for ContentDownloadPage {
                                 *summary,
                                 *version,
                                 &optional,
+                                concurrency,
                             )
                             .await
                             .map_err(|err| format!("{err:#}"))?;
@@ -995,6 +1001,7 @@ impl SimpleComponent for ContentDownloadPage {
                 PendingOut::Submit => self.submit_downloads(),
                 PendingOut::Closed => self.pending_dialog = None,
             },
+            ContentMsg::ListActionIgnored => {}
         }
     }
 }
@@ -1377,7 +1384,7 @@ pub(crate) fn content_icon_name(kind: ContentType) -> &'static str {
     }
 }
 
-pub(super) fn content_kind_label(kind: ContentType) -> &'static str {
+pub(crate) fn content_kind_label(kind: ContentType) -> &'static str {
     match kind {
         ContentType::Mod => "模组",
         ContentType::ResourcePack => "资源包",
@@ -1431,6 +1438,7 @@ fn content_list_entry(summary: &ProjectSummary, kind: ContentType) -> ContentLis
         description: summary.description.clone(),
         badges: loaders.iter().map(|loader| loader.name.clone()).collect(),
         disabled: false,
+        can_upgrade: false,
         tooltip: None,
         icon_name: content_icon_name(kind),
         icon_url: summary.icon_url.clone(),

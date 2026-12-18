@@ -4,19 +4,23 @@
 //! 载入时扫描本地文件、按哈希识别版本并批量取项目摘要，列表出现时名称、描述和版本已经
 //! 就绪；图标在行进入视口附近后分块下载。内容目录用 notify
 //! 监听，增删文件后自动重扫；分类显示时才扫描，jar 解析、图标解码和在线请求都在后台进行，
-//! 避免阻塞主线程。关闭版本隔离时只管理共享的根目录，页面顶部提示未开启，开启后可使用
-//! 完整功能。
+//! 避免阻塞主线程。每行提供禁用 / 启用与升级按钮（无法在线识别的内容不显示升级），顶部可
+//! 一次检查并升级全部可升级内容。关闭版本隔离时只管理共享的根目录，页面顶部提示未开启，开启
+//! 后可使用完整功能。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use dmcl_content::{
-    ContentType, InstalledContent, Loader, LoaderTag, LocalContent, ProjectRef, ProjectSummary,
-    Providers, contents,
+    ContentType, IdentifiedVersion, InstalledContent, InstalledIndex, LocalContent, ProjectRef,
+    ProjectSummary, Providers, UpgradeCandidate, UpgradeCheck, UpgradePlan, contents,
 };
+use dmcl_game::VersionRef;
 use dmcl_mcmeta::layout::version_dir;
+use dmcl_mirror::Source;
 use notify::event::{EventKind, ModifyKind};
 use notify::{Event, RecursiveMode, Watcher};
 use relm4::adw;
@@ -26,14 +30,18 @@ use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use crate::config::Config;
-use crate::gui::gtk4::app::{ConfigRef, config_store};
+use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::download::content::{
-    content_download_label, content_icon_name, content_providers,
+    content_download_label, content_icon_name, content_kind_label, content_providers, download_task,
 };
 use crate::gui::gtk4::widgets::content_list::{
-    ContentList, ContentListEntry, ContentListInit, ContentListItem, ContentListMsg,
+    ContentAction, ContentList, ContentListEntry, ContentListInit, ContentListItem, ContentListMsg,
+    ContentListOut,
 };
 use crate::gui::gtk4::widgets::online_icon::icon_cache;
+
+mod upgrade;
+use upgrade::{UpgradeDialog, UpgradeDialogInit, UpgradeDialogOut};
 
 /// 内容目录的事件通常一串到达，合并成一次重新扫描。
 const RELOAD_DELAY: Duration = Duration::from_millis(200);
@@ -42,6 +50,8 @@ pub(crate) struct ContentInit {
     pub root_path: PathBuf,
     pub name: String,
     pub spec: ContentSpec,
+    pub shell: Rc<Shell>,
+    pub page_toast: PageToast,
 }
 
 /// 一类内容的展示与文件规则，由调用方传入。
@@ -79,6 +89,33 @@ pub(crate) enum ContentMsg {
     OpenFolder,
     /// 打开该类内容的在线下载页。
     Download,
+    /// 检查并升级所有可升级内容。
+    UpgradeAll,
+    /// 列表行的功能按钮。
+    ListOut(ContentListOut),
+    /// 某个范围的检查更新完成。
+    UpgradeChecked {
+        scope: UpgradeScope,
+        result: Result<UpgradeCheck, String>,
+    },
+    /// 升级确认对话框的结果。
+    UpgradeDialogOut(UpgradeDialogOut),
+    /// 禁用 / 启用文件重命名完成。
+    Toggled {
+        action: &'static str,
+        title: String,
+        result: Result<(), String>,
+    },
+    /// 升级任务完成。
+    UpgradeDone {
+        count: usize,
+        cleanup_error: Option<String>,
+    },
+    /// 升级任务失败或取消；`rollback_error` 是清理未完成新文件时的错误。
+    UpgradeFailed {
+        error: String,
+        rollback_error: Option<String>,
+    },
     /// 重新计算游戏目录并扫描。
     Reload,
     /// 后台扫描完成；`generation` 用于丢弃旧请求的结果。
@@ -94,10 +131,37 @@ pub(crate) enum ContentMsg {
 #[derive(Debug)]
 pub(crate) struct Rows {
     items: Vec<ContentListEntry>,
+    infos: Vec<RowInfo>,
+    installed: InstalledIndex,
+}
+
+/// 一行的本地文件信息，供禁用 / 启用与升级使用。
+#[derive(Debug, Clone)]
+struct RowInfo {
+    path: PathBuf,
+    disabled: bool,
+    identified: Option<IdentifiedVersion>,
+    summary: Option<ProjectSummary>,
+    title: String,
+}
+
+/// 一次检查更新覆盖的范围。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UpgradeScope {
+    All,
+    Row(ProjectRef),
+}
+
+/// 正在进行的检查任务与其等待任务守卫。
+struct UpgradeCheckTask {
+    scope: UpgradeScope,
+    _guard: TaskGuard,
 }
 
 pub(crate) struct ContentPage {
     config: ConfigRef,
+    shell: Rc<Shell>,
+    page_toast: PageToast,
     root_path: PathBuf,
     name: String,
     spec: ContentSpec,
@@ -105,8 +169,13 @@ pub(crate) struct ContentPage {
     game_dir: PathBuf,
     /// 版本隔离是否开启；关闭时只能管理共享目录，依赖 MC 版本的功能不可用。
     isolated: bool,
+    source: Source,
     providers: Arc<Providers>,
     list: Controller<ContentList>,
+    upgrade_all_button: gtk::Button,
+    rows: Vec<RowInfo>,
+    /// 最近一次扫描得到的已装内容索引，升级规划复用它避免重新扫描。
+    installed: InstalledIndex,
     has_items: bool,
     /// 页面当前是否显示；隐藏时忽略后台触发的重扫。
     visible: bool,
@@ -119,6 +188,16 @@ pub(crate) struct ContentPage {
     watch_task: Option<TaskGuard>,
     /// 当前扫描任务；重扫或页面销毁时中止。
     reload_task: Option<TaskGuard>,
+    /// 正在进行的检查更新任务；行检查可并行，全部检查占用所有行。
+    upgrade_checks: Vec<UpgradeCheckTask>,
+    /// 禁用 / 启用文件重命名进行中。
+    toggle_pending: bool,
+    /// 已提交升级任务，下载完成前不再接受新的升级 / 禁用操作。
+    upgrade_running: bool,
+    upgrade_dialog: Option<Controller<UpgradeDialog>>,
+    upgrade_plan: Option<UpgradePlan>,
+    /// 已有确认框时暂存的检查结果，关闭后再依次展示。
+    pending_checks: VecDeque<UpgradeCheck>,
 }
 
 /// 组件里的后台任务；drop 时主动中止。
@@ -201,10 +280,17 @@ impl SimpleComponent for ContentPage {
         root_widget: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
+        let ContentInit {
+            root_path,
+            name,
+            spec,
+            shell,
+            page_toast,
+        } = init;
         let config = config_store::store().config();
         let (game_dir, isolated) = {
             let config = config.read();
-            effective_game_dir(&config, &init.root_path, &init.name)
+            effective_game_dir(&config, &root_path, &name)
         };
 
         let source = config.read().download_source();
@@ -214,16 +300,32 @@ impl SimpleComponent for ContentPage {
             .child(
                 &adw::ButtonContent::builder()
                     .icon_name("folder-download-symbolic")
-                    .label(content_download_label(init.spec.kind))
+                    .label(content_download_label(spec.kind))
                     .build(),
             )
-            .tooltip_text(content_download_label(init.spec.kind))
+            .tooltip_text(content_download_label(spec.kind))
             .valign(gtk::Align::Center)
             .build();
         download.add_css_class("flat");
         download.connect_clicked({
             let sender = sender.clone();
             move |_| sender.input(ContentMsg::Download)
+        });
+        let upgrade_all = gtk::Button::builder()
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name("software-update-available-symbolic")
+                    .label("全部升级")
+                    .build(),
+            )
+            .tooltip_text("检查并升级所有可升级内容")
+            .valign(gtk::Align::Center)
+            .build();
+        upgrade_all.add_css_class("flat");
+        upgrade_all.set_sensitive(false);
+        upgrade_all.connect_clicked({
+            let sender = sender.clone();
+            move |_| sender.input(ContentMsg::UpgradeAll)
         });
         let open_folder = gtk::Button::builder()
             .icon_name("folder-open-symbolic")
@@ -237,18 +339,20 @@ impl SimpleComponent for ContentPage {
         });
         let header_suffix = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         header_suffix.append(&download);
+        header_suffix.append(&upgrade_all);
         header_suffix.append(&open_folder);
+        let upgrade_all_button = upgrade_all;
 
-        let spec = init.spec;
         let concurrency = config.read().download.max_connections.max(1);
         let list = ContentList::builder()
             .launch(ContentListInit {
                 activatable: false,
-                source,
+                actions: true,
+                source: source.clone(),
                 icons: icon_cache(),
                 concurrency,
             })
-            .detach();
+            .forward(sender.input_sender(), ContentMsg::ListOut);
         list.widget().set_title(spec.title);
         list.widget().set_header_suffix(Some(&header_suffix));
 
@@ -258,13 +362,19 @@ impl SimpleComponent for ContentPage {
 
         let mut model = Self {
             config,
-            root_path: init.root_path,
-            name: init.name,
+            shell,
+            page_toast,
+            root_path,
+            name,
             spec,
             game_dir,
             isolated,
+            source,
             providers,
             list,
+            upgrade_all_button,
+            rows: Vec::new(),
+            installed: InstalledIndex::default(),
             has_items: false,
             visible: false,
             loading: true,
@@ -273,6 +383,12 @@ impl SimpleComponent for ContentPage {
             generation: 0,
             watch_task: None,
             reload_task: None,
+            upgrade_checks: Vec::new(),
+            toggle_pending: false,
+            upgrade_running: false,
+            upgrade_dialog: None,
+            upgrade_plan: None,
+            pending_checks: VecDeque::new(),
         };
         let list_group = model.list.widget().clone();
         let widgets = view_output!();
@@ -311,22 +427,105 @@ impl SimpleComponent for ContentPage {
                     self.isolated = isolated;
                     self.stale = true;
                 }
-                if self.stale {
-                    self.reload(&sender);
+                // 上次扫描失败后，下次显示时再试一次。
+                if self.error.is_some() {
+                    self.stale = true;
                 }
             }
             ContentMsg::Hidden => self.visible = false,
             ContentMsg::OpenFolder => self.open_folder(),
-            ContentMsg::Reload => {
-                self.stale = true;
-                if self.visible {
-                    self.reload(&sender);
+            ContentMsg::UpgradeAll => self.upgrade_all(&sender),
+            ContentMsg::ListOut(out) => match out {
+                ContentListOut::Action { index, action } => match action {
+                    ContentAction::ToggleDisabled => self.toggle_disabled(index, &sender),
+                    ContentAction::Upgrade => self.upgrade_one(index, &sender),
+                },
+                ContentListOut::Activated(_) | ContentListOut::NearEnd => {}
+            },
+            ContentMsg::UpgradeChecked { scope, result } => {
+                if let Some(position) = self
+                    .upgrade_checks
+                    .iter()
+                    .position(|task| task.scope == scope)
+                {
+                    self.upgrade_checks.remove(position);
+                    match result {
+                        Err(err) => {
+                            let text = if is_cancelled_error(&err) {
+                                "检查更新已取消".to_string()
+                            } else {
+                                format!("检查更新失败：{err}")
+                            };
+                            self.shell.page_toast(&self.page_toast, &text);
+                        }
+                        Ok(check) => self.handle_upgrade_check(check, &sender),
+                    }
                 }
             }
+            ContentMsg::UpgradeDialogOut(out) => match out {
+                UpgradeDialogOut::Confirmed => self.submit_upgrade(&sender),
+                UpgradeDialogOut::Closed => {
+                    self.upgrade_dialog = None;
+                    self.upgrade_plan = None;
+                    if !self.upgrade_running
+                        && let Some(next) = self.pending_checks.pop_front()
+                    {
+                        self.show_upgrade_dialog(next, &sender);
+                    }
+                }
+            },
+            ContentMsg::Toggled {
+                action,
+                title,
+                result,
+            } => {
+                match result {
+                    Ok(()) => self
+                        .shell
+                        .page_toast(&self.page_toast, &format!("已{action} {title}")),
+                    Err(err) => self
+                        .shell
+                        .page_toast(&self.page_toast, &format!("{action}失败：{err}")),
+                }
+                self.toggle_pending = false;
+                self.stale = true;
+            }
+            ContentMsg::UpgradeDone {
+                count,
+                cleanup_error,
+            } => {
+                self.upgrade_running = false;
+                match cleanup_error {
+                    Some(err) => self.shell.page_toast(
+                        &self.page_toast,
+                        &format!("升级完成，但移除旧文件失败：{err}"),
+                    ),
+                    None => self
+                        .shell
+                        .page_toast(&self.page_toast, &format!("已升级 {count} 项内容")),
+                }
+                self.stale = true;
+            }
+            ContentMsg::UpgradeFailed {
+                error,
+                rollback_error,
+            } => {
+                self.upgrade_running = false;
+                let text = match (is_cancelled_error(&error), rollback_error) {
+                    (true, Some(err)) => format!("升级已取消，但清理未完成文件失败：{err}"),
+                    (true, None) => "升级已取消".to_string(),
+                    (false, Some(err)) => format!("升级失败：{error}；清理未完成文件失败：{err}"),
+                    (false, None) => format!("升级失败：{error}"),
+                };
+                self.shell.page_toast(&self.page_toast, &text);
+                self.stale = true;
+            }
+            ContentMsg::Reload => self.stale = true,
             ContentMsg::Loaded { generation, result } => {
                 if generation != self.generation {
                     return;
                 }
+                self.reload_task = None;
                 self.loading = false;
                 match result {
                     Ok(rows) => {
@@ -335,8 +534,7 @@ impl SimpleComponent for ContentPage {
                     }
                     // StatusPage 的描述按 Pango 标记解析，错误里的路径可能含 `&`。
                     Err(err) => {
-                        // 下次显示时再试一次。
-                        self.stale = true;
+                        self.stale = false;
                         self.error = Some(glib::markup_escape_text(&err).to_string());
                     }
                 }
@@ -344,11 +542,10 @@ impl SimpleComponent for ContentPage {
             ContentMsg::Renamed(name) => {
                 self.name = name;
                 self.stale = true;
-                if self.visible {
-                    self.reload(&sender);
-                }
             }
         }
+        self.reload_if_idle(&sender);
+        self.sync_upgrade_controls();
     }
 }
 
@@ -389,22 +586,34 @@ impl ContentPage {
                 }
             };
             let summaries = load_summaries(&providers, &installed).await;
+            let installed_index = InstalledIndex::from_scanned(&installed, &summaries);
 
             let mut entries = Vec::with_capacity(installed.len());
+            let mut infos = Vec::with_capacity(installed.len());
             for item in installed {
-                let summary = item
-                    .primary()
+                let identified = item.primary().cloned();
+                let summary = identified
+                    .as_ref()
                     .and_then(|version| summaries.get(&version.project))
                     .cloned();
-                let version = item.primary().map(|version| version.version.clone());
-                entries.push(ContentEntry::from_content(
-                    &item.content,
-                    summary.as_ref(),
-                    version.as_deref(),
-                ));
+                let version = identified.as_ref().map(|version| version.version.clone());
+                let entry =
+                    ContentEntry::from_content(&item.content, summary.as_ref(), version.as_deref());
+                infos.push(RowInfo {
+                    path: item.content.path.clone(),
+                    disabled: item.content.disabled(),
+                    identified,
+                    summary,
+                    title: entry.title.clone(),
+                });
+                entries.push(entry);
             }
 
-            let result = decode_entries(entries).await;
+            let result = decode_entries(entries).await.map(|items| Rows {
+                items,
+                infos,
+                installed: installed_index,
+            });
             let _ = sender
                 .input_sender()
                 .send(ContentMsg::Loaded { generation, result });
@@ -413,11 +622,15 @@ impl ContentPage {
     }
 
     fn apply_rows(&mut self, rows: Rows) {
-        self.has_items = !rows.items.is_empty();
-        let _ = self
-            .list
-            .sender()
-            .send(ContentListMsg::SetItems(rows.items));
+        let Rows {
+            items,
+            infos,
+            installed,
+        } = rows;
+        self.has_items = !items.is_empty();
+        self.rows = infos;
+        self.installed = installed;
+        let _ = self.list.sender().send(ContentListMsg::SetItems(items));
     }
 
     fn restart_watch(&mut self, sender: ComponentSender<Self>) {
@@ -470,6 +683,442 @@ impl ContentPage {
             None => self.spec.empty_description,
         }
     }
+
+    fn reload_if_idle(&mut self, sender: &ComponentSender<Self>) {
+        if !self.stale || !self.visible || self.upgrade_flow_active() || self.reload_task.is_some()
+        {
+            return;
+        }
+        self.reload(sender);
+    }
+
+    fn upgrade_flow_active(&self) -> bool {
+        self.toggle_pending
+            || !self.upgrade_checks.is_empty()
+            || self.upgrade_running
+            || self.upgrade_dialog.is_some()
+            || !self.pending_checks.is_empty()
+    }
+
+    fn upgrade_one(&mut self, index: usize, sender: &ComponentSender<Self>) {
+        if self.loading {
+            self.shell
+                .page_toast(&self.page_toast, "正在读取内容，请稍候");
+            return;
+        }
+        if self.toggle_pending {
+            self.shell
+                .page_toast(&self.page_toast, "正在处理内容，请稍候");
+            return;
+        }
+        if self.upgrade_running {
+            self.shell.page_toast(&self.page_toast, "正在升级，请稍候");
+            return;
+        }
+        if self.upgrade_dialog.is_some() || !self.pending_checks.is_empty() {
+            self.shell.page_toast(&self.page_toast, "请先处理升级确认");
+            return;
+        }
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        let Some(candidate) = candidate_from_row(row) else {
+            self.shell
+                .page_toast(&self.page_toast, "无法在线识别该内容，无法升级");
+            return;
+        };
+        let project = candidate.identified.project.clone();
+        let task_name = format!("检查 {} 更新", row.title);
+        self.start_upgrade_check(
+            vec![candidate],
+            task_name,
+            UpgradeScope::Row(project),
+            sender,
+        );
+    }
+
+    fn upgrade_all(&mut self, sender: &ComponentSender<Self>) {
+        if self.loading {
+            return;
+        }
+        if self.toggle_pending {
+            self.shell
+                .page_toast(&self.page_toast, "正在处理内容，请稍候");
+            return;
+        }
+        if self.upgrade_running {
+            self.shell.page_toast(&self.page_toast, "正在升级，请稍候");
+            return;
+        }
+        if self.upgrade_dialog.is_some() || !self.pending_checks.is_empty() {
+            self.shell.page_toast(&self.page_toast, "请先处理升级确认");
+            return;
+        }
+        if !self.upgrade_checks.is_empty() {
+            self.shell
+                .page_toast(&self.page_toast, "正在检查更新，请稍候");
+            return;
+        }
+        let candidates: Vec<UpgradeCandidate> =
+            self.rows.iter().filter_map(candidate_from_row).collect();
+        if candidates.is_empty() {
+            let text = if self.rows.is_empty() {
+                "没有可升级的内容"
+            } else {
+                "没有可在线识别的内容，无法升级"
+            };
+            self.shell.page_toast(&self.page_toast, text);
+            return;
+        }
+        let task_name = format!(
+            "检查 {} {}更新",
+            self.name,
+            content_kind_label(self.spec.kind)
+        );
+        self.start_upgrade_check(candidates, task_name, UpgradeScope::All, sender);
+    }
+
+    fn start_upgrade_check(
+        &mut self,
+        candidates: Vec<UpgradeCandidate>,
+        task_name: String,
+        scope: UpgradeScope,
+        sender: &ComponentSender<Self>,
+    ) {
+        if self.loading {
+            self.shell
+                .page_toast(&self.page_toast, "正在读取内容，请稍候");
+            return;
+        }
+        if self.toggle_pending {
+            self.shell
+                .page_toast(&self.page_toast, "正在处理内容，请稍候");
+            return;
+        }
+        if self.upgrade_running {
+            self.shell.page_toast(&self.page_toast, "正在升级，请稍候");
+            return;
+        }
+        if self.upgrade_dialog.is_some() || !self.pending_checks.is_empty() {
+            self.shell.page_toast(&self.page_toast, "请先处理升级确认");
+            return;
+        }
+        let conflict = self
+            .upgrade_checks
+            .iter()
+            .any(|task| match (&task.scope, &scope) {
+                (UpgradeScope::All, _) | (_, UpgradeScope::All) => true,
+                (UpgradeScope::Row(left), UpgradeScope::Row(right)) => left == right,
+            });
+        if conflict {
+            self.shell
+                .page_toast(&self.page_toast, "正在检查更新，请稍候");
+            return;
+        }
+        let kind = self.spec.kind;
+        let install_dir = self.game_dir.join(kind.dir());
+        let concurrency = self.config.read().download.max_connections.max(1);
+        let installed = self.installed.clone();
+        let graph = match upgrade::check_upgrades_task(upgrade::CheckUpgradesInit {
+            providers: Arc::clone(&self.providers),
+            kind,
+            install_dir,
+            installed,
+            candidates,
+            reference: VersionRef::new(self.root_path.clone(), self.name.clone()),
+            task_name: task_name.clone(),
+            concurrency,
+        }) {
+            Ok(graph) => graph,
+            Err(err) => {
+                self.shell
+                    .page_toast(&self.page_toast, &format!("无法检查更新：{err:#}"));
+                return;
+            }
+        };
+        let handle = self.shell.run(task_name, graph);
+        let input = sender.input_sender().clone();
+        let task_scope = scope.clone();
+        let task = relm4::spawn(async move {
+            let result = match handle.finished().await {
+                Ok(check) => Ok((*check).clone()),
+                Err(err) => Err(err),
+            };
+            let _ = input.send(ContentMsg::UpgradeChecked {
+                scope: task_scope,
+                result,
+            });
+        });
+        self.upgrade_checks.push(UpgradeCheckTask {
+            scope,
+            _guard: TaskGuard(task),
+        });
+    }
+
+    fn handle_upgrade_check(&mut self, check: UpgradeCheck, sender: &ComponentSender<Self>) {
+        if !check.errors.is_empty() {
+            self.shell
+                .page_toast(&self.page_toast, &summarize_check_errors(&check.errors));
+        }
+        if check.plan.roots.is_empty() {
+            if check.errors.is_empty() {
+                let text = if check.checks == 0 {
+                    "没有可升级的内容"
+                } else {
+                    "所有内容都是最新版本"
+                };
+                self.shell.page_toast(&self.page_toast, text);
+            }
+            return;
+        }
+        if self.upgrade_running {
+            return;
+        }
+        if self.upgrade_dialog.is_some() {
+            self.pending_checks.push_back(check);
+            return;
+        }
+        self.show_upgrade_dialog(check, sender);
+    }
+
+    fn show_upgrade_dialog(&mut self, check: UpgradeCheck, sender: &ComponentSender<Self>) {
+        let Some(window) = relm4::main_adw_application().active_window() else {
+            return;
+        };
+        let controller = UpgradeDialog::builder()
+            .launch(UpgradeDialogInit {
+                window,
+                plan: check.plan.clone(),
+                kind: self.spec.kind,
+                source: self.source.clone(),
+                icons: icon_cache(),
+            })
+            .forward(sender.input_sender(), ContentMsg::UpgradeDialogOut);
+        self.upgrade_plan = Some(check.plan);
+        self.upgrade_dialog = Some(controller);
+    }
+
+    fn submit_upgrade(&mut self, sender: &ComponentSender<Self>) {
+        let Some(plan) = self.upgrade_plan.take() else {
+            return;
+        };
+        let install_dir = self.game_dir.join(self.spec.kind.dir());
+        let targets = match plan.download_targets(&install_dir) {
+            Ok(targets) => targets,
+            Err(err) => {
+                self.shell
+                    .page_toast(&self.page_toast, &format!("无法提交升级：{err:#}"));
+                return;
+            }
+        };
+        let rollback: Vec<PathBuf> = targets
+            .iter()
+            .filter(|path| std::fs::symlink_metadata(path).is_err())
+            .cloned()
+            .collect();
+        let items = match upgrade::download_items(&plan, targets, &self.source) {
+            Ok(items) => items,
+            Err(err) => {
+                self.shell
+                    .page_toast(&self.page_toast, &format!("无法提交升级：{err:#}"));
+                return;
+            }
+        };
+        let game = self.config.read().game_files_options(self.source.clone());
+        let count = plan.roots.len();
+        let task_name = format!("升级 {count} 个{}", content_kind_label(self.spec.kind));
+        let graph = match download_task(game, items, task_name.clone()) {
+            Ok(graph) => graph,
+            Err(err) => {
+                self.shell
+                    .page_toast(&self.page_toast, &format!("无法提交升级：{err:#}"));
+                return;
+            }
+        };
+        let handle = self.shell.run(task_name, graph);
+        let cleanup = plan.cleanup_paths();
+        let input = sender.input_sender().clone();
+        self.pending_checks.clear();
+        self.upgrade_checks.clear();
+        self.upgrade_running = true;
+        self.shell.open_tasks();
+        self.shell.page_toast(&self.page_toast, "已提交升级任务");
+        relm4::spawn(async move {
+            match handle.finished().await {
+                Ok(_) => {
+                    let cleanup_error = remove_paths(&cleanup).await.err();
+                    let _ = input.send(ContentMsg::UpgradeDone {
+                        count,
+                        cleanup_error,
+                    });
+                }
+                Err(error) => {
+                    let rollback_error = remove_paths(&rollback).await.err();
+                    let _ = input.send(ContentMsg::UpgradeFailed {
+                        error,
+                        rollback_error,
+                    });
+                }
+            }
+        });
+    }
+
+    fn toggle_disabled(&mut self, index: usize, sender: &ComponentSender<Self>) {
+        let Some(row) = self.rows.get(index).cloned() else {
+            return;
+        };
+        if self.loading || self.upgrade_flow_active() {
+            self.revert_toggle(index, row.disabled);
+            let text = if self.upgrade_running {
+                "正在升级，请稍候"
+            } else if self.toggle_pending {
+                "正在处理内容，请稍候"
+            } else if !self.upgrade_checks.is_empty() {
+                "正在检查更新，请稍候"
+            } else {
+                "正在处理升级确认，请稍候"
+            };
+            self.shell.page_toast(&self.page_toast, text);
+            return;
+        }
+        let target = match toggled_path(&row.path) {
+            Ok(target) => target,
+            Err(err) => {
+                self.revert_toggle(index, row.disabled);
+                self.shell.page_toast(&self.page_toast, &err);
+                return;
+            }
+        };
+        let action = if row.disabled { "启用" } else { "禁用" };
+        let title = row.title.clone();
+        let path = row.path;
+        self.toggle_pending = true;
+        let input = sender.input_sender().clone();
+        relm4::spawn(async move {
+            let result = async {
+                match tokio::fs::try_exists(&target).await {
+                    Ok(true) => return Err(format!("目标已存在：{}", target.display())),
+                    Ok(false) => {}
+                    Err(err) => return Err(format!("{}：{err}", target.display())),
+                }
+                tokio::fs::rename(&path, &target)
+                    .await
+                    .map_err(|err| format!("{}：{err}", path.display()))
+            }
+            .await;
+            let _ = input.send(ContentMsg::Toggled {
+                action,
+                title,
+                result,
+            });
+        });
+    }
+
+    fn revert_toggle(&self, index: usize, disabled: bool) {
+        let _ = self
+            .list
+            .sender()
+            .send(ContentListMsg::SetDisabled { index, disabled });
+    }
+
+    fn sync_upgrade_controls(&self) {
+        let global_blocked = self.loading
+            || self.toggle_pending
+            || self.upgrade_running
+            || self.upgrade_dialog.is_some()
+            || !self.pending_checks.is_empty();
+        let all_check = self
+            .upgrade_checks
+            .iter()
+            .any(|task| task.scope == UpgradeScope::All);
+        self.upgrade_all_button
+            .set_sensitive(!global_blocked && self.upgrade_checks.is_empty());
+        let row_enabled: Vec<bool> = self
+            .rows
+            .iter()
+            .map(|row| {
+                if global_blocked || all_check {
+                    return false;
+                }
+                let Some(identified) = &row.identified else {
+                    return true;
+                };
+                !self.upgrade_checks.iter().any(|task| {
+                    matches!(&task.scope, UpgradeScope::Row(project) if project == &identified.project)
+                })
+            })
+            .collect();
+        let toggle_enabled = !global_blocked && self.upgrade_checks.is_empty();
+        let _ = self
+            .list
+            .sender()
+            .send(ContentListMsg::SetUpgradeEnabled(row_enabled));
+        let _ = self
+            .list
+            .sender()
+            .send(ContentListMsg::SetToggleEnabled(toggle_enabled));
+    }
+}
+
+fn candidate_from_row(row: &RowInfo) -> Option<UpgradeCandidate> {
+    Some(UpgradeCandidate {
+        path: row.path.clone(),
+        disabled: row.disabled,
+        identified: row.identified.clone()?,
+        summary: row.summary.clone(),
+        title: row.title.clone(),
+    })
+}
+
+fn is_cancelled_error(error: &str) -> bool {
+    error.contains("任务已取消")
+}
+
+fn summarize_check_errors(errors: &[String]) -> String {
+    if errors.len() == 1 {
+        format!("检查更新失败：{}", errors[0])
+    } else {
+        format!("{} 项检查更新失败：{}", errors.len(), errors[0])
+    }
+}
+
+/// 在文件名 / 目录名末尾切换 `.disabled`；目标已存在时拒绝覆盖。
+fn toggled_path(path: &Path) -> Result<PathBuf, String> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "文件名不是有效 UTF-8".to_string())?;
+    let target = path.with_file_name(toggled_name(name));
+    if std::fs::symlink_metadata(&target).is_ok() {
+        return Err(format!("目标已存在：{}", target.display()));
+    }
+    Ok(target)
+}
+
+fn toggled_name(name: &str) -> String {
+    match name.strip_suffix(".disabled") {
+        Some(stem) => stem.to_string(),
+        None => format!("{name}.disabled"),
+    }
+}
+
+async fn remove_paths(paths: &[PathBuf]) -> Result<(), String> {
+    for path in paths {
+        let metadata = match tokio::fs::symlink_metadata(path).await {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(format!("{}：{err}", path.display())),
+        };
+        let result = if metadata.is_dir() {
+            tokio::fs::remove_dir_all(path).await
+        } else {
+            tokio::fs::remove_file(path).await
+        };
+        if let Err(err) = result {
+            return Err(format!("{}：{err}", path.display()));
+        }
+    }
+    Ok(())
 }
 
 /// 实例生效的游戏目录，和启动流程使用同一套版本隔离规则。
@@ -494,11 +1143,12 @@ pub(crate) struct ContentEntry {
     version: Option<String>,
     description: String,
     icon: Option<Vec<u8>>,
-    kinds: Vec<Loader>,
     /// 文件名：名称可能重复，用 tooltip 区分同名文件。
     tooltip: String,
     /// 文件名带 `.disabled`：停用的旧备份。
     disabled: bool,
+    /// 在线识别到项目时可升级；无法识别的本地内容不显示升级按钮。
+    can_upgrade: bool,
     /// 内容类型，决定没有图标时的占位图标。
     kind: ContentType,
     /// 在线项目图标地址，由共用列表按视口加载。
@@ -516,13 +1166,7 @@ impl ContentEntry {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut kinds: Vec<Loader> = content
-            .entries
-            .iter()
-            .filter_map(|entry| entry.loader)
-            .collect();
-        kinds.sort();
-        kinds.dedup();
+        let can_upgrade = online_version.is_some();
 
         let fallback_title = content
             .entries
@@ -568,9 +1212,9 @@ impl ContentEntry {
             version,
             description,
             icon,
-            kinds,
             tooltip: file_name,
             disabled: content.disabled(),
+            can_upgrade,
             kind: content.kind,
             icon_url: summary.and_then(|summary| summary.icon_url.clone()),
         }
@@ -588,18 +1232,13 @@ fn strip_content_suffix(file_name: &str) -> &str {
 
 impl ContentEntry {
     fn into_list_entry(self) -> ContentListEntry {
-        let badges = self
-            .kinds
-            .iter()
-            .copied()
-            .map(|loader| LoaderTag::from(loader).name)
-            .collect();
         let item = ContentListItem {
             title: self.title,
             title_suffix: self.version,
             description: self.description,
-            badges,
+            badges: Vec::new(),
             disabled: self.disabled,
+            can_upgrade: self.can_upgrade,
             tooltip: Some(self.tooltip),
             icon_name: content_icon_name(self.kind),
             icon_url: self.icon_url,
@@ -647,12 +1286,10 @@ fn decode_rows(entries: Vec<ContentEntry>) -> Vec<ContentListEntry> {
 }
 
 /// 解码行图标。
-async fn decode_entries(entries: Vec<ContentEntry>) -> Result<Rows, String> {
-    relm4::spawn_blocking(move || Rows {
-        items: decode_rows(entries),
-    })
-    .await
-    .map_err(|err| format!("图标解码任务崩溃：{err}"))
+async fn decode_entries(entries: Vec<ContentEntry>) -> Result<Vec<ContentListEntry>, String> {
+    relm4::spawn_blocking(move || decode_rows(entries))
+        .await
+        .map_err(|err| format!("图标解码任务崩溃：{err}"))
 }
 
 /// 按提供方批量取项目摘要；单个源失败时保留本地兜底。
@@ -793,7 +1430,7 @@ fn is_content_entry_name(name: &str, spec: ContentSpec) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dmcl_content::{LocalEntry, ProviderId};
+    use dmcl_content::{Loader, LocalEntry, ProviderId};
 
     fn entry(loader: Loader, name: &str, description: Option<&str>) -> LocalEntry {
         LocalEntry {
@@ -850,7 +1487,6 @@ mod tests {
 
         assert_eq!(entry.title, "Example");
         assert_eq!(entry.description, "一个示例模组");
-        assert_eq!(entry.kinds, vec![Loader::Fabric, Loader::Quilt]);
         assert_eq!(entry.tooltip, "example.jar");
     }
 
@@ -860,7 +1496,6 @@ mod tests {
 
         assert_eq!(entry.title, "broken");
         assert_eq!(entry.description, "");
-        assert!(entry.kinds.is_empty());
         assert_eq!(entry.tooltip, "broken.jar.disabled");
         assert!(entry.disabled);
     }
@@ -871,6 +1506,32 @@ mod tests {
 
         assert!(!entry.disabled);
         assert!(!entry.into_list_entry().item.disabled);
+    }
+
+    #[test]
+    fn unidentified_content_hides_upgrade_action() {
+        let entry = local_entry(&content(vec![entry(Loader::Fabric, "Mod", None)]));
+        let row = entry.into_list_entry();
+
+        assert!(!row.item.can_upgrade);
+        assert!(row.item.badges.is_empty());
+    }
+
+    #[test]
+    fn identified_content_shows_upgrade_action() {
+        let source = content(vec![entry(Loader::Fabric, "Mod", None)]);
+        let entry = ContentEntry::from_content(&source, None, Some("1.0.0"));
+        let row = entry.into_list_entry();
+
+        assert!(row.item.can_upgrade);
+        assert!(row.item.badges.is_empty());
+    }
+
+    #[test]
+    fn disabled_suffix_toggles_between_file_name_and_suffix() {
+        assert_eq!(toggled_name("example.jar"), "example.jar.disabled");
+        assert_eq!(toggled_name("example.jar.disabled"), "example.jar");
+        assert_eq!(toggled_name("Pack.disabled"), "Pack");
     }
 
     #[test]

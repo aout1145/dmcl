@@ -307,7 +307,7 @@ impl SimpleComponent for InstancePage {
         let patches = PatchesPage::builder()
             .launch(PatchesInit {
                 shell: Rc::clone(&shell),
-                page_toast,
+                page_toast: page_toast.clone(),
                 root_path: root_path.clone(),
                 name: name.clone(),
             })
@@ -315,15 +315,21 @@ impl SimpleComponent for InstancePage {
         let patches_widget = patches.widget().clone();
         patches_widget.set_vexpand(true);
 
-        let content_page = |spec: ContentSpec| {
-            let input = sender.input_sender().clone();
+        let content_root = root_path.clone();
+        let content_name = name.clone();
+        let content_sender = sender.input_sender().clone();
+        let content_shell = Rc::clone(&shell);
+        let content_toast = page_toast;
+        let content_page = move |spec: ContentSpec| {
             let page = ContentPage::builder()
                 .launch(ContentInit {
-                    root_path: root_path.clone(),
-                    name: name.clone(),
+                    root_path: content_root.clone(),
+                    name: content_name.clone(),
                     spec,
+                    shell: Rc::clone(&content_shell),
+                    page_toast: content_toast.clone(),
                 })
-                .forward(&input, move |out| match out {
+                .forward(&content_sender, move |out| match out {
                     ContentOut::Download { game_dir, kind } => {
                         InstanceMsg::DownloadContent { game_dir, kind }
                     }
