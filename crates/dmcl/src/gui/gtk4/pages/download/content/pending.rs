@@ -13,8 +13,8 @@ use dmcl_content::{ContentType, Providers, ResolvedContent, VersionSummary};
 use dmcl_mirror::Source;
 
 use super::versions::{VersionBrowser, VersionBrowserInit};
-use crate::gui::gtk4::DIALOG_PADDING;
 use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
+use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
 
 pub(crate) struct PendingInit {
     pub(crate) window: gtk::Window,
@@ -114,10 +114,10 @@ impl SimpleComponent for PendingDialog {
 
                             #[local_ref]
                             rows_group -> adw::PreferencesGroup {
-                                set_margin_top: DIALOG_PADDING,
-                                set_margin_bottom: DIALOG_PADDING,
-                                set_margin_start: DIALOG_PADDING,
-                                set_margin_end: DIALOG_PADDING,
+                                set_margin_top: DIALOG_VERTICAL_PADDING,
+                                set_margin_bottom: DIALOG_VERTICAL_PADDING,
+                                set_margin_start: DIALOG_HORIZONTAL_PADDING,
+                                set_margin_end: DIALOG_HORIZONTAL_PADDING,
                             },
                         },
 
@@ -129,8 +129,8 @@ impl SimpleComponent for PendingDialog {
                         set_orientation: gtk::Orientation::Horizontal,
                         set_halign: gtk::Align::End,
                         set_margin_top: 6,
-                        set_margin_bottom: DIALOG_PADDING,
-                        set_margin_end: DIALOG_PADDING,
+                        set_margin_bottom: DIALOG_VERTICAL_PADDING,
+                        set_margin_end: DIALOG_HORIZONTAL_PADDING,
 
                         gtk::Button::with_label("下载") {
                             add_css_class: "suggested-action",
@@ -304,8 +304,14 @@ impl PendingRow {
         if !self.item.version.display_name.trim().is_empty() {
             return self.item.version.display_name.clone();
         }
-        if !self.item.version.version.trim().is_empty() {
-            return self.item.version.version.clone();
+        if let Some(version) = self
+            .item
+            .version
+            .version
+            .as_deref()
+            .filter(|version| !version.trim().is_empty())
+        {
+            return version.to_string();
         }
         self.item
             .version
@@ -457,10 +463,10 @@ impl SimpleComponent for VersionChooser {
 
                     gtk::Box {
                         set_orientation: gtk::Orientation::Vertical,
-                        set_margin_top: DIALOG_PADDING,
-                        set_margin_bottom: DIALOG_PADDING,
-                        set_margin_start: DIALOG_PADDING,
-                        set_margin_end: DIALOG_PADDING,
+                        set_margin_top: DIALOG_VERTICAL_PADDING,
+                        set_margin_bottom: DIALOG_VERTICAL_PADDING,
+                        set_margin_start: DIALOG_HORIZONTAL_PADDING,
+                        set_margin_end: DIALOG_HORIZONTAL_PADDING,
 
                         #[local_ref]
                         browser_widget -> gtk::Stack {},

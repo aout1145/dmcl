@@ -705,8 +705,8 @@ fn matches_filter(version: &VersionSummary, filter: &VersionFilter) -> bool {
     true
 }
 
-/// 平台显示名可能为空，回退到文件名。
-fn version_name(wire: &WireFile) -> String {
+/// 平台显示名可能为空，回退到文件名；仅用于展示，不作为版本号。
+fn display_name(wire: &WireFile) -> String {
     if wire.display_name.is_empty() {
         wire.file_name.clone()
     } else {
@@ -725,11 +725,12 @@ fn fingerprint_match(hit: WireFingerprintMatch) -> Option<HashMatch> {
     })
 }
 
-/// 识别只需要项目归属和版本号，不解析依赖、发布时间和文件列表。
+/// 识别只需要项目归属、文件 id 与可选的版本号；CurseForge 没有独立版本号，不回退文件名。
 fn identified(wire: WireFile) -> IdentifiedVersion {
     IdentifiedVersion {
         project: ProjectRef::new(ProviderId::CurseForge, wire.mod_id.to_string()),
-        version: version_name(&wire),
+        id: wire.id.to_string(),
+        version: None,
     }
 }
 
@@ -742,7 +743,7 @@ fn to_summary(wire: WireFile) -> Result<VersionSummary> {
             OffsetDateTime::parse(value, &Rfc3339)
                 .with_context(|| format!("无法解析版本 {} 的发布时间 {value}", wire.id))
         })?;
-    let version = version_name(&wire);
+    let display_name = display_name(&wire);
     let (game_versions, loaders) = split_game_versions(wire.game_versions);
     let sha1 = wire
         .hashes
@@ -761,8 +762,8 @@ fn to_summary(wire: WireFile) -> Result<VersionSummary> {
     Ok(VersionSummary {
         project: ProjectRef::new(ProviderId::CurseForge, wire.mod_id.to_string()),
         id: wire.id.to_string(),
-        version: version.clone(),
-        display_name: version,
+        version: None,
+        display_name,
         channel: channel(wire.release_type),
         published,
         game_versions,
@@ -1009,14 +1010,16 @@ mod tests {
         let identified = identified(wire);
 
         assert_eq!(identified.project.id, "7");
-        assert_eq!(identified.version, "1.0.0");
+        assert_eq!(identified.id, "42");
+        assert_eq!(identified.version, None);
     }
 
     #[test]
     fn version_list_summary_keeps_display_fields() {
         let version = to_summary(wire_file()).unwrap();
         assert_eq!(version.id, "42");
-        assert_eq!(version.version, "1.0.0");
+        assert_eq!(version.version, None);
+        assert_eq!(version.display_name, "1.0.0");
         assert_eq!(
             version.primary_file().unwrap().filename,
             "example-1.0.0.jar"

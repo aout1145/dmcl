@@ -14,7 +14,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::{
     Category, HashMatch, LatestChannelPicker, Provider, SearchPage, SearchQuery, VersionFilter,
-    dedup, encode_component, json_array,
+    dedup, encode_component, json_array, non_empty_version,
 };
 use crate::model::{
     Channel, ContentType, HashKind, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef,
@@ -106,7 +106,7 @@ fn to_summary(wire: WireVersion) -> Result<VersionSummary> {
     Ok(VersionSummary {
         project: ProjectRef::new(ProviderId::Modrinth, wire.project_id),
         id: wire.id,
-        version: wire.version_number,
+        version: non_empty_version(wire.version_number),
         display_name,
         channel: channel(&wire.version_type),
         published,
@@ -159,11 +159,12 @@ fn loader_tag(id: &str) -> LoaderTag {
     LoaderTag::new(id, name)
 }
 
-/// 识别只需要项目归属和版本号，不解析依赖、发布时间和文件列表。
+/// 识别只需要项目归属、版本 id 与版本号，不解析依赖、发布时间和文件列表。
 fn identified(wire: WireVersion) -> IdentifiedVersion {
     IdentifiedVersion {
         project: ProjectRef::new(ProviderId::Modrinth, wire.project_id),
-        version: wire.version_number,
+        id: wire.id,
+        version: non_empty_version(wire.version_number),
     }
 }
 
@@ -305,13 +306,17 @@ impl Provider for Modrinth {
         project: &ProjectSummary,
         version: &VersionSummary,
     ) -> Option<String> {
-        if project.page_url.is_empty() || version.version.is_empty() {
+        let version_number = version
+            .version
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())?;
+        if project.page_url.is_empty() {
             return None;
         }
         Some(format!(
             "{}/version/{}",
             project.page_url.trim_end_matches('/'),
-            version.version
+            version_number
         ))
     }
 
@@ -781,7 +786,7 @@ mod tests {
         let identified = identified(wire);
 
         assert_eq!(identified.project.id, "project");
-        assert_eq!(identified.version, "1.0.0");
+        assert_eq!(identified.version.as_deref(), Some("1.0.0"));
     }
 
     #[test]

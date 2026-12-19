@@ -13,7 +13,7 @@ use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use crate::config::Config;
-use crate::gui::gtk4::DIALOG_PADDING;
+use crate::gui::gtk4::DIALOG_HORIZONTAL_PADDING;
 use crate::gui::gtk4::pages::settings::{AccountPage, DirectoryPage};
 
 use super::{ConfigRef, Shell, config_store};
@@ -188,8 +188,8 @@ impl SimpleComponent for SetupWizard {
                     set_spacing: 6,
                     set_margin_top: 6,
                     set_margin_bottom: 12,
-                    set_margin_start: DIALOG_PADDING,
-                    set_margin_end: DIALOG_PADDING,
+                    set_margin_start: DIALOG_HORIZONTAL_PADDING,
+                    set_margin_end: DIALOG_HORIZONTAL_PADDING,
 
                     gtk::Label {
                         #[watch]

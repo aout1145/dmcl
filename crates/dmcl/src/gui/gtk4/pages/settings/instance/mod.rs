@@ -340,24 +340,24 @@ impl SimpleComponent for InstancePage {
         let mods = content_page(ContentSpec {
             kind: ContentType::Mod,
             title: "已安装的模组",
+            description: "管理实例已安装的模组。",
             empty_title: "没有安装模组",
-            empty_description: "把模组文件放进 mods 目录后会自动显示在这里。",
             extensions: &["jar"],
             directories: false,
         });
         let resource_packs = content_page(ContentSpec {
             kind: ContentType::ResourcePack,
             title: "已安装的资源包",
+            description: "管理实例已安装的资源包。",
             empty_title: "没有安装资源包",
-            empty_description: "把资源包文件或目录放进 resourcepacks 目录后会自动显示在这里。",
             extensions: &["zip"],
             directories: true,
         });
         let shader_packs = content_page(ContentSpec {
             kind: ContentType::ShaderPack,
             title: "已安装的光影包",
+            description: "管理实例已安装的光影包。",
             empty_title: "没有安装光影包",
-            empty_description: "把光影包文件或目录放进 shaderpacks 目录后会自动显示在这里。",
             extensions: &["zip"],
             directories: true,
         });

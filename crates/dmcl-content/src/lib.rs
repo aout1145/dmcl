@@ -20,5 +20,5 @@ pub use resolve::{
 };
 pub use upgrade::{
     CandidateCheck, CheckedUpgrade, UpgradeCandidate, UpgradeCheck, UpgradePlan, UpgradeRoot,
-    check_candidate, plan_upgrades,
+    check_candidate, check_candidate_with_latest, is_same_version, plan_upgrades, version_label,
 };

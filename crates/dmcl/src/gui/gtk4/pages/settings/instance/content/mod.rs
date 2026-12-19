@@ -4,9 +4,9 @@
 //! 载入时扫描本地文件、按哈希识别版本并批量取项目摘要，列表出现时名称、描述和版本已经
 //! 就绪；图标在行进入视口附近后分块下载。内容目录由 [`crate::gui::gtk4::watch`]
 //! 监听，增删文件后自动重扫；分类显示时才扫描，jar 解析、图标解码和在线请求都在后台进行，
-//! 避免阻塞主线程。每行提供禁用 / 启用与升级按钮（无法在线识别的内容不显示升级），顶部可
-//! 一次检查并升级全部可升级内容。关闭版本隔离时只管理共享的根目录，页面顶部提示未开启，开启
-//! 后可使用完整功能。
+//! 避免阻塞主线程。每行右侧提供禁用 / 启用开关，点击行打开详情对话框，展示图标、名称、版本、
+//! 各平台项目页链接与升级入口（无法在线识别的内容不显示升级）；顶部可一次检查并升级全部
+//! 可升级内容。关闭版本隔离时只管理共享的根目录，页面顶部提示未开启，开启后可使用完整功能。
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use dmcl_content::{
     ContentType, IdentifiedVersion, InstalledContent, InstalledIndex, LocalContent, ProjectRef,
-    ProjectSummary, Providers, UpgradeCandidate, UpgradeCheck, UpgradePlan, local,
+    ProjectSummary, ProviderId, Providers, UpgradeCandidate, UpgradeCheck, UpgradePlan, local,
 };
 use dmcl_game::VersionRef;
 use dmcl_mcmeta::layout::version_dir;
@@ -32,7 +32,7 @@ use relm4::prelude::*;
 use crate::config::Config;
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::download::content::{
-    content_download_label, content_icon_name, content_kind_label, content_providers, download_task,
+    content_icon_name, content_install_label, content_kind_label, content_providers, download_task,
 };
 use crate::gui::gtk4::watch::{DirWatcher, WatchPolicy, nearest_existing};
 use crate::gui::gtk4::widgets::content_list::{
@@ -41,8 +41,10 @@ use crate::gui::gtk4::widgets::content_list::{
 };
 use crate::gui::gtk4::widgets::online_icon::icon_cache;
 
+mod detail;
+use detail::{ContentDetailDialog, ContentDetailInit, ContentDetailMsg, ContentDetailOut};
 mod upgrade;
-use upgrade::{UpgradeDialog, UpgradeDialogInit, UpgradeDialogOut};
+use upgrade::{AvailableUpdate, UpgradeDialog, UpgradeDialogInit, UpgradeDialogOut};
 
 /// 内容目录的事件通常一串到达，合并成一次重新扫描。
 const RELOAD_DELAY: Duration = Duration::from_millis(200);
@@ -61,8 +63,9 @@ pub(crate) struct ContentSpec {
     pub kind: ContentType,
     /// 分组标题。
     pub title: &'static str,
+    /// 分组标题下的说明文字。
+    pub description: &'static str,
     pub empty_title: &'static str,
-    pub empty_description: &'static str,
     /// 认作该类内容的扩展名（不含点）。
     pub extensions: &'static [&'static str],
     /// 目录本身也可以是一类内容（资源包 / 光影可以是未打包目录）。
@@ -101,6 +104,16 @@ pub(crate) enum ContentMsg {
     },
     /// 升级确认对话框的结果。
     UpgradeDialogOut(UpgradeDialogOut),
+    /// 内容详情对话框的结果。
+    DetailOut {
+        path: PathBuf,
+        out: ContentDetailOut,
+    },
+    /// 详情对话框的静默更新检查完成，结果供点击升级时复用。
+    DetailUpdate {
+        path: PathBuf,
+        update: AvailableUpdate,
+    },
     /// 禁用 / 启用文件重命名完成。
     Toggled {
         action: &'static str,
@@ -137,14 +150,38 @@ pub(crate) struct Rows {
     cache: ContentCache,
 }
 
-/// 一行的本地文件信息，供禁用 / 启用与升级使用。
+/// 一行的本地文件信息，供详情展示、禁用 / 启用与升级使用。
 #[derive(Debug, Clone)]
 struct RowInfo {
     path: PathBuf,
     disabled: bool,
-    identified: Option<IdentifiedVersion>,
+    /// 各平台的在线识别结果，按提供方注册顺序排列。
+    identified: Vec<IdentifiedVersion>,
+    /// 首个识别结果对应的项目摘要，供升级候选与默认展示使用。
     summary: Option<ProjectSummary>,
     title: String,
+    version: Option<String>,
+    description: String,
+    icon: Option<Vec<u8>>,
+    icon_url: Option<String>,
+    links: Vec<PlatformLink>,
+}
+
+/// 详情对话框里展示的一个平台项目页链接。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlatformLink {
+    pub(crate) provider: ProviderId,
+    pub(crate) url: String,
+}
+
+/// 详情对话框控制器及其对应的本地文件路径。
+struct DetailState {
+    controller: Controller<ContentDetailDialog>,
+    path: PathBuf,
+    /// 静默更新检查已发现的结果；点击升级时交给检查任务复用。
+    update: Option<AvailableUpdate>,
+    /// 打开详情后静默检查更新的后台任务；关闭或升级时随状态一起中止。
+    _update_check: Option<TaskGuard>,
 }
 
 /// 跨重扫保留的在线结果：内容识别按 SHA1 缓存，项目摘要按项目缓存。
@@ -279,6 +316,8 @@ pub(crate) struct ContentPage {
     upgrade_running: bool,
     upgrade_dialog: Option<Controller<UpgradeDialog>>,
     upgrade_plan: Option<UpgradePlan>,
+    /// 已打开的内容详情对话框。
+    detail_dialog: Option<DetailState>,
     /// 已有确认框时暂存的检查结果，关闭后再依次展示。
     pending_checks: VecDeque<UpgradeCheck>,
 }
@@ -352,7 +391,7 @@ impl SimpleComponent for ContentPage {
                     #[watch]
                     set_title: model.empty_title(),
                     #[watch]
-                    set_description: Some(model.empty_description()),
+                    set_description: model.empty_description(),
                 },
             },
         }
@@ -388,10 +427,10 @@ impl SimpleComponent for ContentPage {
             .child(
                 &adw::ButtonContent::builder()
                     .icon_name("folder-download-symbolic")
-                    .label(content_download_label(spec.kind))
+                    .label(content_install_label(spec.kind))
                     .build(),
             )
-            .tooltip_text(content_download_label(spec.kind))
+            .tooltip_text(content_install_label(spec.kind))
             .valign(gtk::Align::Center)
             .build();
         download.add_css_class("flat");
@@ -403,10 +442,10 @@ impl SimpleComponent for ContentPage {
             .child(
                 &adw::ButtonContent::builder()
                     .icon_name("software-update-available-symbolic")
-                    .label("全部升级")
+                    .label("检查更新")
                     .build(),
             )
-            .tooltip_text("检查并升级所有可升级内容")
+            .tooltip_text("检查所有内容的更新")
             .valign(gtk::Align::Center)
             .build();
         upgrade_all.add_css_class("flat");
@@ -447,14 +486,15 @@ impl SimpleComponent for ContentPage {
         let concurrency = config.read().download.max_connections.max(1);
         let list = ContentList::builder()
             .launch(ContentListInit {
-                activatable: false,
-                actions: true,
+                activatable: true,
+                show_toggle: true,
                 source: source.clone(),
                 icons: icon_cache(),
                 concurrency,
             })
             .forward(sender.input_sender(), ContentMsg::ListOut);
         list.widget().set_title(spec.title);
+        list.widget().set_description(Some(spec.description));
         list.widget().set_header_suffix(Some(&header_suffix));
 
         let isolation_banner = adw::Banner::builder()
@@ -491,6 +531,7 @@ impl SimpleComponent for ContentPage {
             upgrade_running: false,
             upgrade_dialog: None,
             upgrade_plan: None,
+            detail_dialog: None,
             pending_checks: VecDeque::new(),
         };
         let list_group = model.list.widget().clone();
@@ -539,11 +580,12 @@ impl SimpleComponent for ContentPage {
             ContentMsg::OpenFolder => self.open_folder(),
             ContentMsg::UpgradeAll => self.upgrade_all(&sender),
             ContentMsg::ListOut(out) => match out {
-                ContentListOut::Action { index, action } => match action {
-                    ContentAction::ToggleDisabled => self.toggle_disabled(index, &sender),
-                    ContentAction::Upgrade => self.upgrade_one(index, &sender),
-                },
-                ContentListOut::Activated(_) | ContentListOut::NearEnd => {}
+                ContentListOut::Activated(index) => self.open_detail(index, &sender),
+                ContentListOut::Action {
+                    index,
+                    action: ContentAction::ToggleDisabled,
+                } => self.toggle_disabled(index, &sender),
+                ContentListOut::NearEnd => {}
             },
             ContentMsg::UpgradeChecked { scope, result } => {
                 if let Some(position) = self
@@ -577,6 +619,37 @@ impl SimpleComponent for ContentPage {
                     }
                 }
             },
+            ContentMsg::DetailOut { path, out } => match out {
+                ContentDetailOut::Upgrade => {
+                    let cached_update = self.detail_dialog.as_ref().and_then(|detail| {
+                        (detail.path == path)
+                            .then(|| detail.update.clone())
+                            .flatten()
+                    });
+                    if let Some(index) = self.rows.iter().position(|row| row.path == path) {
+                        self.upgrade_one(index, cached_update, &sender);
+                    } else {
+                        self.shell
+                            .page_toast(&self.page_toast, "内容已变化，请重新打开");
+                    }
+                }
+                ContentDetailOut::Closed => {
+                    if self
+                        .detail_dialog
+                        .as_ref()
+                        .is_some_and(|detail| detail.path == path)
+                    {
+                        self.detail_dialog = None;
+                    }
+                }
+            },
+            ContentMsg::DetailUpdate { path, update } => {
+                if let Some(detail) = self.detail_dialog.as_mut()
+                    && detail.path == path
+                {
+                    detail.update = Some(update);
+                }
+            }
             ContentMsg::Toggled {
                 action,
                 title,
@@ -716,20 +789,25 @@ impl ContentPage {
             let mut entries = Vec::with_capacity(installed.len());
             let mut infos = Vec::with_capacity(installed.len());
             for item in installed {
-                let identified = item.primary().cloned();
-                let summary = identified
-                    .as_ref()
+                let primary = item.identified.first();
+                let summary = primary
                     .and_then(|version| summaries.get(&version.project))
                     .cloned();
-                let version = identified.as_ref().map(|version| version.version.clone());
+                let version = primary.and_then(|version| version.version.clone());
                 let entry =
                     ContentEntry::from_content(&item.content, summary.as_ref(), version.as_deref());
+                let links = platform_links(&item.identified, &summaries);
                 infos.push(RowInfo {
                     path: item.content.path.clone(),
                     disabled: item.content.disabled(),
-                    identified,
+                    identified: item.identified,
                     summary,
                     title: entry.title.clone(),
+                    version: entry.version.clone(),
+                    description: entry.description.clone(),
+                    icon: entry.icon.clone(),
+                    icon_url: entry.icon_url.clone(),
+                    links,
                 });
                 entries.push(entry);
             }
@@ -805,11 +883,8 @@ impl ContentPage {
         }
     }
 
-    fn empty_description(&self) -> &str {
-        match &self.error {
-            Some(err) => err,
-            None => self.spec.empty_description,
-        }
+    fn empty_description(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     fn reload_if_idle(&mut self, sender: &ComponentSender<Self>) {
@@ -828,7 +903,79 @@ impl ContentPage {
             || !self.pending_checks.is_empty()
     }
 
-    fn upgrade_one(&mut self, index: usize, sender: &ComponentSender<Self>) {
+    fn open_detail(&mut self, index: usize, sender: &ComponentSender<Self>) {
+        if self.detail_dialog.is_some() {
+            return;
+        }
+        let Some(row) = self.rows.get(index).cloned() else {
+            return;
+        };
+        let Some(window) = relm4::main_adw_application().active_window() else {
+            return;
+        };
+        let filename = row
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let primary = row.identified.first().cloned();
+        let upgrade_enabled = self.row_upgrade_enabled(&row);
+        let path = row.path.clone();
+        let forward_path = path.clone();
+        let controller = ContentDetailDialog::builder()
+            .launch(ContentDetailInit {
+                window,
+                title: row.title,
+                version: row.version,
+                description: row.description,
+                filename,
+                disabled: row.disabled,
+                icon: row.icon,
+                icon_url: row.icon_url,
+                icon_name: content_icon_name(self.spec.kind),
+                links: row.links,
+                upgrade_enabled,
+                source: self.source.clone(),
+                icons: icon_cache(),
+            })
+            .forward(sender.input_sender(), move |out| ContentMsg::DetailOut {
+                path: forward_path.clone(),
+                out,
+            });
+        let detail_input = controller.sender().clone();
+        let check_path = path.clone();
+        let page_input = sender.input_sender().clone();
+        let update_check = primary.map(|identified| {
+            let providers = Arc::clone(&self.providers);
+            let kind = self.spec.kind;
+            let reference = VersionRef::new(self.root_path.clone(), self.name.clone());
+            TaskGuard(relm4::spawn(async move {
+                if let Ok(Some(update)) =
+                    upgrade::check_available_update(&providers, kind, reference, identified).await
+                {
+                    let text = format!("{} → {}", update.current_version, update.new_version);
+                    let _ = page_input.send(ContentMsg::DetailUpdate {
+                        path: check_path,
+                        update,
+                    });
+                    let _ = detail_input.send(ContentDetailMsg::UpdateFound(text));
+                }
+            }))
+        });
+        self.detail_dialog = Some(DetailState {
+            controller,
+            path,
+            update: None,
+            _update_check: update_check,
+        });
+    }
+
+    fn upgrade_one(
+        &mut self,
+        index: usize,
+        cached_update: Option<AvailableUpdate>,
+        sender: &ComponentSender<Self>,
+    ) {
         if self.loading {
             self.shell
                 .page_toast(&self.page_toast, "正在读取内容，请稍候");
@@ -861,6 +1008,7 @@ impl ContentPage {
             vec![candidate],
             task_name,
             UpgradeScope::Row(project),
+            cached_update,
             sender,
         );
     }
@@ -903,7 +1051,7 @@ impl ContentPage {
             self.name,
             content_kind_label(self.spec.kind)
         );
-        self.start_upgrade_check(candidates, task_name, UpgradeScope::All, sender);
+        self.start_upgrade_check(candidates, task_name, UpgradeScope::All, None, sender);
     }
 
     fn start_upgrade_check(
@@ -911,6 +1059,7 @@ impl ContentPage {
         candidates: Vec<UpgradeCandidate>,
         task_name: String,
         scope: UpgradeScope,
+        cached_update: Option<AvailableUpdate>,
         sender: &ComponentSender<Self>,
     ) {
         if self.loading {
@@ -956,6 +1105,7 @@ impl ContentPage {
             reference: VersionRef::new(self.root_path.clone(), self.name.clone()),
             task_name: task_name.clone(),
             concurrency,
+            cached_update,
         }) {
             Ok(graph) => graph,
             Err(err) => {
@@ -1152,11 +1302,7 @@ impl ContentPage {
     fn sync_upgrade_controls(&self) {
         self.refresh_indicator
             .set_visible(self.loading && self.has_items);
-        let global_blocked = self.loading
-            || self.toggle_pending
-            || self.upgrade_running
-            || self.upgrade_dialog.is_some()
-            || !self.pending_checks.is_empty();
+        let global_blocked = self.global_blocked();
         let all_check = self
             .upgrade_checks
             .iter()
@@ -1170,7 +1316,7 @@ impl ContentPage {
                 if global_blocked || all_check {
                     return false;
                 }
-                let Some(identified) = &row.identified else {
+                let Some(identified) = row.identified.first() else {
                     return true;
                 };
                 !self.upgrade_checks.iter().any(|task| {
@@ -1182,19 +1328,79 @@ impl ContentPage {
         let _ = self
             .list
             .sender()
-            .send(ContentListMsg::SetUpgradeEnabled(row_enabled));
-        let _ = self
-            .list
-            .sender()
             .send(ContentListMsg::SetToggleEnabled(toggle_enabled));
+        if let Some(detail) = &self.detail_dialog {
+            let enabled = self
+                .rows
+                .iter()
+                .position(|row| row.path == detail.path)
+                .and_then(|index| row_enabled.get(index).copied())
+                .unwrap_or(false);
+            let _ = detail
+                .controller
+                .sender()
+                .send(ContentDetailMsg::SetUpgradeEnabled(enabled));
+        }
     }
+
+    fn global_blocked(&self) -> bool {
+        self.loading
+            || self.toggle_pending
+            || self.upgrade_running
+            || self.upgrade_dialog.is_some()
+            || !self.pending_checks.is_empty()
+    }
+
+    fn row_upgrade_enabled(&self, row: &RowInfo) -> bool {
+        if self.global_blocked()
+            || self
+                .upgrade_checks
+                .iter()
+                .any(|task| task.scope == UpgradeScope::All)
+        {
+            return false;
+        }
+        let Some(identified) = row.identified.first() else {
+            return true;
+        };
+        !self.upgrade_checks.iter().any(|task| {
+            matches!(&task.scope, UpgradeScope::Row(project) if project == &identified.project)
+        })
+    }
+}
+
+fn platform_links(
+    identified: &[IdentifiedVersion],
+    summaries: &HashMap<ProjectRef, ProjectSummary>,
+) -> Vec<PlatformLink> {
+    let mut links = Vec::new();
+    for version in identified {
+        if links
+            .iter()
+            .any(|link: &PlatformLink| link.provider == version.project.provider)
+        {
+            continue;
+        }
+        let Some(summary) = summaries.get(&version.project) else {
+            continue;
+        };
+        let url = summary.page_url.trim();
+        if url.is_empty() {
+            continue;
+        }
+        links.push(PlatformLink {
+            provider: version.project.provider,
+            url: url.to_string(),
+        });
+    }
+    links
 }
 
 fn candidate_from_row(row: &RowInfo) -> Option<UpgradeCandidate> {
     Some(UpgradeCandidate {
         path: row.path.clone(),
         disabled: row.disabled,
-        identified: row.identified.clone()?,
+        identified: row.identified.first().cloned()?,
         summary: row.summary.clone(),
         title: row.title.clone(),
     })
@@ -1277,8 +1483,6 @@ pub(crate) struct ContentEntry {
     tooltip: String,
     /// 文件名带 `.disabled`：停用的旧备份。
     disabled: bool,
-    /// 在线识别到项目时可升级；无法识别的本地内容不显示升级按钮。
-    can_upgrade: bool,
     /// 内容类型，决定没有图标时的占位图标。
     kind: ContentType,
     /// 在线项目图标地址，由共用列表按视口加载。
@@ -1296,7 +1500,6 @@ impl ContentEntry {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let can_upgrade = online_version.is_some();
 
         let fallback_title = content
             .entries
@@ -1344,7 +1547,6 @@ impl ContentEntry {
             icon,
             tooltip: file_name,
             disabled: content.disabled(),
-            can_upgrade,
             kind: content.kind,
             icon_url: summary.and_then(|summary| summary.icon_url.clone()),
         }
@@ -1368,7 +1570,6 @@ impl ContentEntry {
             description: self.description,
             badges: Vec::new(),
             disabled: self.disabled,
-            can_upgrade: self.can_upgrade,
             tooltip: Some(self.tooltip),
             icon_name: content_icon_name(self.kind),
             icon_url: self.icon_url,
@@ -1552,8 +1753,8 @@ mod tests {
         ContentSpec {
             kind: ContentType::Mod,
             title: "已安装的模组",
+            description: "管理实例已安装的模组。",
             empty_title: "没有安装模组",
-            empty_description: "把模组文件放进 mods 目录后会自动显示在这里。",
             extensions: &["jar"],
             directories: false,
         }
@@ -1594,22 +1795,28 @@ mod tests {
     }
 
     #[test]
-    fn unidentified_content_hides_upgrade_action() {
-        let entry = local_entry(&content(vec![entry(Loader::Fabric, "Mod", None)]));
-        let row = entry.into_list_entry();
+    fn unidentified_content_has_no_platform_links() {
+        let links = platform_links(&[], &HashMap::new());
 
-        assert!(!row.item.can_upgrade);
+        assert!(links.is_empty());
+    }
+
+    #[test]
+    fn online_version_fills_missing_local_version() {
+        let source = content(vec![entry(Loader::Fabric, "Mod", None)]);
+        let entry = ContentEntry::from_content(&source, None, Some("1.0.0"));
+
+        assert_eq!(entry.version.as_deref(), Some("1.0.0"));
+        let row = entry.into_list_entry();
         assert!(row.item.badges.is_empty());
     }
 
     #[test]
-    fn identified_content_shows_upgrade_action() {
+    fn missing_local_and_online_version_keeps_version_absent() {
         let source = content(vec![entry(Loader::Fabric, "Mod", None)]);
-        let entry = ContentEntry::from_content(&source, None, Some("1.0.0"));
-        let row = entry.into_list_entry();
+        let entry = ContentEntry::from_content(&source, None, None);
 
-        assert!(row.item.can_upgrade);
-        assert!(row.item.badges.is_empty());
+        assert_eq!(entry.version, None);
     }
 
     #[test]
@@ -1679,8 +1886,90 @@ mod tests {
     fn identified(project: &ProjectRef, version: &str) -> IdentifiedVersion {
         IdentifiedVersion {
             project: project.clone(),
-            version: version.to_string(),
+            id: format!("{}-{version}", project.id),
+            version: Some(version.to_string()),
         }
+    }
+
+    fn summary_with_page(project: ProjectRef, page_url: &str) -> ProjectSummary {
+        ProjectSummary {
+            project,
+            slug: "project".to_string(),
+            page_url: page_url.to_string(),
+            name: "Project".to_string(),
+            description: String::new(),
+            categories: Vec::new(),
+            loaders: Vec::new(),
+            icon_url: None,
+            kind: ContentType::Mod,
+            downloads: 1,
+        }
+    }
+
+    #[test]
+    fn platform_links_cover_each_identified_platform_once() {
+        let modrinth = ProjectRef::new(ProviderId::Modrinth, "mod");
+        let curseforge = ProjectRef::new(ProviderId::CurseForge, "42");
+        let mut summaries = HashMap::new();
+        summaries.insert(
+            modrinth.clone(),
+            summary_with_page(modrinth.clone(), "https://modrinth.com/mod/project"),
+        );
+        summaries.insert(
+            curseforge.clone(),
+            summary_with_page(
+                curseforge.clone(),
+                "https://www.curseforge.com/minecraft/mc-mods/project",
+            ),
+        );
+        let identified = vec![
+            identified(&modrinth, "1.0.0"),
+            identified(&curseforge, "2.0.0"),
+            identified(&modrinth, "3.0.0"),
+        ];
+
+        let links = platform_links(&identified, &summaries);
+
+        assert_eq!(
+            links,
+            vec![
+                PlatformLink {
+                    provider: ProviderId::Modrinth,
+                    url: "https://modrinth.com/mod/project".to_string(),
+                },
+                PlatformLink {
+                    provider: ProviderId::CurseForge,
+                    url: "https://www.curseforge.com/minecraft/mc-mods/project".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn platform_links_skip_missing_urls() {
+        let modrinth = ProjectRef::new(ProviderId::Modrinth, "mod");
+        let curseforge = ProjectRef::new(ProviderId::CurseForge, "42");
+        let mut summaries = HashMap::new();
+        summaries.insert(modrinth.clone(), summary_with_page(modrinth.clone(), " "));
+        summaries.insert(
+            curseforge.clone(),
+            summary_with_page(
+                curseforge.clone(),
+                "https://www.curseforge.com/minecraft/mc-mods/project",
+            ),
+        );
+        let identified = vec![
+            identified(&modrinth, "1.0.0"),
+            identified(&curseforge, "2.0.0"),
+        ];
+
+        assert_eq!(
+            platform_links(&identified, &summaries),
+            vec![PlatformLink {
+                provider: ProviderId::CurseForge,
+                url: "https://www.curseforge.com/minecraft/mc-mods/project".to_string(),
+            }]
+        );
     }
 
     #[test]
@@ -1773,8 +2062,8 @@ mod tests {
         let pack_spec = ContentSpec {
             kind: ContentType::ResourcePack,
             title: "已安装的资源包",
+            description: "管理实例已安装的资源包。",
             empty_title: "没有安装资源包",
-            empty_description: "",
             extensions: &["zip"],
             directories: true,
         };

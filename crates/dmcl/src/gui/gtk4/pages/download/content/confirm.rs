@@ -19,8 +19,8 @@ use super::detail::{
     channel_icon_class, channel_letter, download_title, download_title_markup, is_downloadable,
     published_label,
 };
-use crate::gui::gtk4::DIALOG_PADDING;
 use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
+use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
 
 /// 确认对话框初始化参数。
 pub(crate) struct ConfirmInit {
@@ -356,10 +356,10 @@ impl SimpleComponent for ConfirmDialog {
                         gtk::Box {
                             set_orientation: gtk::Orientation::Vertical,
                             set_spacing: 18,
-                            set_margin_top: DIALOG_PADDING,
-                            set_margin_bottom: DIALOG_PADDING,
-                            set_margin_start: DIALOG_PADDING,
-                            set_margin_end: DIALOG_PADDING,
+                            set_margin_top: DIALOG_VERTICAL_PADDING,
+                            set_margin_bottom: DIALOG_VERTICAL_PADDING,
+                            set_margin_start: DIALOG_HORIZONTAL_PADDING,
+                            set_margin_end: DIALOG_HORIZONTAL_PADDING,
 
                             adw::PreferencesGroup {
                                 #[watch]
@@ -463,8 +463,8 @@ impl SimpleComponent for ConfirmDialog {
                     gtk::Box {
                         set_halign: gtk::Align::End,
                         set_margin_top: 6,
-                        set_margin_bottom: DIALOG_PADDING,
-                        set_margin_end: DIALOG_PADDING,
+                        set_margin_bottom: DIALOG_VERTICAL_PADDING,
+                        set_margin_end: DIALOG_HORIZONTAL_PADDING,
 
                         gtk::Button::with_label("添加") {
                             add_css_class: "suggested-action",
@@ -742,7 +742,7 @@ async fn dependency_items(
             match pinned_version {
                 Some(version) => {
                     let label = if version.display_name.trim().is_empty() {
-                        version.version.clone()
+                        version.version.clone().unwrap_or_default()
                     } else {
                         version.display_name.clone()
                     };
@@ -782,7 +782,7 @@ mod tests {
         let version = VersionSummary {
             project: ProjectRef::new(dmcl_content::ProviderId::Modrinth, "p"),
             id: "v".to_string(),
-            version: "1.0".to_string(),
+            version: Some("1.0".to_string()),
             display_name: "Example 1.0".to_string(),
             channel: dmcl_content::Channel::Release,
             published: timestamp,

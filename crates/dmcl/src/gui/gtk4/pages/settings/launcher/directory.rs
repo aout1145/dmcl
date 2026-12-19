@@ -13,9 +13,9 @@ use relm4::gtk::gio;
 use relm4::prelude::*;
 
 use crate::config::Config;
-use crate::gui::gtk4::DIALOG_PADDING;
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::settings::common::drag_list;
+use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
 
 /// 「路径格式」下拉里「相对路径」的下标；0 是「绝对路径」。
 const RELATIVE_INDEX: u32 = 1;
@@ -365,9 +365,9 @@ fn show(
                     set_visible: false,
                     set_xalign: 0.0,
                     set_wrap: true,
-                    set_margin_start: DIALOG_PADDING,
-                    set_margin_end: DIALOG_PADDING,
-                    set_margin_bottom: DIALOG_PADDING,
+                    set_margin_start: DIALOG_HORIZONTAL_PADDING,
+                    set_margin_end: DIALOG_HORIZONTAL_PADDING,
+                    set_margin_bottom: DIALOG_VERTICAL_PADDING,
                 },
             },
         }

@@ -116,14 +116,16 @@ impl ProjectRef {
     }
 }
 
-/// 按本地文件哈希识别到的版本：只带项目归属和版本号。
+/// 按本地文件哈希识别到的版本：只带项目归属、平台版本 id 与可选的版本号。
 ///
 /// 识别已装内容不需要依赖和文件列表，单独用一个轻量类型，避免为了展示去解析依赖。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentifiedVersion {
     pub project: ProjectRef,
-    /// 上游版本号。
-    pub version: String,
+    /// 平台版本 / 文件 id。
+    pub id: String,
+    /// 平台提供的版本号；平台没有独立版本号（如 CurseForge）时为空。
+    pub version: Option<String>,
 }
 
 /// 搜索、批量查询和界面展示用的项目摘要。
@@ -151,8 +153,8 @@ pub struct VersionSummary {
     pub project: ProjectRef,
     /// 平台版本 / 文件 id。
     pub id: String,
-    /// 上游版本号。
-    pub version: String,
+    /// 平台提供的版本号；平台没有独立版本号时为空，不回退到文件名。
+    pub version: Option<String>,
     /// 平台提供的可读标题（如 Modrinth 的版本 name、CurseForge 的文件 displayName）；
     /// 缺失时回退版本号或文件名。
     pub display_name: String,

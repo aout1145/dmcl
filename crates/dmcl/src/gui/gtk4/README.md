@@ -34,7 +34,8 @@
 - **能用 Adw 就不用 Gtk**；Gtk 只在 Adw 没有对应控件、或语义明显更合适时使用。
 - 窗口 / 外壳用 `AdwApplicationWindow` + `AdwToolbarView` + `AdwHeaderBar`；对话框用
   `AdwDialog` / `AdwAlertDialog`，模态对话框内容区与窗口边框的间距统一用
-  `gtk4::DIALOG_PADDING`；空状态用 `AdwStatusPage`；加载用 `AdwSpinner`；卡片流式
+  `gtk4::DIALOG_HORIZONTAL_PADDING`（左右）与 `gtk4::DIALOG_VERTICAL_PADDING`（上下）；
+  空状态用 `AdwStatusPage`；加载用 `AdwSpinner`；卡片流式
   布局用 `AdwWrapBox`；设置页用 `AdwPreferencesPage` 及其行控件；标签页用
   `AdwTabView` / `AdwTabBar`。
 - **图标**：UI 图标用 Adwaita 主题的 `*-symbolic`，只挑稳定常见的名字；实例图标用内置

@@ -9,10 +9,13 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use dmcl_content::upgrade::{
-    CandidateCheck, UpgradeCandidate, UpgradeCheck, UpgradePlan, check_candidate, plan_upgrades,
-    version_label,
+    CandidateCheck, UpgradeCandidate, UpgradeCheck, UpgradePlan, check_candidate,
+    check_candidate_with_latest, is_same_version, plan_upgrades, version_label,
 };
-use dmcl_content::{ContentType, InstalledIndex, ProjectRef, ProjectSummary, Providers};
+use dmcl_content::{
+    ContentType, IdentifiedVersion, InstalledIndex, ProjectRef, ProjectSummary, Providers,
+    VersionSummary, latest_compatible_version,
+};
 use dmcl_download::DownloadItem;
 use dmcl_game::{DetectedLoaderKind, VersionRef, detect_version};
 use dmcl_mirror::Source;
@@ -23,15 +26,15 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
-use crate::gui::gtk4::DIALOG_PADDING;
 use crate::gui::gtk4::pages::download::content::{content_icon_name, download_item};
 use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
+use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
 
 /// 并行检查时带出的实例上下文。
 #[derive(Debug, Clone)]
-struct CheckContext {
-    game_version: Option<String>,
-    loader: Option<String>,
+pub(crate) struct CheckContext {
+    pub(crate) game_version: Option<String>,
+    pub(crate) loader: Option<String>,
 }
 
 type ProjectSummaries = Arc<HashMap<ProjectRef, ProjectSummary>>;
@@ -51,6 +54,8 @@ pub(crate) struct CheckUpgradesInit {
     pub(crate) reference: VersionRef,
     pub(crate) task_name: String,
     pub(crate) concurrency: usize,
+    /// 详情窗口已经查到的更新结果，命中时复用，避免重复请求版本列表。
+    pub(crate) cached_update: Option<AvailableUpdate>,
 }
 
 fn loader_provider_id(kind: DetectedLoaderKind) -> Option<&'static str> {
@@ -60,6 +65,73 @@ fn loader_provider_id(kind: DetectedLoaderKind) -> Option<&'static str> {
         DetectedLoaderKind::NeoForge => Some("neoforge"),
         DetectedLoaderKind::OptiFine => None,
     }
+}
+
+/// 详情窗口静默检测到的可用更新。
+#[derive(Debug, Clone)]
+pub(crate) struct AvailableUpdate {
+    pub(crate) current_version: String,
+    pub(crate) new_version: String,
+    pub(crate) context: CheckContext,
+    pub(crate) latest: VersionSummary,
+    pub(crate) identified: IdentifiedVersion,
+}
+
+/// 只查最新兼容版本，判断详情窗口里的内容是否有更新。
+pub(crate) async fn check_available_update(
+    providers: &Providers,
+    kind: ContentType,
+    reference: VersionRef,
+    identified: IdentifiedVersion,
+) -> Result<Option<AvailableUpdate>> {
+    let detected = detect_version(&reference)
+        .await
+        .map_err(|err| anyhow!("无法识别实例版本：{err:#}"))?;
+    let loader = if kind == ContentType::Mod {
+        detected
+            .loaders
+            .iter()
+            .find_map(|loader| loader_provider_id(loader.kind))
+            .map(str::to_string)
+    } else {
+        None
+    };
+    let project = identified.project.clone();
+    let provider = providers
+        .get(project.provider)
+        .ok_or_else(|| anyhow!("未注册内容源 {}", project.provider.display_name()))?;
+    let latest = latest_compatible_version(
+        provider,
+        &project.id,
+        detected.minecraft.as_deref(),
+        loader.as_deref(),
+    )
+    .await?;
+    let Some(latest) = latest else {
+        return Ok(None);
+    };
+    if is_same_version(&identified, &latest) {
+        return Ok(None);
+    }
+    let file_name = latest
+        .primary_file()
+        .map(|file| file.filename.as_str())
+        .unwrap_or("");
+    let current_version = identified
+        .version
+        .clone()
+        .unwrap_or_else(|| "未知版本".to_string());
+    let context = CheckContext {
+        game_version: detected.minecraft,
+        loader,
+    };
+    Ok(Some(AvailableUpdate {
+        new_version: version_label(&latest, file_name),
+        current_version,
+        context,
+        latest,
+        identified,
+    }))
 }
 
 /// 构造「检查更新」任务图：先识别实例版本，再并行检查各候选，最后汇总并解析缺失依赖。
@@ -73,16 +145,22 @@ pub(crate) fn check_upgrades_task(init: CheckUpgradesInit) -> Result<TaskGraph<U
         reference,
         task_name,
         concurrency,
+        cached_update,
     } = init;
     let mut builder = TaskGraphBuilder::new(task_name);
     let step = builder.step("检查更新");
+    let cached_context = cached_update.as_ref().map(|update| update.context.clone());
     let context_handle = builder.add(
         step,
         "识别实例版本",
         (),
         task_fn(move |_unit: (), task_ctx| {
+            let cached_context = cached_context.clone();
             let reference = reference.clone();
             async move {
+                if let Some(context) = cached_context {
+                    return Ok(context);
+                }
                 let cancel = task_ctx.cancel_handle();
                 let detected = tokio::select! {
                     biased;
@@ -142,6 +220,10 @@ pub(crate) fn check_upgrades_task(init: CheckUpgradesInit) -> Result<TaskGraph<U
     let mut checks = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         let node_name = format!("检查 {}", candidate.display_title());
+        let cached_latest = cached_update
+            .as_ref()
+            .filter(|update| update.identified == candidate.identified)
+            .map(|update| update.latest.clone());
         let task_providers = Arc::clone(&providers);
         let task_install_dir = install_dir.clone();
         let task_permits = Arc::clone(&permits);
@@ -154,6 +236,7 @@ pub(crate) fn check_upgrades_task(init: CheckUpgradesInit) -> Result<TaskGraph<U
                 let providers = Arc::clone(&task_providers);
                 let install_dir = task_install_dir.clone();
                 let permits = Arc::clone(&task_permits);
+                let cached_latest = cached_latest.clone();
                 let mut candidate = task_candidate.clone();
                 if candidate
                     .summary
@@ -172,16 +255,28 @@ pub(crate) fn check_upgrades_task(init: CheckUpgradesInit) -> Result<TaskGraph<U
                         permit = permits.acquire_owned() => permit
                             .map_err(|_| anyhow!("检查更新已取消"))?,
                     };
-                    let check = tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => return Err(anyhow::Error::new(Cancelled)),
-                        check = check_candidate(
-                            &providers,
-                            &install_dir,
-                            candidate,
-                            game_version.as_deref(),
-                            loader.as_deref(),
-                        ) => check,
+                    let check = match cached_latest {
+                        Some(latest) => tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => return Err(anyhow::Error::new(Cancelled)),
+                            check = check_candidate_with_latest(
+                                &providers,
+                                &install_dir,
+                                candidate,
+                                latest,
+                            ) => check,
+                        },
+                        None => tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => return Err(anyhow::Error::new(Cancelled)),
+                            check = check_candidate(
+                                &providers,
+                                &install_dir,
+                                candidate,
+                                game_version.as_deref(),
+                                loader.as_deref(),
+                            ) => check,
+                        },
                     };
                     Ok(check)
                 }
@@ -339,10 +434,10 @@ impl SimpleComponent for UpgradeDialog {
 
                         #[local_ref]
                         rows_group -> adw::PreferencesGroup {
-                            set_margin_top: DIALOG_PADDING,
-                            set_margin_bottom: DIALOG_PADDING,
-                            set_margin_start: DIALOG_PADDING,
-                            set_margin_end: DIALOG_PADDING,
+                            set_margin_top: DIALOG_VERTICAL_PADDING,
+                            set_margin_bottom: DIALOG_VERTICAL_PADDING,
+                            set_margin_start: DIALOG_HORIZONTAL_PADDING,
+                            set_margin_end: DIALOG_HORIZONTAL_PADDING,
                         },
                     },
 
@@ -351,8 +446,8 @@ impl SimpleComponent for UpgradeDialog {
                         set_spacing: 8,
                         set_halign: gtk::Align::End,
                         set_margin_top: 6,
-                        set_margin_bottom: DIALOG_PADDING,
-                        set_margin_end: DIALOG_PADDING,
+                        set_margin_bottom: DIALOG_VERTICAL_PADDING,
+                        set_margin_end: DIALOG_HORIZONTAL_PADDING,
 
                         gtk::Button::with_label("取消") {
                             connect_clicked[sender] => move |_| {
@@ -543,7 +638,7 @@ mod tests {
         VersionSummary {
             project: ProjectRef::new(ProviderId::Modrinth, project),
             id: "v".to_string(),
-            version: "2.0".to_string(),
+            version: Some("2.0".to_string()),
             display_name: "Version 2.0".to_string(),
             channel: Channel::Release,
             published: OffsetDateTime::UNIX_EPOCH,

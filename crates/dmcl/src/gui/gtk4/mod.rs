@@ -7,8 +7,10 @@ pub(crate) mod widgets;
 
 use crate::config::{Gtk4Renderer, LoadedConfig};
 
-/// 模态对话框内容区与窗口边框的间距。
-pub(crate) const DIALOG_PADDING: i32 = 24;
+/// 模态对话框内容区与窗口左右边框的间距。
+pub(crate) const DIALOG_HORIZONTAL_PADDING: i32 = 24;
+/// 模态对话框内容区与窗口上下边框的间距。
+pub(crate) const DIALOG_VERTICAL_PADDING: i32 = 12;
 
 /// 启动 GTK4 界面；窗口关闭前一直阻塞在主线程。
 pub fn run(

@@ -59,7 +59,15 @@ pub(crate) fn download_item(
     Ok(DownloadItem::from_source(url, save_to, source)
         .with_checksum(checksum)
         .with_size(size)
-        .named(format!("{} {}", item.summary.name, item.version.version)))
+        .named(format!(
+            "{} {}",
+            item.summary.name,
+            item.version
+                .version
+                .as_deref()
+                .filter(|version| !version.trim().is_empty())
+                .unwrap_or(&item.version.display_name)
+        )))
 }
 
 fn safe_file_name(filename: &str) -> Result<&str> {
@@ -230,7 +238,7 @@ mod tests {
         VersionSummary {
             project: ProjectRef::new(ProviderId::Modrinth, "project"),
             id: id.to_string(),
-            version: id.to_string(),
+            version: Some(id.to_string()),
             display_name: format!("Version {id}"),
             channel,
             published,
@@ -307,7 +315,7 @@ mod tests {
             version: VersionSummary {
                 project: ProjectRef::new(ProviderId::Modrinth, "p"),
                 id: "v".to_string(),
-                version: "1.0".to_string(),
+                version: Some("1.0".to_string()),
                 display_name: "Example 1.0".to_string(),
                 channel: Channel::Release,
                 published: OffsetDateTime::UNIX_EPOCH,

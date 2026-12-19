@@ -180,7 +180,28 @@ pub async fn check_candidate(
     loader: Option<&str>,
 ) -> CandidateCheck {
     let title = candidate.display_title();
-    let outcome = inspect_candidate(providers, install_dir, candidate, game_version, loader)
+    let outcome = inspect_candidate(
+        providers,
+        install_dir,
+        candidate,
+        game_version,
+        loader,
+        None,
+    )
+    .await
+    .map_err(|err| format_error(&err));
+    CandidateCheck { title, outcome }
+}
+
+/// 用已经查询到的最新兼容版本检查单个候选，避免重复请求版本列表。
+pub async fn check_candidate_with_latest(
+    providers: &Providers,
+    install_dir: &Path,
+    candidate: UpgradeCandidate,
+    latest: VersionSummary,
+) -> CandidateCheck {
+    let title = candidate.display_title();
+    let outcome = inspect_candidate(providers, install_dir, candidate, None, None, Some(latest))
         .await
         .map_err(|err| format_error(&err));
     CandidateCheck { title, outcome }
@@ -192,6 +213,7 @@ async fn inspect_candidate(
     candidate: UpgradeCandidate,
     game_version: Option<&str>,
     loader: Option<&str>,
+    latest: Option<VersionSummary>,
 ) -> Result<Option<CheckedUpgrade>> {
     let UpgradeCandidate {
         path,
@@ -204,12 +226,18 @@ async fn inspect_candidate(
     let Some(provider) = providers.get(project.provider) else {
         bail!("未注册内容源 {}", project.provider.display_name());
     };
-    let Some(latest) =
-        latest_compatible_version(provider, &project.id, game_version, loader).await?
-    else {
-        bail!("没有兼容当前版本的可用版本");
+    let latest = match latest {
+        Some(latest) => latest,
+        None => {
+            let Some(latest) =
+                latest_compatible_version(provider, &project.id, game_version, loader).await?
+            else {
+                bail!("没有兼容当前版本的可用版本");
+            };
+            latest
+        }
     };
-    if latest.version.trim() == identified.version.trim() {
+    if is_same_version(&identified, &latest) {
         return Ok(None);
     }
     let version = provider.version(&project.id, &latest.id).await?;
@@ -234,7 +262,7 @@ async fn inspect_candidate(
     let root = UpgradeRoot {
         project,
         title: display_title(&local_title, Some(&summary)),
-        current_version: identified.version,
+        current_version: identified.version.unwrap_or_else(|| "未知版本".to_string()),
         new_version,
         summary: summary.clone(),
         old_path: path,
@@ -332,10 +360,31 @@ fn display_title(title: &str, summary: Option<&ProjectSummary>) -> String {
     }
 }
 
+/// 判断已识别版本与平台返回的最新版本是否为同一版本。
+///
+/// 优先比较平台版本 id；版本号都存在时也按版本号比较，兼容平台没有独立版本号的情况。
+pub fn is_same_version(identified: &IdentifiedVersion, latest: &VersionSummary) -> bool {
+    if !identified.id.is_empty() && latest.id == identified.id {
+        return true;
+    }
+    match (&identified.version, &latest.version) {
+        (Some(installed), Some(latest)) => {
+            let installed = installed.trim();
+            let latest = latest.trim();
+            !installed.is_empty() && installed == latest
+        }
+        _ => false,
+    }
+}
+
 /// 版本展示标签：优先版本号，其次标题，最后回退文件名。
 pub fn version_label(version: &VersionSummary, file_name: &str) -> String {
-    if !version.version.trim().is_empty() {
-        version.version.clone()
+    if let Some(value) = version
+        .version
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        value.to_string()
     } else if !version.display_name.trim().is_empty() {
         version.display_name.clone()
     } else {
@@ -504,7 +553,7 @@ mod tests {
         VersionSummary {
             project: ProjectRef::new(ProviderId::Modrinth, project),
             id: id.to_string(),
-            version: version_number.to_string(),
+            version: Some(version_number.to_string()),
             display_name: format!("Version {version_number}"),
             channel,
             published,
@@ -559,7 +608,8 @@ mod tests {
             disabled,
             identified: IdentifiedVersion {
                 project: ProjectRef::new(ProviderId::Modrinth, project),
-                version: installed_version.to_string(),
+                id: format!("{project}-{installed_version}"),
+                version: Some(installed_version.to_string()),
             },
             summary: Some(summary(project)),
             title: title.to_string(),
@@ -591,6 +641,66 @@ mod tests {
             );
         }
         plan_upgrades(providers, &installed, game_version, loader, outcomes, 8).await
+    }
+
+    #[test]
+    fn same_version_matches_file_id_without_version_numbers() {
+        let identified = IdentifiedVersion {
+            project: ProjectRef::new(ProviderId::CurseForge, "7"),
+            id: "42".to_string(),
+            version: None,
+        };
+        let mut latest = project_version(
+            "7",
+            "42",
+            "",
+            Channel::Release,
+            day(1),
+            &["1.21.1"],
+            Vec::new(),
+        )
+        .summary;
+        latest.version = None;
+        let mut newer = project_version(
+            "7",
+            "43",
+            "",
+            Channel::Release,
+            day(2),
+            &["1.21.1"],
+            Vec::new(),
+        )
+        .summary;
+        newer.version = None;
+
+        assert!(is_same_version(&identified, &latest));
+        assert!(!is_same_version(&identified, &newer));
+    }
+
+    #[tokio::test]
+    async fn check_candidate_with_latest_uses_provided_version() {
+        let version = project_version(
+            "a",
+            "a-2",
+            "2.0",
+            Channel::Release,
+            day(2),
+            &["1.21.1"],
+            Vec::new(),
+        );
+        let providers = providers(vec![summary("a")], vec![version.clone()]);
+        let install_dir = missing_mods_dir("cached-latest");
+        let check = check_candidate_with_latest(
+            &providers,
+            &install_dir,
+            candidate("a", "a", "1.0", false),
+            version.summary,
+        )
+        .await;
+
+        let checked = check.outcome.unwrap().unwrap();
+        assert_eq!(checked.root.new_version, "2.0");
+        assert_eq!(checked.root.current_version, "1.0");
     }
 
     #[tokio::test]
@@ -897,7 +1007,8 @@ mod tests {
                     disabled: false,
                     identified: IdentifiedVersion {
                         project: a_summary.project.clone(),
-                        version: "1.0".to_string(),
+                        id: "a-old".to_string(),
+                        version: Some("1.0".to_string()),
                     },
                     summary: Some(a_summary),
                     title: "a".to_string(),
@@ -914,7 +1025,8 @@ mod tests {
                     disabled: false,
                     identified: IdentifiedVersion {
                         project: b_summary.project.clone(),
-                        version: "1.0".to_string(),
+                        id: "b-old".to_string(),
+                        version: Some("1.0".to_string()),
                     },
                     summary: Some(b_summary),
                     title: "b".to_string(),

@@ -1,7 +1,8 @@
-//! 内容列表：图标 + 标题（可带小字后缀）+ 单行描述 + 右侧徽章。
+//! 内容列表：图标 + 标题（可带小字后缀）+ 单行描述 + 右侧徽章或功能开关。
 //!
 //! 本地已装内容与在线搜索结果共用这套列表样式。条目本身只描述静态信息和图标；
-//! 需要异步更新图标的页面通过 `SetIcon` 按行下标替换。
+//! 需要异步更新图标的页面通过 `SetIcon` 按行下标替换。本地内容行可点击打开详情，
+//! 右侧功能按钮只剩禁用 / 启用开关。
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -35,7 +36,6 @@ const MAX_BADGES: usize = 3;
 pub(crate) enum ContentAction {
     /// 在文件名 / 目录名上添加或去掉 `.disabled`。
     ToggleDisabled,
-    Upgrade,
 }
 
 /// 一条内容的展示字段。
@@ -49,8 +49,6 @@ pub(crate) struct ContentListItem {
     pub badges: Vec<String>,
     /// 文件名带 `.disabled` 等停用状态，在徽章末尾额外显示「已禁用」。
     pub disabled: bool,
-    /// 是否显示升级按钮；无法在线识别的内容不显示。
-    pub can_upgrade: bool,
     pub tooltip: Option<String>,
     pub icon_name: &'static str,
     /// 在线图标地址；行进入视口附近后由列表后台下载并替换图标。
@@ -79,10 +77,10 @@ impl ContentListEntry {
 }
 
 pub(crate) struct ContentListInit {
-    /// 行是否可点击；本地已装内容列表为 false，在线结果列表为 true。
+    /// 行是否可点击；本地已装内容列表与在线结果列表都为 true。
     pub(crate) activatable: bool,
-    /// 是否显示本地内容的功能按钮（禁用/启用与升级），替代加载器徽章。
-    pub(crate) actions: bool,
+    /// 是否显示本地内容的禁用 / 启用开关。
+    pub(crate) show_toggle: bool,
     /// 在线图标下载使用的源与全局共享缓存。
     pub(crate) source: Source,
     pub(crate) icons: IconCache,
@@ -115,8 +113,6 @@ pub(crate) enum ContentListMsg {
         index: usize,
         disabled: bool,
     },
-    /// 按行同步升级按钮是否可用。
-    SetUpgradeEnabled(Vec<bool>),
     /// 同步所有行开关是否可用。
     SetToggleEnabled(bool),
 }
@@ -131,7 +127,7 @@ pub(crate) enum ContentListOut {
 pub(crate) struct ContentList {
     rows: FactoryVecDeque<ContentListRow>,
     activatable: bool,
-    actions: bool,
+    show_toggle: bool,
     source: Source,
     icons: IconCache,
     icon_semaphore: Arc<Semaphore>,
@@ -176,7 +172,7 @@ impl SimpleComponent for ContentList {
         let model = ContentList {
             rows,
             activatable: init.activatable,
-            actions: init.actions,
+            show_toggle: init.show_toggle,
             source: init.source,
             icons: init.icons,
             icon_semaphore: Arc::new(Semaphore::new(init.concurrency.max(1))),
@@ -212,7 +208,7 @@ impl SimpleComponent for ContentList {
                     let mut guard = self.rows.guard();
                     guard.clear();
                     for entry in entries {
-                        guard.push_back((entry, self.activatable, self.actions));
+                        guard.push_back((entry, self.activatable, self.show_toggle));
                     }
                 }
                 self.refresh_visible(&sender);
@@ -227,7 +223,7 @@ impl SimpleComponent for ContentList {
                 {
                     let mut guard = self.rows.guard();
                     for entry in entries {
-                        guard.push_back((entry, self.activatable, self.actions));
+                        guard.push_back((entry, self.activatable, self.show_toggle));
                     }
                 }
                 self.refresh_visible(&sender);
@@ -269,14 +265,6 @@ impl SimpleComponent for ContentList {
             ContentListMsg::SetDisabled { index, disabled } => {
                 if index < self.rows.len() {
                     self.rows.send(index, ContentRowMsg::SetDisabled(disabled));
-                }
-            }
-            ContentListMsg::SetUpgradeEnabled(enabled) => {
-                for (index, enabled) in enabled.into_iter().enumerate() {
-                    if index < self.rows.len() {
-                        self.rows
-                            .send(index, ContentRowMsg::SetUpgradeEnabled(enabled));
-                    }
                 }
             }
             ContentListMsg::SetToggleEnabled(enabled) => {
@@ -493,7 +481,6 @@ enum ContentRowMsg {
     Icon { icon: gdk::Texture },
     ActiveChanged { index: DynamicIndex, active: bool },
     SetDisabled(bool),
-    SetUpgradeEnabled(bool),
     SetToggleEnabled(bool),
 }
 
@@ -515,12 +502,10 @@ struct ContentListRow {
     icon_url: Option<String>,
     badges: Vec<String>,
     disabled: bool,
-    can_upgrade: bool,
     tooltip: Option<String>,
     icon_name: &'static str,
     activatable: bool,
-    show_actions: bool,
-    upgrade_enabled: bool,
+    show_toggle: bool,
     toggle_enabled: bool,
     badge_rows: FactoryVecDeque<ContentBadge>,
 }
@@ -532,7 +517,6 @@ impl ContentListRow {
             && self.description == glib::markup_escape_text(&single_line(&item.description))
             && self.badges == item.badges
             && self.disabled == item.disabled
-            && self.can_upgrade == item.can_upgrade
             && self.tooltip == item.tooltip
             && self.icon_name == item.icon_name
             && self.source_icon_digest == entry.icon_digest
@@ -620,28 +604,11 @@ impl FactoryComponent for ContentListRow {
                 set_visible: self.disabled,
             },
 
-            add_suffix = &gtk::Button {
-                add_css_class: "flat",
-                set_valign: gtk::Align::Center,
-                set_icon_name: "software-update-available-symbolic",
-                set_tooltip_text: Some("升级"),
-                #[watch]
-                set_visible: self.show_actions && self.can_upgrade,
-                #[watch]
-                set_sensitive: self.upgrade_enabled,
-                connect_clicked[sender, index] => move |_| {
-                    let _ = sender.output(ContentRowOut::Action {
-                        index: index.clone(),
-                        action: ContentAction::Upgrade,
-                    });
-                },
-            },
-
             #[name(toggle_switch)]
             add_suffix = &gtk::Switch {
                 set_valign: gtk::Align::Center,
                 #[watch]
-                set_visible: self.show_actions,
+                set_visible: self.show_toggle,
                 #[watch]
                 set_active: !self.disabled,
                 #[watch]
@@ -657,7 +624,7 @@ impl FactoryComponent for ContentListRow {
     }
 
     fn init_model(
-        (entry, activatable, show_actions): Self::Init,
+        (entry, activatable, show_toggle): Self::Init,
         _index: &DynamicIndex,
         _sender: FactorySender<Self>,
     ) -> Self {
@@ -684,12 +651,10 @@ impl FactoryComponent for ContentListRow {
             icon_url: item.icon_url,
             badges: item.badges,
             disabled: item.disabled,
-            can_upgrade: item.can_upgrade,
             tooltip: item.tooltip,
             icon_name: item.icon_name,
             activatable,
-            show_actions,
-            upgrade_enabled: true,
+            show_toggle,
             toggle_enabled: true,
             badge_rows,
         }
@@ -732,9 +697,6 @@ impl FactoryComponent for ContentListRow {
             }
             ContentRowMsg::SetDisabled(disabled) => {
                 self.disabled = disabled;
-            }
-            ContentRowMsg::SetUpgradeEnabled(enabled) => {
-                self.upgrade_enabled = enabled;
             }
             ContentRowMsg::SetToggleEnabled(enabled) => {
                 self.toggle_enabled = enabled;

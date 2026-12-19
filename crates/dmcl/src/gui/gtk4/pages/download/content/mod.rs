@@ -617,7 +617,7 @@ impl SimpleComponent for ContentDownloadPage {
         let list = ContentList::builder()
             .launch(ContentListInit {
                 activatable: true,
-                actions: false,
+                show_toggle: false,
                 source: source.clone(),
                 icons: Arc::clone(&icons),
                 concurrency,
@@ -1428,16 +1428,16 @@ fn page_has_more(total: Option<u64>, loaded: usize, received: usize) -> bool {
     }
 }
 
-pub(crate) fn content_download_label(kind: ContentType) -> &'static str {
+pub(crate) fn content_install_label(kind: ContentType) -> &'static str {
     match kind {
-        ContentType::Mod => "下载模组",
-        ContentType::ResourcePack => "下载资源包",
-        ContentType::ShaderPack => "下载光影包",
+        ContentType::Mod => "安装模组",
+        ContentType::ResourcePack => "安装资源包",
+        ContentType::ShaderPack => "安装光影包",
     }
 }
 
 fn download_tab_title(kind: ContentType, instance_name: &str) -> String {
-    let title = content_download_label(kind);
+    let title = content_install_label(kind);
     if instance_name.is_empty() {
         title.to_string()
     } else {
@@ -1517,7 +1517,6 @@ fn content_list_entry(summary: &ProjectSummary, kind: ContentType) -> ContentLis
         description: summary.description.clone(),
         badges: loaders.iter().map(|loader| loader.name.clone()).collect(),
         disabled: false,
-        can_upgrade: false,
         tooltip: None,
         icon_name: content_icon_name(kind),
         icon_url: summary.icon_url.clone(),

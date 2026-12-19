@@ -309,6 +309,10 @@ pub(crate) fn json_array(values: &[String]) -> String {
     serde_json::to_string(values).expect("字符串数组总能序列化")
 }
 
+pub(crate) fn non_empty_version(value: String) -> Option<String> {
+    (!value.trim().is_empty()).then_some(value)
+}
+
 /// 保持原顺序去重。
 pub(crate) fn dedup<T: Eq>(values: Vec<T>) -> Vec<T> {
     let mut out = Vec::with_capacity(values.len());
@@ -398,7 +402,8 @@ mod tests {
                     hash: hash.clone(),
                     version: IdentifiedVersion {
                         project: ProjectRef::new(self.provider, self.project),
-                        version: "1".to_string(),
+                        id: "v".to_string(),
+                        version: Some("1".to_string()),
                     },
                 })
                 .collect())
@@ -409,7 +414,7 @@ mod tests {
         VersionSummary {
             project: ProjectRef::new(ProviderId::Modrinth, "p"),
             id: id.to_string(),
-            version: id.to_string(),
+            version: Some(id.to_string()),
             display_name: id.to_string(),
             channel,
             published: time::OffsetDateTime::UNIX_EPOCH,

@@ -18,8 +18,8 @@ use dmcl_mirror::Source;
 
 use super::confirm::{ConfirmDialog, ConfirmInit, ConfirmOut};
 use super::versions::{VersionBrowser, VersionBrowserInit};
-use crate::gui::gtk4::DIALOG_PADDING;
 use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
+use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
 
 /// 详情对话框初始化参数。
 pub(crate) struct DetailInit {
@@ -118,10 +118,10 @@ impl SimpleComponent for DetailDialog {
                     gtk::Box {
                         set_orientation: gtk::Orientation::Vertical,
                         set_spacing: 18,
-                        set_margin_top: DIALOG_PADDING,
-                        set_margin_bottom: DIALOG_PADDING,
-                        set_margin_start: DIALOG_PADDING,
-                        set_margin_end: DIALOG_PADDING,
+                        set_margin_top: DIALOG_VERTICAL_PADDING,
+                        set_margin_bottom: DIALOG_VERTICAL_PADDING,
+                        set_margin_start: DIALOG_HORIZONTAL_PADDING,
+                        set_margin_end: DIALOG_HORIZONTAL_PADDING,
 
                         gtk::Box {
                             set_orientation: gtk::Orientation::Horizontal,
@@ -151,8 +151,10 @@ impl SimpleComponent for DetailDialog {
                                         #[name(title_label)]
                                         gtk::Label {
                                             set_xalign: 0.0,
+                                            set_valign: gtk::Align::Baseline,
                                             set_wrap: false,
                                             set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                            set_tooltip_text: Some(&model.summary.name),
                                             add_css_class: "title-1",
                                             set_label: &model.summary.name,
                                         },
@@ -160,7 +162,7 @@ impl SimpleComponent for DetailDialog {
                                         #[name(categories_label)]
                                         gtk::Label {
                                             set_xalign: 0.0,
-                                            set_valign: gtk::Align::Center,
+                                            set_valign: gtk::Align::Baseline,
                                             set_wrap: false,
                                             set_hexpand: true,
                                             set_ellipsize: gtk::pango::EllipsizeMode::End,
@@ -373,6 +375,9 @@ fn fit_categories_text(layout: &CategoryLayout) -> Option<String> {
     let title_width = title_label.measure(gtk::Orientation::Horizontal, -1).1;
     let spacing = title_row.spacing() * 2;
     let budget = row_width - link_width - spacing - title_width;
+    if budget <= 0 {
+        return None;
+    }
 
     let mut text = String::new();
     for (index, name) in names.iter().enumerate() {
@@ -392,12 +397,22 @@ fn fit_categories_text(layout: &CategoryLayout) -> Option<String> {
             .0;
         if width > budget {
             if index == 0 && names.len() > 1 {
-                return Some(format!("{next} /..."));
+                let collapsed = format!("{next} /...");
+                let collapsed_width = categories_label
+                    .create_pango_layout(Some(&collapsed))
+                    .pixel_size()
+                    .0;
+                return (collapsed_width <= budget).then_some(collapsed);
             }
             if index > 0 {
-                return Some(format!("{text} /..."));
+                let collapsed = format!("{text} /...");
+                let collapsed_width = categories_label
+                    .create_pango_layout(Some(&collapsed))
+                    .pixel_size()
+                    .0;
+                return (collapsed_width <= budget).then_some(collapsed);
             }
-            return Some(next);
+            return None;
         }
         text = next;
     }
@@ -457,7 +472,7 @@ pub(super) fn download_title(version: &VersionSummary) -> String {
     version
         .primary_file()
         .map(|file| file.filename.clone())
-        .unwrap_or_else(|| version.version.clone())
+        .unwrap_or_else(|| version.version.clone().unwrap_or_default())
 }
 
 pub(super) fn download_title_markup(version: &VersionSummary, downloadable: bool) -> String {

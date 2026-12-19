@@ -58,8 +58,9 @@ src/
   文件较多时在阻塞线程池内按文件分片并行解析，返回顺序与文件名排序一致。
 - 扫描时计算 SHA1；在线反查由 `Providers::identify` 接收路径和扫描时算好的 SHA1，SHA1
   直接复用，CurseForge 的 Murmur2 才现读文件（同一种哈希只算一次），再按注册顺序保留所有
-  平台的命中。识别结果只带项目归属和版本号（`IdentifiedVersion`），不解析依赖、发布时间和
-  文件列表；展示再按平台各取所需，不丢掉其它平台的结果。
+  平台的命中。识别结果只带项目归属、平台版本 id 与可选版本号（`IdentifiedVersion`），不解析
+  依赖、发布时间和文件列表；CurseForge 没有独立版本号，`version` 为空且不回退文件名。展示
+  再按平台各取所需，不丢掉其它平台的结果。
 - 项目摘要带平台类别 (`Category`) 和支持的加载器 (`LoaderTag`)，都同时携带 id 与展示名：
   Modrinth 从搜索命中的 `categories` 按已知类别表拆出类别与加载器 id，类别映射为中文展示名，
   未知标签按加载器 id 原样保留；项目详情直接读 `loaders`。CurseForge 的类别保留数字类别 id
@@ -69,8 +70,10 @@ src/
   `game_versions`，CurseForge 读 `latestFilesIndexes` 里的 `gameVersion`。版本列表只用于
   展示和选择，返回不含依赖关系的 `VersionSummary`；点击安装某个版本时用
   `Provider::version` 取包含依赖的完整 `ProjectVersion`（由摘要和 `relations` 组成）。
-  `VersionSummary::display_name` 保存平台提供的可读标题：Modrinth 取版本的 `name`，
-  CurseForge 取文件的 `displayName`，缺失时回退版本号或文件名。依赖关系映射成
+  `VersionSummary::version` 是平台真实版本号（Modrinth 取 `version_number`），平台没有独立
+  版本号时为空（CurseForge 不回退文件名）；`VersionSummary::display_name` 保存平台提供的
+  可读标题，Modrinth 取版本的 `name`，CurseForge 取文件的 `displayName`，缺失时才回退文件名。
+  依赖关系映射成
   `Relation { project, version, kind }`：`Required` / `Optional` / `Incompatible` /
   `Bundled` 原样保留，具体怎么用由调用方决定；依赖解析只自动处理 `Required` 并跳过
   `Bundled`。Modrinth 的版本级依赖在解析单个版本时用 `/v2/versions?ids=` 批量补出项目 id。
@@ -88,12 +91,14 @@ src/
   扫描结果构造并供解析复用，避免重复扫描和摘要请求；`add_with_dependencies` 与
   `add_roots_with_dependencies` 都接收并发上限。
 - 升级检查由 `upgrade` 负责：`check_candidate` 检查单个本地候选，按实例游戏版本与加载器取
-  最新兼容版本、读取完整版本并算出替换目标（保留 `.disabled`）；`plan_upgrades` 汇总候选结果、
+  最新兼容版本、读取完整版本并算出替换目标（保留 `.disabled`）；已经查到最新版本时可改用
+  `check_candidate_with_latest` 直接复用，避免重复请求版本列表。`plan_upgrades` 汇总候选结果、
   按项目或 slug 去重、拼出逐项错误，并复用调用方传入的已装索引解析缺失的必需依赖，产出
   `UpgradePlan`。调用方可把每个候选作为一个任务并行检查，最后再调用 `plan_upgrades`；
   `UpgradePlan::target_path` 给出根项目与依赖的目标路径，`download_targets` 校验目标重名、
-  与待清理旧文件冲突及覆盖已有文件，`cleanup_paths` 给出去重后的待移除旧路径；`version_label`
-  统一版本展示的回退规则。这里只做查询与规划，下载和写盘由调用方负责。
+  与待清理旧文件冲突及覆盖已有文件，`cleanup_paths` 给出去重后的待移除旧路径；`is_same_version`
+  优先按平台版本 id、其次按可选版本号判断是否已是最新，`version_label` 统一版本展示的回退规则。
+  这里只做查询与规划，下载和写盘由调用方负责。
 - 两个平台的版本列表都在本地按发布时间从新到旧排序，不依赖 API 返回顺序。
 - 资源包和光影可以是 zip 或未打包目录：名称取文件 / 目录名（去掉 `.disabled` 和 `.zip`），
   图标取根目录的 `pack.png`，资源包再读 `pack.mcmeta` 的描述（文本组件摊平成纯文本，去掉旧版

@@ -664,7 +664,8 @@ mod tests {
                     hash: hash.clone(),
                     version: IdentifiedVersion {
                         project: ProjectRef::new(ProviderId::Modrinth, "b"),
-                        version: "installed".to_string(),
+                        id: "b-installed".to_string(),
+                        version: Some("installed".to_string()),
                     },
                 })
                 .collect())
@@ -701,7 +702,7 @@ mod tests {
         VersionSummary {
             project: ProjectRef::new(ProviderId::Modrinth, project),
             id: id.to_string(),
-            version: id.to_string(),
+            version: Some(id.to_string()),
             display_name: format!("Version {id}"),
             channel,
             published,

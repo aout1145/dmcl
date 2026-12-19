@@ -8,8 +8,8 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 
 use crate::config::KeyringTokenStore;
-use crate::gui::gtk4::DIALOG_PADDING;
 use crate::gui::gtk4::app::Shell;
+use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
 
 /// 交互登录结束后怎么处理结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,10 +99,10 @@ impl MicrosoftLogin {
                     set_orientation: gtk::Orientation::Vertical,
                     set_spacing: 12,
                     set_valign: gtk::Align::Center,
-                    set_margin_top: DIALOG_PADDING,
-                    set_margin_bottom: DIALOG_PADDING,
-                    set_margin_start: DIALOG_PADDING,
-                    set_margin_end: DIALOG_PADDING,
+                    set_margin_top: DIALOG_VERTICAL_PADDING,
+                    set_margin_bottom: DIALOG_VERTICAL_PADDING,
+                    set_margin_start: DIALOG_HORIZONTAL_PADDING,
+                    set_margin_end: DIALOG_HORIZONTAL_PADDING,
 
                     adw::Spinner {
                         set_halign: gtk::Align::Center,
@@ -224,10 +224,10 @@ fn prompt_content(prompt: &DeviceCodePrompt, shell: Rc<Shell>) -> gtk::Box {
             set_orientation: gtk::Orientation::Vertical,
             set_spacing: 12,
             set_valign: gtk::Align::Center,
-            set_margin_top: DIALOG_PADDING,
-            set_margin_bottom: DIALOG_PADDING,
-            set_margin_start: DIALOG_PADDING,
-            set_margin_end: DIALOG_PADDING,
+            set_margin_top: DIALOG_VERTICAL_PADDING,
+            set_margin_bottom: DIALOG_VERTICAL_PADDING,
+            set_margin_start: DIALOG_HORIZONTAL_PADDING,
+            set_margin_end: DIALOG_HORIZONTAL_PADDING,
 
             gtk::Label {
                 set_label: "代码已自动复制到剪贴板，请在浏览器打开下面的验证页面并粘贴。",
