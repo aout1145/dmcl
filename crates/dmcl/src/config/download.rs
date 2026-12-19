@@ -8,6 +8,17 @@ use serde::{Deserialize, Serialize};
 
 use super::{Config, JavaChoice};
 
+/// 内容下载页提交下载项的方式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ContentDownloadMode {
+    /// 下载项先加入待下载列表，由用户确认后提交。
+    Confirm,
+    /// 依赖解析与下载在同一个下载任务中执行，不保留待下载项。
+    #[default]
+    NoConfirm,
+}
+
 /// 1 MiB。
 const MIB: u64 = 1024 * 1024;
 
@@ -40,6 +51,8 @@ pub struct DownloadConfig {
     pub java: JavaChoice,
     /// 自定义 CurseForge API key；`None` 或空白字符串时回退到编译时内置的 key。
     pub curseforge_api_key: Option<String>,
+    /// 内容下载页提交下载项的方式。
+    pub content_download_mode: ContentDownloadMode,
 }
 
 impl Default for DownloadConfig {
@@ -58,6 +71,7 @@ impl Default for DownloadConfig {
             retry_max_delay_ms: defaults.retry_max_delay.as_millis() as u64,
             java: JavaChoice::Auto,
             curseforge_api_key: None,
+            content_download_mode: ContentDownloadMode::NoConfirm,
         }
     }
 }
@@ -162,6 +176,23 @@ mod tests {
         assert_eq!(download.max_retries, 5);
         assert_eq!(download.retry_base_delay, Duration::from_millis(250));
         assert_eq!(download.retry_max_delay, Duration::from_millis(8_000));
+    }
+
+    #[test]
+    fn content_download_mode_defaults_to_no_confirm_and_parses_both_values() {
+        assert_eq!(
+            DownloadConfig::default().content_download_mode,
+            ContentDownloadMode::NoConfirm
+        );
+        let confirm: DownloadConfig =
+            serde_json::from_str(r#"{"content_download_mode":"confirm"}"#).unwrap();
+        assert_eq!(confirm.content_download_mode, ContentDownloadMode::Confirm);
+        let no_confirm: DownloadConfig =
+            serde_json::from_str(r#"{"content_download_mode":"no-confirm"}"#).unwrap();
+        assert_eq!(
+            no_confirm.content_download_mode,
+            ContentDownloadMode::NoConfirm
+        );
     }
 
     #[test]

@@ -2,9 +2,13 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
-use dmcl_content::{Channel, ProviderId, ResolvedContent, VersionSummary, is_compatible};
+use dmcl_content::{
+    Channel, ContentType, ProjectSummary, ProjectVersion, ProviderId, Providers, Relation,
+    ResolvedContent, VersionSummary, add_with_dependencies, is_compatible,
+};
 use dmcl_download::{Checksum, DownloadItem};
 use dmcl_game::GameFilesOptions;
 use dmcl_task::{TaskGraph, TaskGraphBuilder, task_fn};
@@ -106,6 +110,107 @@ pub(crate) fn download_task(
             let downloads = downloads.clone();
             let items = items.clone();
             async move {
+                let handles = downloads.prepare(&ctx, ctx.step(), items).await?;
+                for handle in handles {
+                    handle.wait().await?;
+                }
+                Ok(())
+            }
+        }),
+    );
+    builder
+        .build(done)
+        .map_err(|err| anyhow!("构造下载任务失败：{err}"))
+}
+
+/// 无须确认模式直接把依赖解析接进下载任务所需的信息。
+pub(crate) struct ResolveDownloadInit {
+    pub providers: Arc<Providers>,
+    pub kind: ContentType,
+    pub install_dir: PathBuf,
+    pub game_version: Option<String>,
+    pub loader: Option<String>,
+    pub summary: ProjectSummary,
+    pub version: ProjectVersion,
+    pub optional: Vec<Relation>,
+    pub concurrency: usize,
+    pub source: dmcl_mirror::Source,
+    pub curseforge_api_key: Option<String>,
+    pub game: GameFilesOptions,
+    pub name: String,
+}
+
+/// 构造包含依赖解析与文件下载的完整任务图。
+pub(crate) fn resolve_download_task(init: ResolveDownloadInit) -> Result<TaskGraph<()>> {
+    let ResolveDownloadInit {
+        providers,
+        kind,
+        install_dir,
+        game_version,
+        loader,
+        summary,
+        version,
+        optional,
+        concurrency,
+        source,
+        curseforge_api_key,
+        game,
+        name,
+    } = init;
+    let mut builder = TaskGraphBuilder::new(name);
+    let resolve_step = builder.step("解析依赖");
+    let download_step = builder.step("下载内容");
+    let resolve_install_dir = install_dir.clone();
+    let resolved = builder.add(
+        resolve_step,
+        "解析依赖",
+        (),
+        task_fn(move |_unit: (), ctx| {
+            let install_dir = resolve_install_dir.clone();
+            let providers = Arc::clone(&providers);
+            let game_version = game_version.clone();
+            let loader = loader.clone();
+            let summary = summary.clone();
+            let version = version.clone();
+            let optional = optional.clone();
+            async move {
+                ctx.check_cancelled()?;
+                let mut selected = Vec::new();
+                add_with_dependencies(
+                    &providers,
+                    kind,
+                    &install_dir,
+                    game_version.as_deref(),
+                    loader.as_deref(),
+                    &mut selected,
+                    summary,
+                    version,
+                    &optional,
+                    concurrency,
+                )
+                .await?;
+                ctx.check_cancelled()?;
+                Ok(selected)
+            }
+        }),
+    );
+    let downloads = game.download_context(builder.progress());
+    let done = builder.add(
+        download_step,
+        "下载内容文件",
+        resolved,
+        task_fn(move |resolved: Arc<Vec<ResolvedContent>>, ctx| {
+            let downloads = downloads.clone();
+            let install_dir = install_dir.clone();
+            let source = source.clone();
+            let curseforge_api_key = curseforge_api_key.clone();
+            async move {
+                let items = download_items(
+                    resolved.as_slice(),
+                    &install_dir,
+                    &source,
+                    curseforge_api_key.as_deref(),
+                )?;
                 let handles = downloads.prepare(&ctx, ctx.step(), items).await?;
                 for handle in handles {
                     handle.wait().await?;

@@ -1,4 +1,5 @@
-//! 首选项里的「下载」分类：下载源、并发、分块、重试、安装器 Java 与 CurseForge API key。
+//! 首选项里的「下载」分类：下载源、内容下载方式、并发、分块、重试、安装器 Java 与
+//! CurseForge API key。
 //!
 //! 改动先写进本页副本，防抖后整段写回共享配置。下载任务在开始时读取配置，所以修改从下一次
 //! 安装或启动起生效。
@@ -16,7 +17,7 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
-use crate::config::DownloadConfig;
+use crate::config::{ContentDownloadMode, DownloadConfig};
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::settings::common::{ChoiceRowOut, JavaChoices, JavaProbeCache};
 
@@ -33,6 +34,13 @@ const MIRROR_POLICIES: [MirrorPolicy; 3] = [
     MirrorPolicy::MirrorFirst,
 ];
 
+/// 「内容下载方式」下拉里的文字；顺序与 [`CONTENT_DOWNLOAD_MODES`] 一致。
+const CONTENT_DOWNLOAD_LABELS: [&str; 2] = ["需要确认", "无须确认"];
+
+/// 下拉里的内容下载方式顺序。
+const CONTENT_DOWNLOAD_MODES: [ContentDownloadMode; 2] =
+    [ContentDownloadMode::Confirm, ContentDownloadMode::NoConfirm];
+
 /// 「下载」分类收到的消息。
 #[derive(Debug)]
 pub(super) enum DownloadMsg {
@@ -43,6 +51,7 @@ pub(super) enum DownloadMsg {
     /// 共享配置变了：没有待写改动时重新读取。
     ConfigChanged,
     MirrorSelected(u32),
+    ContentDownloadModeSelected(u32),
     SkipMusicChanged(bool),
     MaxConnectionsChanged(u32),
     MaxActiveFilesChanged(u32),
@@ -87,6 +96,7 @@ pub(super) struct DownloadPage {
     flush: Option<glib::SourceId>,
 
     mirror_row: adw::ComboRow,
+    content_download_mode_row: adw::ComboRow,
     skip_music_row: adw::SwitchRow,
     max_connections_row: adw::SpinRow,
     max_active_files_row: adw::SpinRow,
@@ -113,6 +123,13 @@ impl SimpleComponent for DownloadPage {
                 set_description: Some("选择下载 Minecraft 文件时使用的源。"),
                 #[local_ref]
                 mirror_row -> adw::ComboRow {},
+            },
+
+            add = &adw::PreferencesGroup {
+                set_title: "内容下载",
+                set_description: Some("选择内容下载页提交下载项的方式。"),
+                #[local_ref]
+                content_download_mode_row -> adw::ComboRow {},
             },
 
             add = &adw::PreferencesGroup {
@@ -200,6 +217,19 @@ impl SimpleComponent for DownloadPage {
             .selected(mirror_index(download.mirror))
             .build();
         connect_combo(&mirror_row, &syncing, &sender, DownloadMsg::MirrorSelected);
+
+        let content_download_mode_row = adw::ComboRow::builder()
+            .title("内容下载方式")
+            .subtitle("无须确认会直接以下载任务解析依赖并下载；此设置对之后新打开的下载页生效")
+            .model(&gtk::StringList::new(&CONTENT_DOWNLOAD_LABELS))
+            .selected(content_download_mode_index(download.content_download_mode))
+            .build();
+        connect_combo(
+            &content_download_mode_row,
+            &syncing,
+            &sender,
+            DownloadMsg::ContentDownloadModeSelected,
+        );
 
         let skip_music_row = adw::SwitchRow::builder()
             .title("跳过音乐与音效")
@@ -363,6 +393,7 @@ impl SimpleComponent for DownloadPage {
             dirty: false,
             flush: None,
             mirror_row: mirror_row.clone(),
+            content_download_mode_row: content_download_mode_row.clone(),
             skip_music_row: skip_music_row.clone(),
             max_connections_row: max_connections_row.clone(),
             max_active_files_row: max_active_files_row.clone(),
@@ -398,6 +429,10 @@ impl SimpleComponent for DownloadPage {
             }
             DownloadMsg::MirrorSelected(index) => {
                 self.download.mirror = mirror_from_index(index);
+                self.mark_dirty(&sender);
+            }
+            DownloadMsg::ContentDownloadModeSelected(index) => {
+                self.download.content_download_mode = content_download_mode_from_index(index);
                 self.mark_dirty(&sender);
             }
             DownloadMsg::SkipMusicChanged(active) => {
@@ -494,6 +529,10 @@ impl DownloadPage {
         self.syncing.set(true);
         self.mirror_row
             .set_selected(mirror_index(self.download.mirror));
+        self.content_download_mode_row
+            .set_selected(content_download_mode_index(
+                self.download.content_download_mode,
+            ));
         self.skip_music_row.set_active(self.download.skip_music);
         set_spin(
             &self.max_connections_row,
@@ -653,6 +692,20 @@ fn mirror_from_index(index: u32) -> MirrorPolicy {
         .unwrap_or(MirrorPolicy::OfficialFirst)
 }
 
+fn content_download_mode_index(mode: ContentDownloadMode) -> u32 {
+    match mode {
+        ContentDownloadMode::Confirm => 0,
+        ContentDownloadMode::NoConfirm => 1,
+    }
+}
+
+fn content_download_mode_from_index(index: u32) -> ContentDownloadMode {
+    CONTENT_DOWNLOAD_MODES
+        .get(index as usize)
+        .copied()
+        .unwrap_or(ContentDownloadMode::NoConfirm)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -665,6 +718,18 @@ mod tests {
         }
         // 配置里的非法下标回退到默认策略，而不是停在一个没有对应的选项上。
         assert_eq!(mirror_from_index(u32::MAX), MirrorPolicy::OfficialFirst);
+    }
+
+    #[test]
+    fn content_download_mode_selection_follows_the_mode_order() {
+        for (index, mode) in CONTENT_DOWNLOAD_MODES.into_iter().enumerate() {
+            assert_eq!(content_download_mode_index(mode), index as u32);
+            assert_eq!(content_download_mode_from_index(index as u32), mode);
+        }
+        assert_eq!(
+            content_download_mode_from_index(u32::MAX),
+            ContentDownloadMode::NoConfirm
+        );
     }
 
     #[test]

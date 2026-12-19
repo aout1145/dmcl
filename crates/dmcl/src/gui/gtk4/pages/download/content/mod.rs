@@ -31,6 +31,7 @@ use dmcl_content::{
 use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mirror::Source;
 
+use crate::config::ContentDownloadMode;
 use crate::gui::gtk4::app::page_host::{Page, PageInit, TabTitle};
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::widgets::content_list::{
@@ -40,6 +41,7 @@ use crate::gui::gtk4::widgets::online_icon::{IconCache, icon_cache};
 
 use detail::{DetailDialog, DetailInit, DetailOut};
 use pending::{PendingDialog, PendingInit, PendingMsg, PendingOut};
+use resolve::{ResolveDownloadInit, resolve_download_task};
 pub(crate) use resolve::{download_item, download_items, download_task};
 
 /// 搜索每页条数。
@@ -72,7 +74,9 @@ pub(crate) struct ContentDownloadArgs {
     pub game_version: Option<String>,
     /// 实例的加载器；仅模组页使用，作为默认检索条件并固定用于依赖解析与兼容性判断。
     pub loader: Option<Loader>,
-    /// 关闭标签前是否需要确认：有待下载项或正在解析依赖时置 true。
+    /// 内容下载方式：打开页面时由首选项确定，之后不随首选项变化。
+    pub mode: ContentDownloadMode,
+    /// 关闭前是否需要确认：仅「需要确认」模式下有待下载项或正在解析依赖时置 true。
     pub pending_dirty: Rc<Cell<bool>>,
 }
 
@@ -131,6 +135,7 @@ pub(crate) struct ContentDownloadPage {
     pending: Vec<ResolvedContent>,
     pending_busy: bool,
     pending_dirty: Rc<Cell<bool>>,
+    mode: ContentDownloadMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -457,7 +462,8 @@ impl SimpleComponent for ContentDownloadPage {
                 add_css_class: "suggested-action",
                 add_css_class: "dmcl-content-download-fab",
                 #[watch]
-                set_visible: !model.pending.is_empty() || model.pending_busy,
+                set_visible: model.mode == ContentDownloadMode::Confirm
+                    && (!model.pending.is_empty() || model.pending_busy),
                 connect_clicked[sender] => move |_| {
                     sender.input(ContentMsg::FabClicked);
                 },
@@ -480,6 +486,7 @@ impl SimpleComponent for ContentDownloadPage {
             kind,
             game_version,
             loader,
+            mode,
             pending_dirty,
         } = args;
         let window: gtk::Window = app_window.upcast();
@@ -674,6 +681,7 @@ impl SimpleComponent for ContentDownloadPage {
             pending: Vec::new(),
             pending_busy: false,
             pending_dirty,
+            mode,
         };
         model
             .tab
@@ -951,49 +959,81 @@ impl SimpleComponent for ContentDownloadPage {
                     summary,
                     version,
                     optional,
-                } => {
-                    if self.pending_busy {
-                        self.shell
-                            .page_toast(&self.page_toast, "正在解析依赖，请稍候");
-                        return;
-                    }
-                    self.pending_busy = true;
-                    self.sync_close_dirty();
-                    self.set_pending_dialog_loading(true);
-                    let providers = Arc::clone(&self.providers);
-                    let kind = self.kind;
-                    let install_dir = self.install_dir.clone();
-                    let game_version = self.instance_game_version.clone();
-                    let loader = self.instance_loader.clone();
-                    let mut pending = self.pending.clone();
-                    let previous_count = pending.len();
-                    let concurrency = self.config.read().download.max_connections.max(1);
-                    let sender = sender.clone();
-                    relm4::spawn(async move {
-                        let result: Result<(Vec<ResolvedContent>, usize), String> = async {
-                            add_with_dependencies(
-                                &providers,
-                                kind,
-                                &install_dir,
-                                game_version.as_deref(),
-                                loader.as_deref(),
-                                &mut pending,
-                                *summary,
-                                *version,
-                                &optional,
-                                concurrency,
-                            )
-                            .await
-                            .map_err(|err| format!("{err:#}"))?;
-                            let added = pending.len().saturating_sub(previous_count);
-                            Ok((pending, added))
+                } => match self.mode {
+                    ContentDownloadMode::NoConfirm => {
+                        let task_name = format!("下载 {}", summary.name);
+                        let (source, game, curseforge_api_key, concurrency) = self.download_setup();
+                        let graph = resolve_download_task(ResolveDownloadInit {
+                            providers: Arc::clone(&self.providers),
+                            kind: self.kind,
+                            install_dir: self.install_dir.clone(),
+                            game_version: self.instance_game_version.clone(),
+                            loader: self.instance_loader.clone(),
+                            summary: *summary,
+                            version: *version,
+                            optional,
+                            concurrency,
+                            source,
+                            curseforge_api_key,
+                            game,
+                            name: task_name.clone(),
+                        });
+                        match graph {
+                            Ok(graph) => {
+                                let _handle = self.shell.run(task_name, graph);
+                            }
+                            Err(err) => {
+                                self.shell.page_toast(
+                                    &self.page_toast,
+                                    &format!("无法提交下载：{err:#}"),
+                                );
+                            }
                         }
-                        .await;
-                        let _ = sender
-                            .input_sender()
-                            .send(ContentMsg::AddResolved { result });
-                    });
-                }
+                    }
+                    ContentDownloadMode::Confirm => {
+                        if self.pending_busy {
+                            self.shell
+                                .page_toast(&self.page_toast, "正在解析依赖，请稍候");
+                            return;
+                        }
+                        self.pending_busy = true;
+                        self.sync_close_dirty();
+                        self.set_pending_dialog_loading(true);
+                        let providers = Arc::clone(&self.providers);
+                        let kind = self.kind;
+                        let install_dir = self.install_dir.clone();
+                        let game_version = self.instance_game_version.clone();
+                        let loader = self.instance_loader.clone();
+                        let mut pending = self.pending.clone();
+                        let previous_count = pending.len();
+                        let concurrency = self.config.read().download.max_connections.max(1);
+                        let sender = sender.clone();
+                        relm4::spawn(async move {
+                            let result: Result<(Vec<ResolvedContent>, usize), String> = async {
+                                add_with_dependencies(
+                                    &providers,
+                                    kind,
+                                    &install_dir,
+                                    game_version.as_deref(),
+                                    loader.as_deref(),
+                                    &mut pending,
+                                    *summary,
+                                    *version,
+                                    &optional,
+                                    concurrency,
+                                )
+                                .await
+                                .map_err(|err| format!("{err:#}"))?;
+                                let added = pending.len().saturating_sub(previous_count);
+                                Ok((pending, added))
+                            }
+                            .await;
+                            let _ = sender
+                                .input_sender()
+                                .send(ContentMsg::AddResolved { result });
+                        });
+                    }
+                },
                 DetailOut::Closed => self.detail_dialog = None,
             },
             ContentMsg::AddResolved { result } => {
@@ -1265,8 +1305,10 @@ impl ContentDownloadPage {
     }
 
     fn sync_close_dirty(&self) {
-        self.pending_dirty
-            .set(!self.pending.is_empty() || self.pending_busy);
+        self.pending_dirty.set(
+            self.mode == ContentDownloadMode::Confirm
+                && (!self.pending.is_empty() || self.pending_busy),
+        );
     }
 
     fn set_pending_dialog_loading(&self, loading: bool) {
@@ -1275,18 +1317,22 @@ impl ContentDownloadPage {
         }
     }
 
+    fn download_setup(&self) -> (Source, dmcl_game::GameFilesOptions, Option<String>, usize) {
+        let config = self.config.read();
+        let source = config.download_source();
+        let game = config.game_files_options(source.clone());
+        let curseforge_api_key =
+            effective_api_key(config.download.curseforge_api_key()).map(str::to_owned);
+        let concurrency = config.download.max_connections.max(1);
+        (source, game, curseforge_api_key, concurrency)
+    }
+
+    /// 手动提交待下载列表：切到任务对话框并提示结果。
     fn submit_downloads(&mut self) {
         if self.pending.is_empty() {
             return;
         }
-        let (source, game, curseforge_api_key) = {
-            let config = self.config.read();
-            let source = config.download_source();
-            let game = config.game_files_options(source.clone());
-            let curseforge_api_key =
-                effective_api_key(config.download.curseforge_api_key()).map(str::to_owned);
-            (source, game, curseforge_api_key)
-        };
+        let (source, game, curseforge_api_key, _) = self.download_setup();
         let items = match download_items(
             &self.pending,
             &self.install_dir,

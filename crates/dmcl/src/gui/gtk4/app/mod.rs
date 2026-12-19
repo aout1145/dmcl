@@ -84,6 +84,27 @@ enum AppMsg {
     CloseRequested,
 }
 
+/// 弹出放弃确认框，并把用户是否选择放弃交给回调。
+fn confirm_discard(
+    window: &impl IsA<gtk::Widget>,
+    heading: &str,
+    body: &str,
+    discard_label: &str,
+    on_response: impl Fn(bool) + 'static,
+) {
+    let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+    dialog.add_response("cancel", "取消");
+    dialog.add_response("discard", discard_label);
+    dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |dialog, response| {
+        on_response(response == "discard");
+        dialog.close();
+    });
+    dialog.present(Some(window));
+}
+
 /// 关闭标签前弹出确认框；确认丢弃后完成关闭。
 fn confirm_close(
     view: &adw::TabView,
@@ -93,19 +114,11 @@ fn confirm_close(
     body: &str,
     discard_label: &str,
 ) {
-    let dialog = adw::AlertDialog::new(Some(heading), Some(body));
-    dialog.add_response("cancel", "取消");
-    dialog.add_response("discard", discard_label);
-    dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-    dialog.set_default_response(Some("cancel"));
-    dialog.set_close_response("cancel");
     let view = view.clone();
     let page = page.clone();
-    dialog.connect_response(None, move |dialog, response| {
-        view.close_page_finish(&page, response == "discard");
-        dialog.close();
+    confirm_discard(window, heading, body, discard_label, move |discard| {
+        view.close_page_finish(&page, discard);
     });
-    dialog.present(Some(window));
 }
 
 /// 一个 root 的常驻主页。`name` 是创建时的 root 名字，用来和配置对齐。
@@ -458,14 +471,37 @@ impl SimpleComponent for AppModel {
                 self.preferences.close(&page);
                 self.sync_header_homes();
             }
-            AppMsg::CloseRequested => {
-                let _ = self.tasks.send(TaskMsg::CloseMain);
-            }
+            AppMsg::CloseRequested => self.request_close_main(),
         }
     }
 }
 
 impl AppModel {
+    /// 关闭主窗口：有待放弃的「需要确认」内容页时先确认，再进入任务退出流程。
+    fn request_close_main(&self) {
+        let pending = self
+            .content_tabs
+            .borrow()
+            .values()
+            .any(|entry| entry.pending_dirty.get());
+        if !pending {
+            let _ = self.tasks.send(TaskMsg::CloseMain);
+            return;
+        }
+        let tasks = self.tasks.clone();
+        confirm_discard(
+            &self.window,
+            "放弃待下载内容？",
+            "关闭主窗口会丢失待下载的内容",
+            "放弃",
+            move |discard| {
+                if discard {
+                    let _ = tasks.send(TaskMsg::CloseMain);
+                }
+            },
+        );
+    }
+
     /// 保存窗口宽高与最大化状态，写入完成后才销毁窗口。
     fn save_window_state_and_quit(&self) {
         let (width, height) = self.window.default_size();
@@ -687,6 +723,7 @@ impl AppModel {
                     );
                     self.tab_view.set_selected_page(&tab);
                 } else {
+                    let mode = self.config.read().download.content_download_mode;
                     let pending_dirty = Rc::new(Cell::new(false));
                     let page = self.page_host.open_page::<ContentDownloadPage>((
                         self.shell.clone(),
@@ -697,6 +734,7 @@ impl AppModel {
                             kind,
                             game_version,
                             loader,
+                            mode,
                             pending_dirty: Rc::clone(&pending_dirty),
                         },
                     ));

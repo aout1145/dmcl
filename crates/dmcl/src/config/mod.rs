@@ -34,7 +34,7 @@
 //!   },
 //!   "minecraft_root": "官方启动器",
 //!   "download": { "max_connections": 64, "skip_music": false, "java": "autoselect",
-//!                 "curseforge_api_key": null, … },
+//!                 "curseforge_api_key": null, "content_download_mode": "no-confirm", … },
 //!   "gtk4": { "theme": "system", "accent": "system", "font_scale": 100,
 //!             "renderer": "auto", "window_width": 960, "window_height": 640,
 //!             "window_maximized": false }
@@ -56,7 +56,7 @@ mod root;
 
 pub use account::AccountConfig;
 pub(crate) use account::{KeyringTokenStore, unique_account_name};
-pub use download::DownloadConfig;
+pub use download::{ContentDownloadMode, DownloadConfig};
 pub use gtk4::{FONT_SCALE_MAX, FONT_SCALE_MIN, Gtk4Accent, Gtk4Config, Gtk4Renderer, Gtk4Theme};
 pub use instance::{
     clear_instance_category, instance_config_path, read_instance_category,
