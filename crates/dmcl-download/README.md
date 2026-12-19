@@ -11,7 +11,7 @@
 
 ```text
 task.rs     DownloadContext / 单文件任务：预检、分块、重试、进度、信号量
-item.rs     DownloadItem：固定候选列表或「一个地址 + 镜像」、目标路径、校验值、大小、显示名
+item.rs     DownloadItem：固定候选列表或「一个地址 + 镜像」、目标路径、校验值、大小、显示名、附加请求头
 options.rs  DownloadOptions；默认 User-Agent 复用 dmcl-mirror
 hash.rs     Checksum / HashAlgorithm，以及 file_ok / files_ok / files_ok_with
 ```
@@ -23,6 +23,12 @@ hash.rs     Checksum / HashAlgorithm，以及 file_ok / files_ok / files_ok_with
 - **三层并发预算**：文件、HTTP 连接 / 分块、预检 / 校验分别受限，由共享的
   `DownloadContext` 统一分配，安装与启动图里的多次下载复用同一份预算和进度。
 - **大文件分块**：已知大小且超过阈值时分块下载，不支持 Range 时自动退回单连接。
+- **分块按需解析重定向**：先发 `Range` 探测；被入口以 4xx 拒绝（限流和超时除外）时，
+  再不带 `Range` 跟随重定向拿到最终地址并重新探测；最终地址没变或仍被拒绝时退回单连接。
+  这样既避免重定向入口（例如 CurseForge 的 `edge.forgecdn.net`）拒绝带 `Range` 的请求，
+  普通源也没有额外请求。
+- **附加请求头**：`DownloadItem::with_header` 可为平台文件下载附加请求头（例如 CurseForge
+  的 `x-api-key`），候选地址与重定向后的请求都会携带。
 - **完整性优先**：先写临时文件，校验通过才改名；失败删掉半成品并重试。
 - **候选地址轮换**：每个下载项带一串候选地址，重试时轮换，全部失败才让节点失败。限流给出
   的等待很短就等完继续用同一个源，等待长或遇到其它错误就换下一个源；换走的源在冷却结束前

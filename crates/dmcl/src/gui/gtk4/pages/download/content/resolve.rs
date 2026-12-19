@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use dmcl_content::{Channel, ResolvedContent, VersionSummary, is_compatible};
+use dmcl_content::{Channel, ProviderId, ResolvedContent, VersionSummary, is_compatible};
 use dmcl_download::{Checksum, DownloadItem};
 use dmcl_game::GameFilesOptions;
 use dmcl_task::{TaskGraph, TaskGraphBuilder, task_fn};
@@ -14,6 +14,7 @@ pub(crate) fn download_items(
     items: &[ResolvedContent],
     install_dir: &Path,
     source: &dmcl_mirror::Source,
+    curseforge_api_key: Option<&str>,
 ) -> Result<Vec<DownloadItem>> {
     let mut out = Vec::with_capacity(items.len());
     let mut paths = HashSet::new();
@@ -31,7 +32,7 @@ pub(crate) fn download_items(
                 save_to.display()
             );
         }
-        out.push(download_item(item, save_to, source)?);
+        out.push(download_item(item, save_to, source, curseforge_api_key)?);
     }
     Ok(out)
 }
@@ -41,6 +42,7 @@ pub(crate) fn download_item(
     item: &ResolvedContent,
     save_to: PathBuf,
     source: &dmcl_mirror::Source,
+    curseforge_api_key: Option<&str>,
 ) -> Result<DownloadItem> {
     let file = item
         .version
@@ -56,7 +58,7 @@ pub(crate) fn download_item(
         .map(Checksum::sha512)
         .or_else(|| file.sha1.as_deref().map(Checksum::sha1));
     let size = (file.size > 0).then_some(file.size);
-    Ok(DownloadItem::from_source(url, save_to, source)
+    let mut download = DownloadItem::from_source(url, save_to, source)
         .with_checksum(checksum)
         .with_size(size)
         .named(format!(
@@ -67,7 +69,13 @@ pub(crate) fn download_item(
                 .as_deref()
                 .filter(|version| !version.trim().is_empty())
                 .unwrap_or(&item.version.display_name)
-        )))
+        ));
+    if item.summary.project.provider == ProviderId::CurseForge
+        && let Some(api_key) = curseforge_api_key
+    {
+        download = download.with_header("x-api-key", api_key)?;
+    }
+    Ok(download)
 }
 
 fn safe_file_name(filename: &str) -> Result<&str> {
@@ -336,14 +344,30 @@ mod tests {
             &[item("a.jar", Some("https://example.com/a.jar"))],
             &dir,
             &source,
+            None,
         )
         .unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].save_to, dir.join("a.jar"));
         assert!(items[0].checksum.is_some());
+        assert!(items[0].headers.is_empty());
 
-        assert!(download_items(&[item("../a.jar", Some("https://e/a"))], &dir, &source).is_err());
-        assert!(download_items(&[item("a.jar", None)], &dir, &source).is_err());
+        let mut curseforge = item("cf.jar", Some("https://edge.forgecdn.net/files/1/2/cf.jar"));
+        curseforge.summary.project = ProjectRef::new(ProviderId::CurseForge, "7");
+        curseforge.version.project = curseforge.summary.project.clone();
+        let items = download_items(&[curseforge], &dir, &source, Some("secret-key")).unwrap();
+        assert_eq!(items[0].headers.get("x-api-key").unwrap(), "secret-key");
+
+        assert!(
+            download_items(
+                &[item("../a.jar", Some("https://e/a"))],
+                &dir,
+                &source,
+                None
+            )
+            .is_err()
+        );
+        assert!(download_items(&[item("a.jar", None)], &dir, &source, None).is_err());
         assert!(
             download_items(
                 &[
@@ -352,6 +376,7 @@ mod tests {
                 ],
                 &dir,
                 &source,
+                None,
             )
             .is_err()
         );

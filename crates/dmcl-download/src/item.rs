@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
+use anyhow::{Context, Result};
 use dmcl_mirror::Source;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::hash::Checksum;
 
@@ -22,6 +24,10 @@ pub struct DownloadItem {
     pub size: Option<u64>,
     /// 进度里显示的名字，默认取文件名。
     pub name: String,
+    /// 附加请求头（例如 CurseForge 文件下载的 `x-api-key`）。
+    ///
+    /// 所有候选地址以及重定向后的请求都会携带。
+    pub headers: HeaderMap,
 }
 
 impl DownloadItem {
@@ -38,6 +44,7 @@ impl DownloadItem {
             checksum: None,
             size: None,
             name,
+            headers: HeaderMap::new(),
         }
     }
 
@@ -80,6 +87,16 @@ impl DownloadItem {
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
+    }
+
+    /// 加一个请求头；名字或值不合法时报错。
+    pub fn with_header(mut self, name: &str, value: &str) -> Result<Self> {
+        let header_name = HeaderName::from_bytes(name.as_bytes())
+            .with_context(|| format!("请求头名字不合法：{name}"))?;
+        let header_value =
+            HeaderValue::from_str(value).with_context(|| format!("请求头 {name} 的值不合法"))?;
+        self.headers.insert(header_name, header_value);
+        Ok(self)
     }
 
     /// 临时文件路径：全部下载并校验通过之后才改名成 [`DownloadItem::save_to`]。

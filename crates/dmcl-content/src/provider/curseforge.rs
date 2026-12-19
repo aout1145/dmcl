@@ -51,6 +51,14 @@ const SORTS: [(&str, &str); 5] = [
 /// [`CurseForge`] 加进 [`crate::Providers`]。
 pub const CURSEFORGE_API_KEY: Option<&str> = option_env!("DMCL_CURSEFORGE_API_KEY");
 
+/// 取有效的 CurseForge API key：配置值（去掉首尾空白后非空）优先，否则回退到内置值。
+pub fn effective_api_key(configured: Option<&str>) -> Option<&str> {
+    configured
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .or(CURSEFORGE_API_KEY)
+}
+
 pub struct CurseForge {
     source: Source,
     api_key: String,
@@ -1098,6 +1106,13 @@ mod tests {
             serde_json::from_str(r#"{"gameVersion":"1.21.1","modLoader":6}"#).unwrap();
         assert_eq!(index.game_version.as_deref(), Some("1.21.1"));
         assert_eq!(index.mod_loader, Some(6));
+    }
+
+    #[test]
+    fn configured_api_key_overrides_embedded_key_and_blank_falls_back() {
+        assert_eq!(effective_api_key(Some("  custom  ")), Some("custom"));
+        assert_eq!(effective_api_key(Some("   ")), CURSEFORGE_API_KEY);
+        assert_eq!(effective_api_key(None), CURSEFORGE_API_KEY);
     }
 
     #[test]

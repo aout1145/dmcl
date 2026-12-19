@@ -35,7 +35,8 @@ src/
   `SearchQuery::sort` 传排序 id。Modrinth 提供相关度（默认）/ 下载量 / 最近更新 / 最新发布，
   CurseForge 提供热门（默认）/ 精选 / 最近更新 / 名称 / 下载量。
 - CurseForge 需要 API key：编译时读取 `DMCL_CURSEFORGE_API_KEY` 作为内置值，调用方也可以
-  传入自定义 key；没有可用的 key 时不应把 CurseForge 注册进 `Providers`。识别用 Murmur2
+  传入自定义 key；没有可用的 key 时不应把 CurseForge 注册进 `Providers`。API 请求和文件
+  下载（`x-api-key`）共用同一个 key，下载请求头由调用方附加到下载项。识别用 Murmur2
   指纹（去掉空白字节、seed 1，按 u32 的小写十六进制与平台交换）。
 - 各平台在自己的实现里维护加载器 id 到展示名的映射（统一小写，未知 id 回退原文）；
   本地 `Loader` 枚举到 `LoaderTag` 的转换由 `provider/mod.rs` 的 `From<Loader>` 完成，

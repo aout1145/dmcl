@@ -16,11 +16,27 @@ use tokio::net::{TcpListener, TcpStream};
 // 本地 HTTP 服务器
 // ---------------------------------------------------------------------------
 
+/// 记录一次请求的关键信息，用于验证重定向与请求头。
+#[derive(Debug, Clone)]
+struct SeenRequest {
+    host: String,
+    range: Option<String>,
+    api_key: Option<String>,
+}
+
+/// 测试服务器的重定向入口配置：带 Range 的请求返回 404；其余请求在配置了
+/// `to_host` 时 302 到同端口的另一 host，否则按普通文件响应。
+struct ServerRedirect {
+    from_host: String,
+    to_host: Option<String>,
+}
+
 struct TestServer {
     addr: SocketAddr,
     active: Arc<AtomicUsize>,
     max_active: Arc<AtomicUsize>,
     requests: Arc<AtomicUsize>,
+    seen: Arc<Mutex<Vec<SeenRequest>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -32,28 +48,73 @@ impl Drop for TestServer {
 
 impl TestServer {
     async fn start(files: HashMap<String, Vec<u8>>, delay: Duration) -> Self {
+        Self::start_with(files, delay, None).await
+    }
+
+    async fn start_with_redirect(
+        files: HashMap<String, Vec<u8>>,
+        delay: Duration,
+        from_host: &str,
+        to_host: &str,
+    ) -> Self {
+        Self::start_with(
+            files,
+            delay,
+            Some(ServerRedirect {
+                from_host: from_host.to_string(),
+                to_host: Some(to_host.to_string()),
+            }),
+        )
+        .await
+    }
+
+    async fn start_with_range_rejection(
+        files: HashMap<String, Vec<u8>>,
+        delay: Duration,
+        host: &str,
+    ) -> Self {
+        Self::start_with(
+            files,
+            delay,
+            Some(ServerRedirect {
+                from_host: host.to_string(),
+                to_host: None,
+            }),
+        )
+        .await
+    }
+
+    async fn start_with(
+        files: HashMap<String, Vec<u8>>,
+        delay: Duration,
+        redirect: Option<ServerRedirect>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let files = Arc::new(files);
         let active = Arc::new(AtomicUsize::new(0));
         let max_active = Arc::new(AtomicUsize::new(0));
         let requests = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::new(ServerState {
+            addr,
+            files: Arc::new(files),
+            redirect: Arc::new(redirect),
+            delay,
+            active: active.clone(),
+            max_active: max_active.clone(),
+            requests: requests.clone(),
+            seen: seen.clone(),
+        });
 
         let task = {
-            let active = active.clone();
-            let max_active = max_active.clone();
-            let requests = requests.clone();
             tokio::spawn(async move {
                 loop {
                     let Ok((stream, _)) = listener.accept().await else {
                         break;
                     };
-                    let files = files.clone();
-                    let active = active.clone();
-                    let max_active = max_active.clone();
-                    let requests = requests.clone();
+                    let state = state.clone();
                     tokio::spawn(async move {
-                        serve(stream, files, active, max_active, requests, delay).await;
+                        serve(stream, state).await;
                     });
                 }
             })
@@ -64,6 +125,7 @@ impl TestServer {
             active,
             max_active,
             requests,
+            seen,
             task,
         }
     }
@@ -72,12 +134,20 @@ impl TestServer {
         format!("http://{}{path}", self.addr)
     }
 
+    fn url_for(&self, host: &str, path: &str) -> String {
+        format!("http://{host}:{}{path}", self.addr.port())
+    }
+
     fn max_active(&self) -> usize {
         self.max_active.load(Ordering::SeqCst)
     }
 
     fn requests(&self) -> usize {
         self.requests.load(Ordering::SeqCst)
+    }
+
+    fn seen(&self) -> Vec<SeenRequest> {
+        self.seen.lock().unwrap().clone()
     }
 
     #[allow(dead_code)]
@@ -180,23 +250,27 @@ fn http_response(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8>
     response
 }
 
-async fn serve(
-    mut stream: TcpStream,
+struct ServerState {
+    addr: SocketAddr,
     files: Arc<HashMap<String, Vec<u8>>>,
+    redirect: Arc<Option<ServerRedirect>>,
+    delay: Duration,
     active: Arc<AtomicUsize>,
     max_active: Arc<AtomicUsize>,
     requests: Arc<AtomicUsize>,
-    delay: Duration,
-) {
+    seen: Arc<Mutex<Vec<SeenRequest>>>,
+}
+
+async fn serve(mut stream: TcpStream, state: Arc<ServerState>) {
     let Some((buffer, header_end)) = read_request(&mut stream).await else {
         return;
     };
 
-    requests.fetch_add(1, Ordering::SeqCst);
-    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
-    max_active.fetch_max(current, Ordering::SeqCst);
-    if !delay.is_zero() {
-        tokio::time::sleep(delay).await;
+    state.requests.fetch_add(1, Ordering::SeqCst);
+    let current = state.active.fetch_add(1, Ordering::SeqCst) + 1;
+    state.max_active.fetch_max(current, Ordering::SeqCst);
+    if !state.delay.is_zero() {
+        tokio::time::sleep(state.delay).await;
     }
 
     let request = String::from_utf8_lossy(&buffer[..header_end]);
@@ -205,49 +279,83 @@ async fn serve(
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .unwrap_or("/");
-    let range = request.lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        if name.eq_ignore_ascii_case("range") {
-            Some(value.trim().to_string())
-        } else {
-            None
+    let mut host = String::new();
+    let mut range = None;
+    let mut api_key = None;
+    for line in request.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "host" => host = value.to_string(),
+            "range" => range = Some(value.to_string()),
+            "x-api-key" => api_key = Some(value.to_string()),
+            _ => {}
         }
+    }
+    state.seen.lock().unwrap().push(SeenRequest {
+        host: host.clone(),
+        range: range.clone(),
+        api_key,
     });
 
-    let response = match files.get(path) {
-        None => {
-            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+    let redirect_response = state.redirect.as_ref().as_ref().and_then(|redirect| {
+        if !host.starts_with(&redirect.from_host) {
+            return None;
         }
-        Some(body) => match range
-            .as_deref()
-            .and_then(|range| parse_range(range, body.len()))
-        {
-            Some((start, end)) => {
-                let slice = &body[start..=end];
-                let mut response = format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
-                    slice.len(),
-                    body.len()
-                )
-                .into_bytes();
-                response.extend_from_slice(slice);
-                response
-            }
+        if range.is_some() {
+            return Some(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec(),
+            );
+        }
+        redirect.to_host.as_ref().map(|to_host| {
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{to_host}:{}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                state.addr.port()
+            )
+            .into_bytes()
+        })
+    });
+    let response = match redirect_response {
+        Some(response) => response,
+        None => match state.files.get(path) {
             None => {
-                let mut response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
-                    body.len()
-                )
-                .into_bytes();
-                response.extend_from_slice(body);
-                response
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
             }
+            Some(body) => range_response(body, range.as_deref()),
         },
     };
 
     let _ = stream.write_all(&response).await;
     let _ = stream.flush().await;
-    active.fetch_sub(1, Ordering::SeqCst);
+    state.active.fetch_sub(1, Ordering::SeqCst);
+}
+
+fn range_response(body: &[u8], range: Option<&str>) -> Vec<u8> {
+    match range.and_then(|range| parse_range(range, body.len())) {
+        Some((start, end)) => {
+            let slice = &body[start..=end];
+            let mut response = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                slice.len(),
+                body.len()
+            )
+            .into_bytes();
+            response.extend_from_slice(slice);
+            response
+        }
+        None => {
+            let mut response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            response.extend_from_slice(body);
+            response
+        }
+    }
 }
 
 fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -290,6 +398,14 @@ async fn run_items(
     options: DownloadOptions,
     items: Vec<DownloadItem>,
 ) -> (ProgressHandle, anyhow::Result<Arc<()>>, Vec<TaskEvent>) {
+    run_items_with_client(reqwest::Client::new(), options, items).await
+}
+
+async fn run_items_with_client(
+    client: reqwest::Client,
+    options: DownloadOptions,
+    items: Vec<DownloadItem>,
+) -> (ProgressHandle, anyhow::Result<Arc<()>>, Vec<TaskEvent>) {
     let mut builder = TaskGraphBuilder::new("下载");
     let step = builder.step("下载");
     let sink = builder.add(
@@ -297,11 +413,11 @@ async fn run_items(
         "准备下载",
         (),
         task_fn(move |_: (), ctx| {
+            let client = client.clone();
             let options = options.clone();
             let items = items.clone();
             async move {
-                let downloads =
-                    DownloadContext::new(reqwest::Client::new(), options, ctx.progress_handle());
+                let downloads = DownloadContext::new(client, options, ctx.progress_handle());
                 downloads.prepare(&ctx, step, items).await.map(|_| ())
             }
         }),
@@ -775,4 +891,142 @@ async fn tasks_blocked_on_a_semaphore_are_marked_failed_when_cancelled() {
         .unwrap()
         .unwrap_err();
     assert!(format!("{error:#}").contains("取消"), "{error:#}");
+}
+
+#[tokio::test]
+async fn range_rejection_resolves_redirect_and_forwards_api_key() {
+    let dir = work_dir("redirect-before-range");
+    let body = vec![0x5au8; 10_000];
+    let path = "/files/1/2/mod.jar";
+    let server = TestServer::start_with_redirect(
+        HashMap::from([(path.to_string(), body.clone())]),
+        Duration::ZERO,
+        "redirect.example",
+        "cdn.example",
+    )
+    .await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .resolve("redirect.example", server.addr)
+        .resolve("cdn.example", server.addr)
+        .build()
+        .unwrap();
+
+    let item = DownloadItem::new(
+        [server.url_for("redirect.example", path)],
+        dir.join("mod.jar"),
+    )
+    .with_header("x-api-key", "secret-key")
+    .unwrap()
+    .with_size(Some(body.len() as u64))
+    .with_sha1(Some(hash_bytes(HashAlgorithm::Sha1, &body)));
+    let options = DownloadOptions::default()
+        .with_chunking(1024, 4096)
+        .with_max_retries(0);
+
+    let (_, result, _) = run_items_with_client(client, options, vec![item]).await;
+    result.unwrap();
+
+    assert_eq!(std::fs::read(dir.join("mod.jar")).unwrap(), body);
+
+    let seen = server.seen();
+    let redirect: Vec<_> = seen
+        .iter()
+        .filter(|request| request.host.starts_with("redirect.example"))
+        .collect();
+    assert_eq!(
+        redirect.len(),
+        2,
+        "入口应收到一次 Range 探测和一次重定向解析：{seen:?}"
+    );
+    assert_eq!(redirect[0].range.as_deref(), Some("bytes=0-0"));
+    assert!(redirect[1].range.is_none(), "{seen:?}");
+    assert!(
+        seen.iter()
+            .filter(|request| request.host.starts_with("cdn.example"))
+            .any(|request| request.range.as_deref() == Some("bytes=0-0")),
+        "最终文件地址应探测 Range：{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .all(|request| request.api_key.as_deref() == Some("secret-key")),
+        "重定向前后都应携带 x-api-key：{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn range_rejection_without_redirect_falls_back_to_single_connection() {
+    let dir = work_dir("range-rejected-single");
+    let body = vec![0x3cu8; 10_000];
+    let path = "/files/1/2/mod.jar";
+    let server = TestServer::start_with_range_rejection(
+        HashMap::from([(path.to_string(), body.clone())]),
+        Duration::ZERO,
+        "download.example",
+    )
+    .await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .resolve("download.example", server.addr)
+        .build()
+        .unwrap();
+
+    let item = DownloadItem::new(
+        [server.url_for("download.example", path)],
+        dir.join("mod.jar"),
+    )
+    .with_header("x-api-key", "secret-key")
+    .unwrap()
+    .with_size(Some(body.len() as u64))
+    .with_sha1(Some(hash_bytes(HashAlgorithm::Sha1, &body)));
+    let options = DownloadOptions::default()
+        .with_chunking(1024, 4096)
+        .with_max_retries(0);
+
+    let (_, result, _) = run_items_with_client(client, options, vec![item]).await;
+    result.unwrap();
+
+    assert_eq!(std::fs::read(dir.join("mod.jar")).unwrap(), body);
+
+    let seen = server.seen();
+    assert_eq!(
+        seen.len(),
+        3,
+        "Range 探测 + 确认不重定向 + 单连接下载：{seen:?}"
+    );
+    assert_eq!(seen[0].range.as_deref(), Some("bytes=0-0"));
+    assert!(seen[1].range.is_none(), "{seen:?}");
+    assert!(seen[2].range.is_none(), "{seen:?}");
+    assert!(
+        seen.iter()
+            .all(|request| request.api_key.as_deref() == Some("secret-key")),
+        "回退单连接后仍应携带 x-api-key：{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn single_connection_download_forwards_headers() {
+    let dir = work_dir("single-headers");
+    let body = b"small file".to_vec();
+    let server = TestServer::start(
+        HashMap::from([("/a".to_string(), body.clone())]),
+        Duration::ZERO,
+    )
+    .await;
+
+    let item = DownloadItem::new([server.url("/a")], dir.join("a.bin"))
+        .with_header("x-api-key", "secret-key")
+        .unwrap()
+        .with_size(Some(body.len() as u64));
+    let options = DownloadOptions::default()
+        .without_chunking()
+        .with_max_retries(0);
+
+    let (_, result, _) = run_items(options, vec![item]).await;
+    result.unwrap();
+
+    assert_eq!(std::fs::read(dir.join("a.bin")).unwrap(), body);
+    let seen = server.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].api_key.as_deref(), Some("secret-key"));
 }

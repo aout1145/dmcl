@@ -321,13 +321,14 @@ pub(crate) fn download_items(
     plan: &UpgradePlan,
     targets: Vec<PathBuf>,
     source: &Source,
+    curseforge_api_key: Option<&str>,
 ) -> Result<Vec<DownloadItem>> {
     if targets.len() != plan.pending.len() {
         bail!("升级目标数量与待下载项不一致");
     }
     let mut out = Vec::with_capacity(targets.len());
     for (item, save_to) in plan.pending.iter().zip(targets) {
-        out.push(download_item(item, save_to, source)?);
+        out.push(download_item(item, save_to, source, curseforge_api_key)?);
     }
     Ok(out)
 }
@@ -685,7 +686,7 @@ mod tests {
         );
 
         let targets = plan.download_targets(&install_dir).unwrap();
-        let items = download_items(&plan, targets, &source).unwrap();
+        let items = download_items(&plan, targets, &source, None).unwrap();
 
         assert_eq!(items[0].save_to, root_path);
         assert_eq!(items[1].save_to, install_dir.join("dep-1.0.jar"));

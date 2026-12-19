@@ -88,7 +88,7 @@ dmcl ───────────► 全部
 | `dmcl-mirror`   | `FetchOptions`（UA、重试、退避、超时）、调用方构造的 `MirrorSet`                       |
 | `dmcl-mcmeta`   | `MirrorSet`（MC 根表）、`MirrorPolicy`；取数入口是 `McMetaSource` trait                 |
 | `dmcl-mcpatch`  | 无（纯文档与路径操作）                                                                |
-| `dmcl-download` | `DownloadOptions`（并发、分块、重试、UA 等）                                          |
+| `dmcl-download` | `DownloadOptions`（并发、分块、重试、UA 等）、`DownloadItem`（地址、校验、附加请求头） |
 | `dmcl-game`     | `GameFilesOptions`（下载源、下载策略、是否跳过音乐）                                  |
 | `dmcl-java`     | `JavaResolver`（选 Java）、`JavaRuntimeOptions` + `JreInstallRequest`（装 JRE）       |
 | `dmcl-lwjgl2-ime-fix` | 无（构建时按固定 release 取 installer jar）                                  |

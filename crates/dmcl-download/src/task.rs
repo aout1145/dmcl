@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use path_clean::PathClean;
+use reqwest::header::HeaderMap;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use tokio::task::JoinSet;
@@ -237,11 +238,15 @@ impl DownloadContext {
         // file 许可覆盖网络 + 写 `.part`，不覆盖最终哈希校验。
         let file_permit = acquire(&self.file_semaphore, ctx).await?;
 
-        // 已知大小且足够大 → 先探测服务器是否支持 Range，再决定分块还是单连接
+        // 已知大小且足够大 → 先探测 Range；入口拒绝带 Range 的请求时，再不带 Range
+        // 解析重定向拿到最终地址并重试探测，最后决定分块还是单连接。
+        let mut download_url = url.to_string();
         let chunked_total = match item.size {
             Some(size) if self.options.should_chunk(size) => {
                 let _connection = acquire(&self.connection_semaphore, ctx).await?;
-                probe_range(&self.client, url, ctx).await?
+                let probe = probe_range(&self.client, &download_url, &item.headers, ctx).await?;
+                download_url = probe.url;
+                probe.total
             }
             _ => None,
         };
@@ -249,9 +254,13 @@ impl DownloadContext {
         let bytes = match chunked_total {
             Some(actual) => {
                 total.observe(actual);
-                self.chunked(url, &part, actual, recorder, ctx).await?
+                self.chunked(&download_url, &part, actual, &item.headers, recorder, ctx)
+                    .await?
             }
-            None => self.single(url, &part, recorder, total, ctx).await?,
+            None => {
+                self.single(&download_url, &part, &item.headers, recorder, total, ctx)
+                    .await?
+            }
         };
 
         // 网络阶段结束：先释放 file，再进入 CPU 校验。
@@ -289,12 +298,14 @@ impl DownloadContext {
         &self,
         url: &str,
         part: &Path,
+        headers: &HeaderMap,
         recorder: &Recorder,
         total: &TotalContribution,
         ctx: &TaskContext,
     ) -> Result<u64> {
         let _connection = acquire(&self.connection_semaphore, ctx).await?;
-        let mut response = ensure_success(send_get(&self.client, url, None, ctx).await?, url)?;
+        let mut response =
+            ensure_success(send_get(&self.client, url, None, headers, ctx).await?, url)?;
         if let Some(actual) = response.content_length() {
             total.observe(actual);
         }
@@ -315,6 +326,7 @@ impl DownloadContext {
         url: &str,
         part: &Path,
         size: u64,
+        headers: &HeaderMap,
         recorder: &Recorder,
         ctx: &TaskContext,
     ) -> Result<u64> {
@@ -336,6 +348,7 @@ impl DownloadContext {
             let request = ChunkRequest {
                 client: self.client.clone(),
                 url: url.to_string(),
+                headers: headers.clone(),
                 start,
                 end,
                 part: part.to_path_buf(),
@@ -407,6 +420,7 @@ fn handle_chunk(
 struct ChunkRequest {
     client: reqwest::Client,
     url: String,
+    headers: HeaderMap,
     start: u64,
     end: u64,
     part: PathBuf,
@@ -419,7 +433,14 @@ impl ChunkRequest {
     async fn run(self, _permit: OwnedSemaphorePermit) -> Result<u64> {
         let range = format!("bytes={}-{}", self.start, self.end);
         let mut response = ensure_success(
-            send_get(&self.client, &self.url, Some(&range), &self.ctx).await?,
+            send_get(
+                &self.client,
+                &self.url,
+                Some(&range),
+                &self.headers,
+                &self.ctx,
+            )
+            .await?,
             &self.url,
         )?;
         if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
@@ -452,14 +473,28 @@ impl ChunkRequest {
     }
 }
 
+/// 不带 `Range` 跟随重定向，返回最终文件地址。
+///
+/// 只在 Range 探测被入口拒绝时用作回退；响应体在函数返回时直接丢弃。
+async fn resolve_redirect(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &HeaderMap,
+    ctx: &TaskContext,
+) -> Result<String> {
+    let response = ensure_success(send_get(client, url, None, headers, ctx).await?, url)?;
+    Ok(response.url().to_string())
+}
+
 /// 发一个 GET 请求，等待响应头也有时限（防止服务器 accept 之后僵住不回包）。
 async fn send_get(
     client: &reqwest::Client,
     url: &str,
     range: Option<&str>,
+    headers: &HeaderMap,
     ctx: &TaskContext,
 ) -> Result<reqwest::Response> {
-    let mut request = client.get(url);
+    let mut request = client.get(url).headers(headers.clone());
     if let Some(range) = range {
         request = request.header(reqwest::header::RANGE, range);
     }
@@ -485,27 +520,81 @@ async fn next_chunk(
     }
 }
 
-/// 探测服务器是否支持 Range，返回资源总大小。
+/// 探测服务器是否支持 Range，返回跟随重定向后的最终地址与资源总大小。
 ///
-/// 只发一个 `bytes=0-0` 的请求；不支持（不是 206、或没有 `Content-Range`）时返回
-/// `None`，调用者就退回单连接下载。
+/// 先发一个 `bytes=0-0` 的请求；被入口以 4xx 拒绝（限流和超时除外）时，再不带
+/// `Range` 跟随重定向解析最终地址并重新探测。不带 `Range` 的请求已经成功，说明文件
+/// 存在；若最终地址没有变化，或重试探测仍被同样拒绝，就按不支持 Range 返回大小为
+/// `None`，由调用者退回单连接下载。
+///
+/// 不是 206 或没有 `Content-Range` 时大小也为 `None`。
 async fn probe_range(
     client: &reqwest::Client,
     url: &str,
+    headers: &HeaderMap,
     ctx: &TaskContext,
-) -> Result<Option<u64>> {
-    let response = ensure_success(send_get(client, url, Some("bytes=0-0"), ctx).await?, url)?;
-    if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-        return Ok(None);
+) -> Result<RangeProbe> {
+    match probe_range_once(client, url, headers, ctx).await {
+        Ok(probe) => Ok(probe),
+        Err(error) if range_probe_can_fall_back(&error) => {
+            let resolved = resolve_redirect(client, url, headers, ctx).await?;
+            if resolved == url {
+                return Ok(RangeProbe {
+                    url: resolved,
+                    total: None,
+                });
+            }
+            match probe_range_once(client, &resolved, headers, ctx).await {
+                Ok(probe) => Ok(probe),
+                Err(error) if range_probe_can_fall_back(&error) => Ok(RangeProbe {
+                    url: resolved,
+                    total: None,
+                }),
+                Err(error) => Err(error),
+            }
+        }
+        Err(error) => Err(error),
     }
-    let Some(header) = response
+}
+
+async fn probe_range_once(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &HeaderMap,
+    ctx: &TaskContext,
+) -> Result<RangeProbe> {
+    let response = ensure_success(
+        send_get(client, url, Some("bytes=0-0"), headers, ctx).await?,
+        url,
+    )?;
+    let url = response.url().to_string();
+    if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Ok(RangeProbe { url, total: None });
+    }
+    let total = response
         .headers()
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|header| header.to_str().ok())
-    else {
-        return Ok(None);
-    };
-    Ok(parse_content_range(header))
+        .and_then(parse_content_range);
+    Ok(RangeProbe { url, total })
+}
+
+struct RangeProbe {
+    url: String,
+    total: Option<u64>,
+}
+
+/// 探测 Range 被 HTTP 拒绝时，是否值得不带 Range 解析重定向后再试一次。
+///
+/// 重定向入口可能拒绝带 Range 的请求（常见 404）；限流、超时和 5xx 直接交给重试。
+fn range_probe_can_fall_back(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<HttpStatusError>()
+        .is_some_and(|error| {
+            error.status.is_client_error()
+                && error.status != reqwest::StatusCode::TOO_MANY_REQUESTS
+                && error.status != reqwest::StatusCode::REQUEST_TIMEOUT
+        })
 }
 
 /// 从 `bytes 0-0/1234` 里取出总长度。

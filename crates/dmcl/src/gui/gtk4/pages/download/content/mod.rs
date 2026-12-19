@@ -22,7 +22,7 @@ use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use dmcl_content::provider::Provider;
-use dmcl_content::provider::curseforge::{CURSEFORGE_API_KEY, CurseForge};
+use dmcl_content::provider::curseforge::{CurseForge, effective_api_key};
 use dmcl_content::provider::modrinth::Modrinth;
 use dmcl_content::{
     Category, ContentType, Loader, LoaderTag, ProjectSummary, ProviderId, Providers,
@@ -1279,13 +1279,20 @@ impl ContentDownloadPage {
         if self.pending.is_empty() {
             return;
         }
-        let (source, game) = {
+        let (source, game, curseforge_api_key) = {
             let config = self.config.read();
             let source = config.download_source();
             let game = config.game_files_options(source.clone());
-            (source, game)
+            let curseforge_api_key =
+                effective_api_key(config.download.curseforge_api_key()).map(str::to_owned);
+            (source, game, curseforge_api_key)
         };
-        let items = match download_items(&self.pending, &self.install_dir, &source) {
+        let items = match download_items(
+            &self.pending,
+            &self.install_dir,
+            &source,
+            curseforge_api_key.as_deref(),
+        ) {
             Ok(items) => items,
             Err(err) => {
                 self.shell
@@ -1374,7 +1381,7 @@ pub(crate) fn content_providers(
         Arc::new(Modrinth::new(source.clone())),
     )];
     let mut provider_ids = vec![ProviderId::Modrinth];
-    if let Some(api_key) = curseforge_api_key.or(CURSEFORGE_API_KEY) {
+    if let Some(api_key) = effective_api_key(curseforge_api_key) {
         entries.push((
             ProviderId::CurseForge,
             Arc::new(CurseForge::new(source.clone(), api_key)),

@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dmcl_content::provider::curseforge::effective_api_key;
 use dmcl_content::{
     ContentType, IdentifiedVersion, InstalledContent, InstalledIndex, LocalContent, ProjectRef,
     ProjectSummary, ProviderId, Providers, UpgradeCandidate, UpgradeCheck, UpgradePlan, local,
@@ -1194,7 +1195,16 @@ impl ContentPage {
             .filter(|path| std::fs::symlink_metadata(path).is_err())
             .cloned()
             .collect();
-        let items = match upgrade::download_items(&plan, targets, &self.source) {
+        let curseforge_api_key = {
+            let config = self.config.read();
+            effective_api_key(config.download.curseforge_api_key()).map(str::to_owned)
+        };
+        let items = match upgrade::download_items(
+            &plan,
+            targets,
+            &self.source,
+            curseforge_api_key.as_deref(),
+        ) {
             Ok(items) => items,
             Err(err) => {
                 self.shell
