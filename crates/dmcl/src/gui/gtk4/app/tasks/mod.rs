@@ -34,7 +34,7 @@ use task_card::{CardOut, TaskCard};
 pub(crate) enum TaskCenterOut {
     /// 当前运行中（含取消中）的任务数，用来更新标题栏角标。
     RunningCount(usize),
-    /// 可以退出主窗口了（没有任务，或用户确认取消任务）。
+    /// 可以退出主窗口了（没有任务，或确认取消的任务及其回滚已全部结束）。
     Quit,
 }
 
@@ -50,6 +50,8 @@ pub(crate) struct TaskCenter {
     window: adw::ApplicationWindow,
     /// 上次上报给标题栏的未结束任务数，只在变化时发消息。
     reported_running: usize,
+    /// 已确认取消任务退出：等所有任务（含回滚）结束后再通知 app 层退出。
+    quitting: bool,
 }
 
 #[relm4::component(pub(crate))]
@@ -121,6 +123,7 @@ impl SimpleComponent for TaskCenter {
             toasts,
             window,
             reported_running: 0,
+            quitting: false,
         };
 
         let cards_box = model.cards.widget();
@@ -182,6 +185,7 @@ impl SimpleComponent for TaskCenter {
                 }
                 self.cancels.remove(&id);
                 self.toasts.global_toast(&text);
+                self.finish_quit_if_ready(&sender);
             }
             TaskMsg::CloseCard(index) => {
                 let index = index.current_index();
@@ -206,6 +210,9 @@ impl SimpleComponent for TaskCenter {
             }
             TaskMsg::Closed => self.clear_succeeded(),
             TaskMsg::CloseMain => {
+                if self.quitting {
+                    return;
+                }
                 if self.cards.iter().any(|card| !card.is_finished()) {
                     self.confirm_quit(&sender);
                 } else {
@@ -213,8 +220,12 @@ impl SimpleComponent for TaskCenter {
                 }
             }
             TaskMsg::CancelAllAndQuit => {
+                if self.quitting {
+                    return;
+                }
+                self.quitting = true;
                 self.cancel_unfinished();
-                let _ = sender.output(TaskCenterOut::Quit);
+                self.finish_quit_if_ready(&sender);
             }
         }
 
@@ -227,6 +238,13 @@ impl SimpleComponent for TaskCenter {
 }
 
 impl TaskCenter {
+    /// 所有任务都结束后才允许销毁窗口，否则进程退出会打断仍在执行的回滚。
+    fn finish_quit_if_ready(&self, sender: &ComponentSender<Self>) {
+        if self.quitting && self.cards.iter().all(TaskCard::is_finished) {
+            let _ = sender.output(TaskCenterOut::Quit);
+        }
+    }
+
     /// 关闭主窗口时还有任务在跑：确认后取消任务并退出。
     fn confirm_quit(&self, sender: &ComponentSender<Self>) {
         let dialog = adw::AlertDialog::new(

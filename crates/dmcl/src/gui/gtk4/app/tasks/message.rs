@@ -26,6 +26,6 @@ pub(crate) enum TaskMsg {
     Closed,
     /// 用户请求关闭主窗口：有未结束任务时先确认。
     CloseMain,
-    /// 确认退出：取消所有未结束的任务，然后通知 app 层退出。
+    /// 确认退出：取消所有未结束的任务，等它们连同回滚全部结束后再通知 app 层退出。
     CancelAllAndQuit,
 }
