@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -62,6 +63,9 @@ pub fn effective_api_key(configured: Option<&str>) -> Option<&str> {
 pub struct CurseForge {
     source: Source,
     api_key: String,
+    /// `latest_version` 的文件列表响应已经带完整文件信息；每个项目只保留最近选中的
+    /// `(版本 id, 原始文件)`，紧随其后的 `version` 直接复用，避免再查一次文件详情。
+    latest_files: Mutex<HashMap<String, (String, WireFile)>>,
 }
 
 impl CurseForge {
@@ -69,7 +73,22 @@ impl CurseForge {
         Self {
             source,
             api_key: api_key.into(),
+            latest_files: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn take_cached_file(&self, project: &str, version_id: &str) -> Option<WireFile> {
+        let mut cache = self
+            .latest_files
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let matches = cache.get(project).is_some_and(|(cached_id, file)| {
+            cached_id == version_id && file.mod_id.to_string() == project
+        });
+        if !matches {
+            return None;
+        }
+        cache.remove(project).map(|(_, file)| file)
     }
 
     async fn get<T: DeserializeOwned>(&self, url: &str) -> Result<T> {
@@ -183,7 +202,7 @@ impl Provider for CurseForge {
             }
             let fetched = page.data.len() as u32;
             for file in page.data {
-                let version = to_summary(file)?;
+                let version = to_summary(&file)?;
                 if !matches_filter(&version, filter) {
                     continue;
                 }
@@ -237,21 +256,31 @@ impl Provider for CurseForge {
             }
             let fetched = page.data.len() as u32;
             for file in page.data {
-                let version = to_summary(file)?;
+                let version = to_summary(&file)?;
                 if !matches_filter(&version, &filter) {
                     continue;
                 }
-                picker.push(version);
+                picker.push(version, file);
             }
             index += fetched;
             if index >= MAX_INDEX || fetched < MAX_PAGE_SIZE {
                 break;
             }
         }
-        Ok(picker.finish())
+        let Some((summary, file)) = picker.finish() else {
+            return Ok(None);
+        };
+        self.latest_files
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(project.to_string(), (summary.id.clone(), file));
+        Ok(Some(summary))
     }
 
     async fn version(&self, project: &str, version_id: &str) -> Result<ProjectVersion> {
+        if let Some(file) = self.take_cached_file(project, version_id) {
+            return to_version(file);
+        }
         let file: Envelope<WireFile> = self
             .get(&format!(
                 "{BASE}/mods/{}/files/{}",
@@ -340,23 +369,27 @@ impl Provider for CurseForge {
 }
 
 /// Murmur2 指纹 → 路径列表；内容相同的多个文件都会保留。
-pub(crate) async fn fingerprint_hashes(files: &[PathBuf]) -> HashMap<String, Vec<PathBuf>> {
-    let mut out: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    for path in files {
-        if let Ok(fingerprint) = fingerprint_file(path).await {
-            out.entry(format!("{fingerprint:08x}"))
-                .or_default()
-                .push(path.clone());
+pub(crate) async fn fingerprint_hashes(files: Vec<PathBuf>) -> HashMap<String, Vec<PathBuf>> {
+    tokio::task::spawn_blocking(move || {
+        let mut out: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        let paired: Vec<(PathBuf, Result<u32>)> = crate::local::parallel_map(files, |path| {
+            let fingerprint = fingerprint_in(&path);
+            (path, fingerprint)
+        });
+        for (path, fingerprint) in paired {
+            if let Ok(fingerprint) = fingerprint {
+                out.entry(format!("{fingerprint:08x}"))
+                    .or_default()
+                    .push(path);
+            }
         }
-    }
-    out
-}
-
-async fn fingerprint_file(path: &Path) -> Result<u32> {
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || fingerprint_in(&path))
-        .await
-        .context("计算指纹的任务失败")?
+        out
+    })
+    .await
+    .unwrap_or_else(|err| {
+        eprintln!("计算 CurseForge 文件指纹的后台任务失败：{err}");
+        HashMap::new()
+    })
 }
 
 /// 读两遍文件：第一遍数去掉空白后的长度，第二遍才真正计算。
@@ -742,7 +775,7 @@ fn identified(wire: WireFile) -> IdentifiedVersion {
     }
 }
 
-fn to_summary(wire: WireFile) -> Result<VersionSummary> {
+fn to_summary(wire: &WireFile) -> Result<VersionSummary> {
     let published = wire
         .file_date
         .as_deref()
@@ -751,16 +784,16 @@ fn to_summary(wire: WireFile) -> Result<VersionSummary> {
             OffsetDateTime::parse(value, &Rfc3339)
                 .with_context(|| format!("无法解析版本 {} 的发布时间 {value}", wire.id))
         })?;
-    let display_name = display_name(&wire);
-    let (game_versions, loaders) = split_game_versions(wire.game_versions);
+    let display_name = display_name(wire);
+    let (game_versions, loaders) = split_game_versions(wire.game_versions.clone());
     let sha1 = wire
         .hashes
         .iter()
         .find(|hash| hash.algo == HASH_SHA1)
         .map(|hash| hash.value.clone());
     let files = vec![PackageFile {
-        filename: wire.file_name,
-        url: wire.download_url,
+        filename: wire.file_name.clone(),
+        url: wire.download_url.clone(),
         primary: true,
         size: wire.file_length,
         sha1,
@@ -792,7 +825,7 @@ fn to_version(mut wire: WireFile) -> Result<ProjectVersion> {
             })
         })
         .collect();
-    Ok(to_summary(wire)?.with_relations(relations))
+    Ok(to_summary(&wire)?.with_relations(relations))
 }
 
 #[derive(Deserialize)]
@@ -975,6 +1008,34 @@ mod tests {
     }
 
     #[test]
+    fn cached_latest_file_is_reused_once_and_checks_project() {
+        let provider = CurseForge::new(
+            dmcl_mirror::Source::new(
+                dmcl_mirror::FetchOptions::default(),
+                dmcl_mirror::MirrorSet::new(Vec::new()),
+                dmcl_mirror::MirrorPolicy::OfficialFirst,
+            ),
+            "key",
+        );
+        provider
+            .latest_files
+            .lock()
+            .unwrap()
+            .insert("7".to_string(), ("42".to_string(), wire_file()));
+        assert!(provider.take_cached_file("8", "42").is_none());
+        assert!(provider.take_cached_file("7", "43").is_none());
+        assert!(provider.take_cached_file("7", "42").is_some());
+        assert!(provider.take_cached_file("7", "42").is_none());
+
+        provider
+            .latest_files
+            .lock()
+            .unwrap()
+            .insert("8".to_string(), ("42".to_string(), wire_file()));
+        assert!(provider.take_cached_file("8", "42").is_none());
+    }
+
+    #[test]
     fn file_becomes_a_version_with_split_game_versions() {
         let version = to_version(wire_file()).unwrap();
 
@@ -1024,7 +1085,7 @@ mod tests {
 
     #[test]
     fn version_list_summary_keeps_display_fields() {
-        let version = to_summary(wire_file()).unwrap();
+        let version = to_summary(&wire_file()).unwrap();
         assert_eq!(version.id, "42");
         assert_eq!(version.version, None);
         assert_eq!(version.display_name, "1.0.0");

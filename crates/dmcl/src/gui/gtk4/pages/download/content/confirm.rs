@@ -32,6 +32,7 @@ pub(crate) struct ConfirmInit {
     pub(crate) icons: IconCache,
     pub(crate) instance_game_version: Option<String>,
     pub(crate) instance_loader: Option<String>,
+    pub(crate) concurrency: usize,
 }
 
 /// 确认对话框发给详情对话框的消息。
@@ -247,6 +248,7 @@ pub(crate) struct ConfirmDialog {
     providers: Arc<Providers>,
     source: Source,
     icons: IconCache,
+    concurrency: usize,
     dialog_title: String,
     required_title: String,
     item_title_markup: String,
@@ -494,6 +496,7 @@ impl SimpleComponent for ConfirmDialog {
             icons,
             instance_game_version,
             instance_loader,
+            concurrency,
         } = init;
         let incompatible_warning = (!is_compatible(
             &version,
@@ -539,6 +542,7 @@ impl SimpleComponent for ConfirmDialog {
             providers,
             source,
             icons,
+            concurrency,
             dialog_title,
             required_title,
             item_title_markup,
@@ -576,8 +580,9 @@ impl SimpleComponent for ConfirmDialog {
                 let summary = self.summary.clone();
                 let version_id = self.version.id.clone();
                 let providers = Arc::clone(&self.providers);
+                let concurrency = self.concurrency;
                 relm4::spawn(async move {
-                    let result = fetch_dependencies(&providers, &summary, &version_id)
+                    let result = fetch_dependencies(&providers, &summary, &version_id, concurrency)
                         .await
                         .map(Box::new);
                     let _ = sender.input_sender().send(ConfirmMsg::Loaded { result });
@@ -664,6 +669,7 @@ async fn fetch_dependencies(
     providers: &Providers,
     summary: &ProjectSummary,
     version_id: &str,
+    concurrency: usize,
 ) -> Result<LoadedDependencies, String> {
     let provider = providers
         .get(summary.project.provider)
@@ -672,57 +678,87 @@ async fn fetch_dependencies(
         .version(&summary.project.id, version_id)
         .await
         .map_err(|err| format!("获取版本信息失败：{err:#}"))?;
-    let refs: Vec<ProjectRef> = version
-        .relations
+    let (required_relations, optional_relations) = select_display_relations(&version.relations);
+    let refs: Vec<ProjectRef> = required_relations
         .iter()
-        .filter(|relation| {
-            matches!(
-                relation.kind,
-                RelationKind::Required | RelationKind::Optional
-            )
-        })
+        .chain(&optional_relations)
         .map(|relation| relation.project.clone())
         .collect();
+
+    // 项目摘要与钉住版本的详情互不依赖，并发取回，避免按依赖数量串行等待；
+    // 钉住版本详情与依赖解析共用并发上限。
+    let mut pinned_tasks = tokio::task::JoinSet::new();
+    let permits = Arc::new(tokio::sync::Semaphore::new(concurrency.max(1)));
+    for relation in required_relations.iter().chain(&optional_relations) {
+        let Some(pinned) = relation.version.clone() else {
+            continue;
+        };
+        let key = (relation.project.clone(), pinned.clone());
+        let providers = providers.clone();
+        let permits = Arc::clone(&permits);
+        pinned_tasks.spawn(async move {
+            let Ok(_permit) = permits.acquire_owned().await else {
+                return (key, None);
+            };
+            let Some(provider) = providers.get(key.0.provider) else {
+                return (key, None);
+            };
+            let found = provider.version(&key.0.id, &pinned).await.ok();
+            (key, found)
+        });
+    }
     let projects = providers.projects(&refs).await;
-    let mut seen = HashSet::new();
+    let mut pinned_versions: HashMap<(ProjectRef, String), ProjectVersion> = HashMap::new();
+    while let Some(joined) = pinned_tasks.join_next().await {
+        if let Ok((key, Some(version))) = joined {
+            pinned_versions.insert(key, version);
+        }
+    }
 
     let required = dependency_items(
-        &version.relations,
-        RelationKind::Required,
+        &required_relations,
         &projects,
+        &pinned_versions,
         providers,
         summary.kind,
-        &mut seen,
     )
-    .await
     .into_iter()
     .map(|(item, _)| item)
     .collect();
     let optional = dependency_items(
-        &version.relations,
-        RelationKind::Optional,
+        &optional_relations,
         &projects,
+        &pinned_versions,
         providers,
         summary.kind,
-        &mut seen,
-    )
-    .await;
+    );
     Ok((version, required, optional))
 }
 
-async fn dependency_items(
-    relations: &[Relation],
-    kind: RelationKind,
+/// 需要展示的直接依赖：必须依赖优先，其次可选依赖，同项目只保留首次出现。
+fn select_display_relations(relations: &[Relation]) -> (Vec<&Relation>, Vec<&Relation>) {
+    let mut seen = HashSet::new();
+    let mut take = |kind| {
+        relations
+            .iter()
+            .filter(|relation| relation.kind == kind && seen.insert(relation.project.clone()))
+            .collect::<Vec<_>>()
+    };
+    let required = take(RelationKind::Required);
+    let optional = take(RelationKind::Optional);
+    (required, optional)
+}
+
+fn dependency_items(
+    relations: &[&Relation],
     projects: &HashMap<ProjectRef, ProjectSummary>,
+    pinned_versions: &HashMap<(ProjectRef, String), ProjectVersion>,
     providers: &Providers,
     content_kind: dmcl_content::ContentType,
-    seen: &mut HashSet<ProjectRef>,
 ) -> Vec<(DependencyItem, Relation)> {
     let mut items = Vec::new();
-    for relation in relations.iter().filter(|relation| relation.kind == kind) {
-        if !seen.insert(relation.project.clone()) {
-            continue;
-        }
+    for relation in relations {
+        let relation = *relation;
         let summary = projects.get(&relation.project);
         let name = summary
             .map(|project| project.name.clone())
@@ -735,10 +771,8 @@ async fn dependency_items(
             .filter(|url| !url.is_empty());
         if let Some(pinned) = relation.version.as_deref() {
             let provider = providers.get(relation.project.provider);
-            let pinned_version = match provider {
-                Some(provider) => provider.version(&relation.project.id, pinned).await.ok(),
-                None => None,
-            };
+            let pinned_version =
+                pinned_versions.get(&(relation.project.clone(), pinned.to_string()));
             match pinned_version {
                 Some(version) => {
                     let label = if version.display_name.trim().is_empty() {
@@ -791,5 +825,33 @@ mod tests {
             files: Vec::new(),
         };
         assert_eq!(published_label(&version), "2023-11-14 22:15:23");
+    }
+
+    #[test]
+    fn display_relations_put_required_first_and_dedup_projects() {
+        let project = |id: &str| ProjectRef::new(dmcl_content::ProviderId::Modrinth, id);
+        let relation = |id: &str, kind| Relation {
+            project: project(id),
+            version: None,
+            kind,
+        };
+        let relations = vec![
+            relation("optional-first", RelationKind::Optional),
+            relation("a", RelationKind::Required),
+            relation("a", RelationKind::Optional),
+            relation("b", RelationKind::Optional),
+            relation("b", RelationKind::Required),
+            relation("bundled", RelationKind::Bundled),
+        ];
+        let (required, optional) = select_display_relations(&relations);
+        fn ids<'a>(relations: &[&'a Relation]) -> Vec<&'a str> {
+            relations
+                .iter()
+                .map(|relation| relation.project.id.as_str())
+                .collect()
+        }
+        // 必须依赖优先于可选依赖，即使可选依赖在原关系中排在前面。
+        assert_eq!(ids(&required), ["a", "b"]);
+        assert_eq!(ids(&optional), ["optional-first"]);
     }
 }

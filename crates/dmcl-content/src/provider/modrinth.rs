@@ -2,7 +2,8 @@
 //!
 //! 只暴露统一的 [`Provider`] 语义；分页、facet 语法、版本级依赖的归一都在这里完成。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -34,11 +35,61 @@ const SORTS: [(&str, &str); 4] = [
 
 pub struct Modrinth {
     source: Source,
+    /// `latest_version` 为每个项目保留最近选中的 `(版本 id, 原始版本)`；紧随其后的
+    /// `version` 直接复用，避免再次请求详情，同时不会无限累积旧版本。
+    latest_versions: Mutex<HashMap<String, (String, WireVersion)>>,
 }
 
 impl Modrinth {
     pub fn new(source: Source) -> Self {
-        Self { source }
+        Self {
+            source,
+            latest_versions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    async fn fetch_versions(
+        &self,
+        project: &str,
+        filter: &VersionFilter,
+    ) -> Result<Vec<WireVersion>> {
+        let mut params = Vec::new();
+        if let Some(game_version) = &filter.game_version {
+            let values = json_array(std::slice::from_ref(game_version));
+            params.push(format!("game_versions={}", encode_component(&values)));
+        }
+        if let Some(loader) = &filter.loader {
+            let values = json_array(std::slice::from_ref(loader));
+            params.push(format!("loaders={}", encode_component(&values)));
+        }
+        let mut url = format!("{BASE}/project/{}/version", encode_component(project));
+        if !params.is_empty() {
+            url.push('?');
+            url.push_str(&params.join("&"));
+        }
+        let mut versions: Vec<WireVersion> = self.source.fetch_json(&url).await?;
+        // 平台通常按发布时间从新到旧返回，但不做保证；本地再排一次，和 CurseForge 一致。
+        versions.sort_by(|left, right| {
+            right
+                .date_published
+                .cmp(&left.date_published)
+                .then_with(|| right.id.cmp(&left.id))
+        });
+        Ok(versions)
+    }
+
+    fn take_cached_version(&self, project: &str, version_id: &str) -> Option<WireVersion> {
+        let mut cache = self
+            .latest_versions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let matches = cache
+            .get(project)
+            .is_some_and(|(cached_id, _)| cached_id == version_id);
+        if !matches {
+            return None;
+        }
+        cache.remove(project).map(|(_, wire)| wire)
     }
 
     /// 用 `/v2/versions?ids=` 批量补出只有版本 id 的依赖所属项目。
@@ -85,11 +136,11 @@ impl Modrinth {
     async fn convert_version(&self, mut wire: WireVersion) -> Result<ProjectVersion> {
         let dependencies = std::mem::take(&mut wire.dependencies);
         let relations = self.relations(dependencies).await?;
-        Ok(to_summary(wire)?.with_relations(relations))
+        Ok(to_summary(&wire)?.with_relations(relations))
     }
 }
 
-fn to_summary(wire: WireVersion) -> Result<VersionSummary> {
+fn to_summary(wire: &WireVersion) -> Result<VersionSummary> {
     let published = wire
         .date_published
         .as_deref()
@@ -101,23 +152,23 @@ fn to_summary(wire: WireVersion) -> Result<VersionSummary> {
     let display_name = if wire.name.trim().is_empty() {
         wire.version_number.clone()
     } else {
-        wire.name
+        wire.name.clone()
     };
     Ok(VersionSummary {
-        project: ProjectRef::new(ProviderId::Modrinth, wire.project_id),
-        id: wire.id,
-        version: non_empty_version(wire.version_number),
+        project: ProjectRef::new(ProviderId::Modrinth, wire.project_id.clone()),
+        id: wire.id.clone(),
+        version: non_empty_version(wire.version_number.clone()),
         display_name,
         channel: channel(&wire.version_type),
         published,
-        game_versions: wire.game_versions,
+        game_versions: wire.game_versions.clone(),
         loaders: dedup(
             wire.loaders
                 .iter()
                 .map(|loader| loader_tag(loader))
                 .collect(),
         ),
-        files: wire.files.into_iter().map(PackageFile::from).collect(),
+        files: wire.files.iter().cloned().map(PackageFile::from).collect(),
     })
 }
 
@@ -228,32 +279,10 @@ impl Provider for Modrinth {
     }
 
     async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<VersionSummary>> {
-        let mut params = Vec::new();
-        if let Some(game_version) = &filter.game_version {
-            let values = json_array(std::slice::from_ref(game_version));
-            params.push(format!("game_versions={}", encode_component(&values)));
-        }
-        if let Some(loader) = &filter.loader {
-            let values = json_array(std::slice::from_ref(loader));
-            params.push(format!("loaders={}", encode_component(&values)));
-        }
-        let mut url = format!("{BASE}/project/{}/version", encode_component(project));
-        if !params.is_empty() {
-            url.push('?');
-            url.push_str(&params.join("&"));
-        }
-
-        let mut versions: Vec<WireVersion> = self.source.fetch_json(&url).await?;
-        // 平台通常按发布时间从新到旧返回，但不做保证；本地再排一次，和 CurseForge 一致。
-        versions.sort_by(|left, right| {
-            right
-                .date_published
-                .cmp(&left.date_published)
-                .then_with(|| right.id.cmp(&left.id))
-        });
+        let versions = self.fetch_versions(project, filter).await?;
         let limit = filter.limit.max(1) as usize;
         let mut out = Vec::with_capacity(versions.len().min(limit));
-        for version in versions {
+        for version in &versions {
             if filter
                 .channel
                 .is_some_and(|allowed| channel(&version.version_type) > allowed)
@@ -281,13 +310,24 @@ impl Provider for Modrinth {
             limit: u32::MAX,
         };
         let mut picker = LatestChannelPicker::default();
-        for version in self.versions(project, &filter).await? {
-            picker.push(version);
+        for version in self.fetch_versions(project, &filter).await? {
+            let summary = to_summary(&version)?;
+            picker.push(summary, version);
         }
-        Ok(picker.finish())
+        let Some((summary, wire)) = picker.finish() else {
+            return Ok(None);
+        };
+        self.latest_versions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(project.to_string(), (summary.id.clone(), wire));
+        Ok(Some(summary))
     }
 
     async fn version(&self, project: &str, version_id: &str) -> Result<ProjectVersion> {
+        if let Some(wire) = self.take_cached_version(project, version_id) {
+            return self.convert_version(wire).await;
+        }
         let url = format!(
             "{BASE}/project/{}/version/{}",
             encode_component(project),
@@ -641,7 +681,7 @@ struct WireDependency {
     dependency_type: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct WireFile {
     #[serde(default)]
     hashes: WireHashes,
@@ -653,7 +693,7 @@ struct WireFile {
     size: u64,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Clone, Default)]
 struct WireHashes {
     #[serde(default)]
     sha1: Option<String>,
@@ -723,6 +763,28 @@ mod tests {
                 size: 10,
             }],
         }
+    }
+
+    #[test]
+    fn cached_latest_version_is_reused_once_and_replaced_per_project() {
+        let provider = provider();
+        for (project, version_id) in [("project", "old"), ("project", "new")] {
+            let mut wire = wire_version(Vec::new());
+            wire.id = version_id.to_string();
+            provider
+                .latest_versions
+                .lock()
+                .unwrap()
+                .insert(project.to_string(), (version_id.to_string(), wire));
+        }
+        assert_eq!(provider.latest_versions.lock().unwrap().len(), 1);
+        assert!(provider.take_cached_version("project", "old").is_none());
+        assert!(provider.take_cached_version("other", "new").is_none());
+        assert_eq!(
+            provider.take_cached_version("project", "new").unwrap().id,
+            "new"
+        );
+        assert!(provider.take_cached_version("project", "new").is_none());
     }
 
     #[tokio::test]

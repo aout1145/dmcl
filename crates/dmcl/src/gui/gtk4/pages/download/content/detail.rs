@@ -35,6 +35,7 @@ pub(crate) struct DetailInit {
     pub(crate) instance_game_version: Option<String>,
     pub(crate) instance_loader: Option<String>,
     pub(crate) kind: ContentType,
+    pub(crate) concurrency: usize,
 }
 
 /// 详情对话框发给页面的消息。
@@ -81,6 +82,7 @@ pub(crate) struct DetailDialog {
     confirm_dialog: Option<Controller<ConfirmDialog>>,
     instance_game_version: Option<String>,
     instance_loader: Option<String>,
+    concurrency: usize,
 }
 
 impl DetailDialog {
@@ -218,6 +220,7 @@ impl SimpleComponent for DetailDialog {
             instance_game_version,
             instance_loader,
             kind,
+            concurrency,
         } = init;
 
         let recommendations_enabled =
@@ -259,6 +262,7 @@ impl SimpleComponent for DetailDialog {
             confirm_dialog: None,
             instance_game_version,
             instance_loader,
+            concurrency,
         };
         let header_icon_widget = model.header_icon.widget().clone();
         let browser_widget = model.browser.widget().clone();
@@ -319,6 +323,7 @@ impl SimpleComponent for DetailDialog {
                         icons: Arc::clone(&self.icons),
                         instance_game_version: self.instance_game_version.clone(),
                         instance_loader: self.instance_loader.clone(),
+                        concurrency: self.concurrency,
                     })
                     .forward(sender.input_sender(), DetailMsg::ConfirmOut);
                 self.confirm_dialog = Some(controller);

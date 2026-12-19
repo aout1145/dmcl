@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use async_trait::async_trait;
+use tokio::task::JoinSet;
 
 pub use curseforge::{CURSEFORGE_API_KEY, CurseForge, effective_api_key};
 
@@ -23,30 +24,40 @@ use crate::model::{
 /// 渠道回退选择：优先最新正式版，没有则最新测试版，再没有则最新内测版。
 ///
 /// 按渠道保留发布时间最新的一项，不依赖平台返回顺序；最后用 `finish` 取回退值。
-#[derive(Default)]
-pub(crate) struct LatestChannelPicker {
-    release: Option<VersionSummary>,
-    beta: Option<VersionSummary>,
-    alpha: Option<VersionSummary>,
+/// 每项同时携带一份平台原始数据，调用方可以复用，避免再按版本 id 查询一次详情。
+pub(crate) struct LatestChannelPicker<T = ()> {
+    release: Option<(VersionSummary, T)>,
+    beta: Option<(VersionSummary, T)>,
+    alpha: Option<(VersionSummary, T)>,
 }
 
-impl LatestChannelPicker {
-    pub(crate) fn push(&mut self, version: VersionSummary) {
+impl<T> Default for LatestChannelPicker<T> {
+    fn default() -> Self {
+        Self {
+            release: None,
+            beta: None,
+            alpha: None,
+        }
+    }
+}
+
+impl<T> LatestChannelPicker<T> {
+    pub(crate) fn push(&mut self, version: VersionSummary, payload: T) {
         let slot = match version.channel {
             Channel::Release => &mut self.release,
             Channel::Beta => &mut self.beta,
             Channel::Alpha => &mut self.alpha,
         };
-        let newer = slot.as_ref().is_none_or(|current| {
+        let newer = slot.as_ref().is_none_or(|(current, _)| {
             version.published > current.published
                 || (version.published == current.published && version.id > current.id)
         });
         if newer {
-            *slot = Some(version);
+            *slot = Some((version, payload));
         }
     }
 
-    pub(crate) fn finish(self) -> Option<VersionSummary> {
+    pub(crate) fn finish(self) -> Option<(VersionSummary, T)> {
         self.release.or(self.beta).or(self.alpha)
     }
 }
@@ -76,7 +87,9 @@ pub trait Provider: Send + Sync {
     async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<VersionSummary>>;
     /// 当前游戏版本与加载器下的最新兼容版本：先正式版，没有就回退测试版、内测版。
     ///
-    /// 默认实现按渠道最多查询三次；平台实现可在一次请求内完成并覆盖。
+    /// 默认实现按渠道最多查询三次；平台实现可在一次请求内完成并覆盖。部分平台实现会
+    /// 在内部暂存选中版本的原始数据，供紧接着对同一项目、同一版本 id 的 [`Self::version`]
+    /// 调用复用；未被消费的条目会被该项目下一次 `latest_version` 替换。
     async fn latest_version(
         &self,
         project: &str,
@@ -141,34 +154,50 @@ impl Providers {
         Self { entries }
     }
 
-    pub fn get(&self, provider: ProviderId) -> Option<&dyn Provider> {
+    fn provider_entry(&self, provider: ProviderId) -> Option<&Arc<dyn Provider>> {
         self.entries
             .iter()
             .find(|(id, _)| *id == provider)
-            .map(|(_, repo)| repo.as_ref())
+            .map(|(_, entry)| entry)
+    }
+
+    pub fn get(&self, provider: ProviderId) -> Option<&dyn Provider> {
+        self.provider_entry(provider)
+            .map(|provider| provider.as_ref())
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &dyn Provider> {
         self.entries.iter().map(|(_, provider)| provider.as_ref())
     }
 
-    /// 连同提供方 id 一起遍历，搜索按源返回时用。
-    fn iter_with_id(&self) -> impl Iterator<Item = (ProviderId, &dyn Provider)> {
+    /// 逐个源并发搜索，结果顺序与注册顺序一致；单个源失败不影响其它源。
+    pub async fn search(&self, query: &SearchQuery) -> Vec<(ProviderId, Result<SearchPage>)> {
+        let mut joins = JoinSet::new();
+        for (index, (_id, provider)) in self.entries.iter().cloned().enumerate() {
+            let query = query.clone();
+            joins.spawn(async move { (index, provider.search(&query).await) });
+        }
+        let mut results: Vec<Option<Result<SearchPage>>> = std::iter::repeat_with(|| None)
+            .take(self.entries.len())
+            .collect();
+        while let Some(joined) = joins.join_next().await {
+            if let Ok((index, result)) = joined {
+                results[index] = Some(result);
+            }
+        }
         self.entries
             .iter()
-            .map(|(id, provider)| (*id, provider.as_ref()))
+            .zip(results)
+            .map(|((id, _), result)| {
+                (
+                    *id,
+                    result.unwrap_or_else(|| Err(anyhow!("内容源搜索任务异常终止"))),
+                )
+            })
+            .collect()
     }
 
-    /// 逐个源搜索，顺序与注册顺序一致；单个源失败不影响其它源。
-    pub async fn search(&self, query: &SearchQuery) -> Vec<(ProviderId, Result<SearchPage>)> {
-        let mut out = Vec::new();
-        for (id, provider) in self.iter_with_id() {
-            out.push((id, provider.search(query).await));
-        }
-        out
-    }
-
-    /// 按提供方批量取项目摘要；单个源或单次请求失败时跳过该源。
+    /// 按提供方并发批量取项目摘要；单个源或单次请求失败时跳过该源。
     pub async fn projects(&self, projects: &[ProjectRef]) -> HashMap<ProjectRef, ProjectSummary> {
         let mut by_provider: BTreeMap<ProviderId, Vec<String>> = BTreeMap::new();
         for project in projects {
@@ -178,18 +207,25 @@ impl Providers {
                 .push(project.id.clone());
         }
 
-        let mut out = HashMap::new();
+        let mut joins = JoinSet::new();
         for (provider_id, mut ids) in by_provider {
             ids.sort();
             ids.dedup();
-            let Some(provider) = self.get(provider_id) else {
+            let Some(provider) = self.provider_entry(provider_id).cloned() else {
                 continue;
             };
-            let Ok(projects) = provider.projects(&ids).await else {
-                continue;
-            };
-            for project in projects {
-                out.insert(project.project.clone(), project);
+            joins.spawn(async move { provider.projects(&ids).await });
+        }
+        let mut out = HashMap::new();
+        while let Some(joined) = joins.join_next().await {
+            match joined {
+                Ok(Ok(projects)) => {
+                    for project in projects {
+                        out.insert(project.project.clone(), project);
+                    }
+                }
+                Ok(Err(_)) => {}
+                Err(err) => eprintln!("批量获取项目摘要的后台任务异常终止：{err}"),
             }
         }
         out
@@ -204,32 +240,47 @@ impl Providers {
             return Vec::new();
         }
 
-        let mut out = Vec::new();
         let mut computed: HashMap<HashKind, HashMap<String, Vec<PathBuf>>> = HashMap::new();
-        for provider in self.iter() {
+        let mut joins = JoinSet::new();
+        for (index, (_id, provider)) in self.entries.iter().cloned().enumerate() {
             let kind = provider.hash_kind();
-            let by_hash = match computed.get(&kind) {
-                Some(hashes) => hashes,
-                None => {
-                    let hashes = match kind {
-                        HashKind::Sha1 => sha1_map(files),
-                        HashKind::Murmur2 => {
-                            let paths: Vec<PathBuf> = files
-                                .iter()
-                                .filter(|(_, sha1)| !sha1.is_empty())
-                                .map(|(path, _)| path.clone())
-                                .collect();
-                            curseforge::fingerprint_hashes(&paths).await
-                        }
-                    };
-                    computed.insert(kind, hashes);
-                    computed.get(&kind).expect("刚刚插入")
-                }
-            };
+            if let std::collections::hash_map::Entry::Vacant(entry) = computed.entry(kind) {
+                let hashes = match kind {
+                    HashKind::Sha1 => sha1_map(files),
+                    HashKind::Murmur2 => {
+                        let paths: Vec<PathBuf> = files
+                            .iter()
+                            .filter(|(_, sha1)| !sha1.is_empty())
+                            .map(|(path, _)| path.clone())
+                            .collect();
+                        curseforge::fingerprint_hashes(paths).await
+                    }
+                };
+                entry.insert(hashes);
+            }
+            let by_hash = computed.get(&kind).expect("哈希表已计算");
             let hashes: Vec<String> = by_hash.keys().cloned().collect();
-            let Ok(found) = provider.identify(&hashes).await else {
-                continue;
-            };
+            joins.spawn(async move {
+                let found = provider.identify(&hashes).await;
+                (index, kind, found)
+            });
+        }
+
+        let mut results: Vec<Option<(HashKind, Vec<HashMatch>)>> = std::iter::repeat_with(|| None)
+            .take(self.entries.len())
+            .collect();
+        while let Some(joined) = joins.join_next().await {
+            match joined {
+                Ok((index, kind, Ok(found))) => results[index] = Some((kind, found)),
+                Ok((_, _, Err(_))) => {}
+                Err(err) => eprintln!("识别本地内容的后台任务异常终止：{err}"),
+            }
+        }
+
+        let mut out = Vec::new();
+        for result in results.into_iter().flatten() {
+            let (kind, found) = result;
+            let by_hash = computed.get(&kind).expect("哈希表已计算");
             for hit in found {
                 if let Some(paths) = by_hash.get(&hit.hash) {
                     for path in paths {
@@ -333,6 +384,8 @@ mod tests {
         provider: ProviderId,
         hash_kind: HashKind,
         project: &'static str,
+        fail_search: bool,
+        fail_projects: bool,
     }
 
     impl Fake {
@@ -341,18 +394,47 @@ mod tests {
                 provider,
                 hash_kind,
                 project,
+                fail_search: false,
+                fail_projects: false,
             }
+        }
+    }
+
+    fn fake_summary(provider: ProviderId, id: &str) -> ProjectSummary {
+        ProjectSummary {
+            project: ProjectRef::new(provider, id),
+            slug: id.to_string(),
+            page_url: String::new(),
+            name: id.to_string(),
+            description: String::new(),
+            categories: Vec::new(),
+            loaders: Vec::new(),
+            icon_url: None,
+            kind: ContentType::Mod,
+            downloads: 0,
         }
     }
 
     #[async_trait]
     impl Provider for Fake {
         async fn search(&self, _query: &SearchQuery) -> Result<SearchPage> {
-            unimplemented!()
+            if self.fail_search {
+                return Err(anyhow!("搜索失败"));
+            }
+            Ok(SearchPage {
+                items: vec![fake_summary(self.provider, self.project)],
+                total: Some(1),
+            })
         }
 
-        async fn projects(&self, _ids: &[String]) -> Result<Vec<ProjectSummary>> {
-            unimplemented!()
+        async fn projects(&self, ids: &[String]) -> Result<Vec<ProjectSummary>> {
+            if self.fail_projects {
+                return Err(anyhow!("摘要请求失败"));
+            }
+            Ok(ids
+                .iter()
+                .map(|id| fake_summary(self.provider, id))
+                .collect())
         }
 
         async fn game_versions(&self, _project: &str) -> Result<Vec<String>> {
@@ -427,17 +509,17 @@ mod tests {
     #[test]
     fn latest_channel_picker_falls_back_from_release_to_beta_to_alpha() {
         let mut picker = LatestChannelPicker::default();
-        picker.push(picker_version("beta-2", Channel::Beta));
-        picker.push(picker_version("alpha-3", Channel::Alpha));
-        assert_eq!(picker.finish().unwrap().id, "beta-2");
+        picker.push(picker_version("beta-2", Channel::Beta), ());
+        picker.push(picker_version("alpha-3", Channel::Alpha), ());
+        assert_eq!(picker.finish().unwrap().0.id, "beta-2");
 
         let mut picker = LatestChannelPicker::default();
-        picker.push(picker_version("alpha-3", Channel::Alpha));
-        assert_eq!(picker.finish().unwrap().id, "alpha-3");
+        picker.push(picker_version("alpha-3", Channel::Alpha), ());
+        assert_eq!(picker.finish().unwrap().0.id, "alpha-3");
 
         let mut picker = LatestChannelPicker::default();
-        picker.push(picker_version("release-1", Channel::Release));
-        assert_eq!(picker.finish().unwrap().id, "release-1");
+        picker.push(picker_version("release-1", Channel::Release), ());
+        assert_eq!(picker.finish().unwrap().0.id, "release-1");
     }
 
     #[test]
@@ -447,18 +529,18 @@ mod tests {
         old_beta.published = time::OffsetDateTime::from_unix_timestamp(10).unwrap();
         let mut new_beta = picker_version("beta-new", Channel::Beta);
         new_beta.published = time::OffsetDateTime::from_unix_timestamp(20).unwrap();
-        picker.push(new_beta);
-        picker.push(old_beta);
-        assert_eq!(picker.finish().unwrap().id, "beta-new");
+        picker.push(new_beta, ());
+        picker.push(old_beta, ());
+        assert_eq!(picker.finish().unwrap().0.id, "beta-new");
 
         let mut picker = LatestChannelPicker::default();
         let mut old_release = picker_version("release-old", Channel::Release);
         old_release.published = time::OffsetDateTime::from_unix_timestamp(10).unwrap();
         let mut new_release = picker_version("release-new", Channel::Release);
         new_release.published = time::OffsetDateTime::from_unix_timestamp(20).unwrap();
-        picker.push(new_release);
-        picker.push(old_release);
-        assert_eq!(picker.finish().unwrap().id, "release-new");
+        picker.push(new_release, ());
+        picker.push(old_release, ());
+        assert_eq!(picker.finish().unwrap().0.id, "release-new");
     }
 
     #[tokio::test]
@@ -492,5 +574,64 @@ mod tests {
         assert!(found.iter().all(|file| file.path == path));
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn search_keeps_registration_order_and_isolates_failures() {
+        let providers = Providers::new(vec![
+            (
+                ProviderId::CurseForge,
+                Arc::new(Fake {
+                    fail_search: true,
+                    ..Fake::new(ProviderId::CurseForge, HashKind::Murmur2, "cf")
+                }),
+            ),
+            (
+                ProviderId::Modrinth,
+                Arc::new(Fake::new(ProviderId::Modrinth, HashKind::Sha1, "md")),
+            ),
+        ]);
+        let query = SearchQuery {
+            text: String::new(),
+            kind: ContentType::Mod,
+            game_version: None,
+            loader: None,
+            category: None,
+            sort: String::new(),
+            offset: 0,
+            limit: 10,
+        };
+        let results = providers.search(&query).await;
+        let ids: Vec<ProviderId> = results.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, [ProviderId::CurseForge, ProviderId::Modrinth]);
+        assert!(results[0].1.is_err());
+        let page = results[1].1.as_ref().unwrap();
+        assert_eq!(page.items[0].project.id, "md");
+    }
+
+    #[tokio::test]
+    async fn projects_merges_sources_and_skips_failed_source() {
+        let providers = Providers::new(vec![
+            (
+                ProviderId::CurseForge,
+                Arc::new(Fake {
+                    fail_projects: true,
+                    ..Fake::new(ProviderId::CurseForge, HashKind::Murmur2, "cf")
+                }),
+            ),
+            (
+                ProviderId::Modrinth,
+                Arc::new(Fake::new(ProviderId::Modrinth, HashKind::Sha1, "md")),
+            ),
+        ]);
+        let refs = vec![
+            ProjectRef::new(ProviderId::CurseForge, "7"),
+            ProjectRef::new(ProviderId::Modrinth, "md"),
+            ProjectRef::new(ProviderId::Modrinth, "other"),
+        ];
+        let found = providers.projects(&refs).await;
+        assert!(!found.contains_key(&refs[0]));
+        assert_eq!(found[&refs[1]].project.id, "md");
+        assert_eq!(found[&refs[2]].project.id, "other");
     }
 }

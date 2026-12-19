@@ -176,10 +176,11 @@ pub(crate) fn resolve_download_task(init: ResolveDownloadInit) -> Result<TaskGra
             async move {
                 ctx.check_cancelled()?;
                 let mut selected = Vec::new();
-                add_with_dependencies(
+                let _ = add_with_dependencies(
                     &providers,
                     kind,
                     &install_dir,
+                    None,
                     game_version.as_deref(),
                     loader.as_deref(),
                     &mut selected,

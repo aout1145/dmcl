@@ -25,8 +25,8 @@ use dmcl_content::provider::Provider;
 use dmcl_content::provider::curseforge::{CurseForge, effective_api_key};
 use dmcl_content::provider::modrinth::Modrinth;
 use dmcl_content::{
-    Category, ContentType, Loader, LoaderTag, ProjectSummary, ProviderId, Providers,
-    ResolvedContent, SearchPage, SearchQuery, SortTag, add_with_dependencies,
+    Category, ContentType, InstalledIndex, Loader, LoaderTag, ProjectSummary, ProviderId,
+    Providers, ResolvedContent, SearchPage, SearchQuery, SortTag, add_with_dependencies,
 };
 use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mirror::Source;
@@ -133,9 +133,60 @@ pub(crate) struct ContentDownloadPage {
     detail_dialog: Option<Controller<DetailDialog>>,
     pending_dialog: Option<Controller<PendingDialog>>,
     pending: Vec<ResolvedContent>,
-    pending_busy: bool,
     pending_dirty: Rc<Cell<bool>>,
     mode: ContentDownloadMode,
+    installed: InstalledIndexState,
+}
+
+/// 已装索引缓存与在途解析的代次状态：目录变化递增 `epoch`，切换实例作废当前解析。
+#[derive(Default)]
+struct InstalledIndexState {
+    index: Option<InstalledIndex>,
+    epoch: u64,
+    next_parse_id: u64,
+    active_parse: Option<u64>,
+}
+
+impl InstalledIndexState {
+    fn invalidate(&mut self) {
+        self.epoch += 1;
+        self.index = None;
+    }
+
+    fn cancel_parse(&mut self) {
+        self.active_parse = None;
+    }
+
+    fn begin_parse(&mut self) -> (u64, u64) {
+        self.next_parse_id += 1;
+        let parse_id = self.next_parse_id;
+        self.active_parse = Some(parse_id);
+        (parse_id, self.epoch)
+    }
+
+    /// 结束指定解析；已作废时返回 `None`，否则返回扫描索引能否写回缓存。
+    fn finish_parse(&mut self, parse_id: u64, cache_epoch: u64) -> Option<bool> {
+        if self.active_parse != Some(parse_id) {
+            return None;
+        }
+        self.active_parse = None;
+        Some(cache_epoch == self.epoch)
+    }
+
+    fn is_busy(&self) -> bool {
+        self.active_parse.is_some()
+    }
+
+    fn store(&mut self, index: InstalledIndex) {
+        self.index = Some(index);
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct AddOutcome {
+    pending: Vec<ResolvedContent>,
+    added: usize,
+    scanned: Option<InstalledIndex>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +236,12 @@ pub(crate) enum ContentMsg {
     },
     DetailOut(DetailOut),
     AddResolved {
-        result: Result<(Vec<ResolvedContent>, usize), String>,
+        result: Result<AddOutcome, String>,
+        parse_id: u64,
+        cache_epoch: u64,
+    },
+    InvalidateInstalledIndex {
+        install_dir: PathBuf,
     },
     FabClicked,
     PendingOut(PendingOut),
@@ -463,7 +519,7 @@ impl SimpleComponent for ContentDownloadPage {
                 add_css_class: "dmcl-content-download-fab",
                 #[watch]
                 set_visible: model.mode == ContentDownloadMode::Confirm
-                    && (!model.pending.is_empty() || model.pending_busy),
+                    && (!model.pending.is_empty() || model.installed.is_busy()),
                 connect_clicked[sender] => move |_| {
                     sender.input(ContentMsg::FabClicked);
                 },
@@ -679,9 +735,9 @@ impl SimpleComponent for ContentDownloadPage {
             detail_dialog: None,
             pending_dialog: None,
             pending: Vec::new(),
-            pending_busy: false,
             pending_dirty,
             mode,
+            installed: InstalledIndexState::default(),
         };
         model
             .tab
@@ -809,6 +865,7 @@ impl SimpleComponent for ContentDownloadPage {
                         instance_game_version: self.instance_game_version.clone(),
                         instance_loader: self.instance_loader.clone(),
                         kind: self.kind,
+                        concurrency: self.config.read().download.max_connections.max(1),
                     })
                     .forward(sender.input_sender(), ContentMsg::DetailOut);
                 self.detail_dialog = Some(controller);
@@ -951,6 +1008,10 @@ impl SimpleComponent for ContentDownloadPage {
                 if let Some(install_dir) = install_dir {
                     self.install_dir = install_dir;
                 }
+                self.installed.invalidate();
+                self.installed.cancel_parse();
+                self.set_pending_dialog_loading(false);
+                self.sync_close_dirty();
                 self.tab
                     .set_title(&download_tab_title(self.kind, &self.instance_name));
             }
@@ -991,12 +1052,12 @@ impl SimpleComponent for ContentDownloadPage {
                         }
                     }
                     ContentDownloadMode::Confirm => {
-                        if self.pending_busy {
+                        if self.installed.is_busy() {
                             self.shell
                                 .page_toast(&self.page_toast, "正在解析依赖，请稍候");
                             return;
                         }
-                        self.pending_busy = true;
+                        let (parse_id, cache_epoch) = self.installed.begin_parse();
                         self.sync_close_dirty();
                         self.set_pending_dialog_loading(true);
                         let providers = Arc::clone(&self.providers);
@@ -1007,13 +1068,15 @@ impl SimpleComponent for ContentDownloadPage {
                         let mut pending = self.pending.clone();
                         let previous_count = pending.len();
                         let concurrency = self.config.read().download.max_connections.max(1);
+                        let installed_index = self.installed.index.clone();
                         let sender = sender.clone();
                         relm4::spawn(async move {
-                            let result: Result<(Vec<ResolvedContent>, usize), String> = async {
-                                add_with_dependencies(
+                            let result: Result<AddOutcome, String> = async {
+                                let scanned = add_with_dependencies(
                                     &providers,
                                     kind,
                                     &install_dir,
+                                    installed_index.as_ref(),
                                     game_version.as_deref(),
                                     loader.as_deref(),
                                     &mut pending,
@@ -1025,21 +1088,41 @@ impl SimpleComponent for ContentDownloadPage {
                                 .await
                                 .map_err(|err| format!("{err:#}"))?;
                                 let added = pending.len().saturating_sub(previous_count);
-                                Ok((pending, added))
+                                Ok(AddOutcome {
+                                    pending,
+                                    added,
+                                    scanned,
+                                })
                             }
                             .await;
-                            let _ = sender
-                                .input_sender()
-                                .send(ContentMsg::AddResolved { result });
+                            let _ = sender.input_sender().send(ContentMsg::AddResolved {
+                                result,
+                                parse_id,
+                                cache_epoch,
+                            });
                         });
                     }
                 },
                 DetailOut::Closed => self.detail_dialog = None,
             },
-            ContentMsg::AddResolved { result } => {
-                self.pending_busy = false;
+            ContentMsg::AddResolved {
+                result,
+                parse_id,
+                cache_epoch,
+            } => {
+                // 切换实例会作废在途解析；其余情况只丢弃过期的扫描索引缓存。
+                let Some(cache_valid) = self.installed.finish_parse(parse_id, cache_epoch) else {
+                    return;
+                };
                 match result {
-                    Ok((pending, added)) => {
+                    Ok(AddOutcome {
+                        pending,
+                        added,
+                        scanned,
+                    }) => {
+                        if cache_valid && let Some(installed) = scanned {
+                            self.installed.store(installed);
+                        }
                         self.pending = pending;
                         self.sync_pending_dialog();
                         self.shell.page_toast(
@@ -1055,6 +1138,11 @@ impl SimpleComponent for ContentDownloadPage {
                 }
                 self.sync_close_dirty();
             }
+            ContentMsg::InvalidateInstalledIndex { install_dir } => {
+                if self.install_dir == install_dir {
+                    self.installed.invalidate();
+                }
+            }
             ContentMsg::FabClicked => {
                 if let Some(dialog) = &self.pending_dialog {
                     dialog.widget().present(Some(&self.window));
@@ -1065,7 +1153,7 @@ impl SimpleComponent for ContentDownloadPage {
                         window: self.window.clone(),
                         providers: Arc::clone(&self.providers),
                         pending: self.pending.clone(),
-                        loading: self.pending_busy,
+                        loading: self.installed.is_busy(),
                         source: self.source.clone(),
                         icons: Arc::clone(&self.icons),
                         game_version: self.game_version.clone(),
@@ -1093,7 +1181,7 @@ impl SimpleComponent for ContentDownloadPage {
                         self.sync_pending_dialog();
                     }
                 }
-                PendingOut::Submit => self.submit_downloads(),
+                PendingOut::Submit => self.submit_downloads(&sender),
                 PendingOut::Closed => self.pending_dialog = None,
             },
             ContentMsg::ListActionIgnored => {}
@@ -1307,7 +1395,7 @@ impl ContentDownloadPage {
     fn sync_close_dirty(&self) {
         self.pending_dirty.set(
             self.mode == ContentDownloadMode::Confirm
-                && (!self.pending.is_empty() || self.pending_busy),
+                && (!self.pending.is_empty() || self.installed.is_busy()),
         );
     }
 
@@ -1328,7 +1416,7 @@ impl ContentDownloadPage {
     }
 
     /// 手动提交待下载列表：切到任务对话框并提示结果。
-    fn submit_downloads(&mut self) {
+    fn submit_downloads(&mut self, sender: &ComponentSender<Self>) {
         if self.pending.is_empty() {
             return;
         }
@@ -1356,8 +1444,21 @@ impl ContentDownloadPage {
                 return;
             }
         };
-        let _handle = self.shell.run(task_name, graph);
+        let handle = self.shell.run(task_name, graph);
+        // 下载结束（成功、失败或取消）后文件目录都可能已变化；本次解析若发生在下载
+        // 进行中会缓存缺少在途文件的索引，因此完成后再次失效，避免长期复用旧索引。
+        let result_install_dir = self.install_dir.clone();
+        let sender = sender.clone();
+        relm4::spawn(async move {
+            let _ = handle.finished().await;
+            let _ = sender
+                .input_sender()
+                .send(ContentMsg::InvalidateInstalledIndex {
+                    install_dir: result_install_dir,
+                });
+        });
         self.pending.clear();
+        self.installed.invalidate();
         self.sync_pending_dialog();
         self.sync_close_dirty();
         self.shell.open_tasks();
@@ -1615,5 +1716,29 @@ mod tests {
         assert_eq!(entry.item.description, "Faster rendering");
         assert_eq!(entry.item.badges, ["Fabric", "NeoForge", "Paper", "Quilt"]);
         assert!(!entry.item.disabled);
+    }
+
+    #[test]
+    fn installed_index_state_tracks_cache_epoch_and_active_parse() {
+        let mut state = InstalledIndexState::default();
+        let (first, first_epoch) = state.begin_parse();
+        assert!(state.is_busy());
+        state.store(InstalledIndex::default());
+        state.invalidate();
+        assert!(state.index.is_none());
+        // 同实例的目录失效只阻止旧扫描索引写回，解析结果仍可交付。
+        assert_eq!(state.finish_parse(first, first_epoch), Some(false));
+        assert!(!state.is_busy());
+
+        let (second, second_epoch) = state.begin_parse();
+        state.invalidate();
+        state.cancel_parse();
+        let (third, third_epoch) = state.begin_parse();
+        // 切换实例作废的解析不能交付，也不能清掉新解析的忙碌状态。
+        assert_eq!(state.finish_parse(second, second_epoch), None);
+        assert!(state.is_busy());
+        assert_eq!(state.finish_parse(third, third_epoch), Some(true));
+        assert!(!state.is_busy());
+        assert_eq!(state.finish_parse(third, third_epoch), None);
     }
 }
