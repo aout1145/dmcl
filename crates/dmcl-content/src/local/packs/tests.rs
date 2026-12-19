@@ -90,6 +90,22 @@ async fn resource_pack_reads_description_and_icon() {
 }
 
 #[tokio::test]
+async fn pack_name_drops_formatting_codes() {
+    let dir = temp_dir();
+    let packs = dir.join("resourcepacks");
+    std::fs::create_dir_all(&packs).unwrap();
+    write_zip(&packs.join("§a(1.8)§b §l原-材质§e1.0.1§f.zip"), &[]);
+
+    let scanned = scan(&dir.join("resourcepacks"), ContentType::ResourcePack)
+        .await
+        .unwrap();
+    assert_eq!(scanned.len(), 1);
+    assert_eq!(scanned[0].entries[0].name, "(1.8) 原-材质1.0.1");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn shader_pack_only_reads_the_name_and_icon() {
     let dir = temp_dir();
     let packs = dir.join("shaderpacks");

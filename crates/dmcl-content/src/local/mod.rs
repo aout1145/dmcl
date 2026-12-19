@@ -64,6 +64,20 @@ pub async fn scan_dir(content_dir: &Path, kind: ContentType) -> Result<Vec<Local
     }
 }
 
+/// 去掉 `§` 加一个字符的旧版格式码。
+pub(crate) fn strip_formatting(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '§' {
+            chars.next();
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// 并行解析的文件数阈值：文件少时直接顺序处理，省掉线程开销。
 const PARALLEL_THRESHOLD: usize = 8;
 

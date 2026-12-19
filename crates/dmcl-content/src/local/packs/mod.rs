@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use sha1::{Digest, Sha1};
 use zip::ZipArchive;
 
-use crate::local::{LocalContent, LocalEntry, parallel_map, read_entry};
+use crate::local::{LocalContent, LocalEntry, parallel_map, read_entry, strip_formatting};
 use crate::model::ContentType;
 
 /// 元数据文件允许的最大解压大小。
@@ -82,7 +82,7 @@ pub async fn scan(dir: &Path, kind: ContentType) -> Result<Vec<LocalContent>> {
 fn parse(pack: Pack, kind: ContentType) -> LocalContent {
     let mut entry = LocalEntry {
         id: None,
-        name: pack_name(&pack.path, pack.archive),
+        name: strip_formatting(&pack_name(&pack.path, pack.archive)),
         version: None,
         loader: None,
         description: None,

@@ -2,6 +2,8 @@
 
 use serde_json::Value;
 
+use crate::local::strip_formatting;
+
 /// 读取资源包描述：文本组件摊平成纯文本，并去掉旧版格式码。
 pub(crate) fn description(bytes: &[u8]) -> Option<String> {
     let root: Value = serde_json::from_slice(bytes).ok()?;
@@ -25,18 +27,4 @@ fn flatten(value: &Value, out: &mut String) {
         }
         _ => {}
     }
-}
-
-/// 去掉 `§` 加一个字符的旧版格式码。
-fn strip_formatting(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '§' {
-            chars.next();
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use sha1::{Digest, Sha1};
 
-use crate::local::{LocalContent, LocalEntry, parallel_map};
+use crate::local::{LocalContent, LocalEntry, parallel_map, strip_formatting};
 use crate::model::ContentType;
 use meta::ParsedMeta;
 
@@ -70,7 +70,7 @@ fn parse_file(path: PathBuf) -> LocalContent {
 fn entry(meta: ParsedMeta) -> LocalEntry {
     LocalEntry {
         id: meta.id,
-        name: meta.name,
+        name: strip_formatting(&meta.name),
         version: meta.version,
         loader: meta.loader,
         description: meta.description,

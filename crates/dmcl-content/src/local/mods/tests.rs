@@ -562,6 +562,27 @@ async fn scan_lists_top_level_jar_files_with_sha1() {
 }
 
 #[tokio::test]
+async fn scan_drops_formatting_codes_from_display_names() {
+    let dir = temp_dir();
+    let mods = dir.join("mods");
+    std::fs::create_dir_all(&mods).unwrap();
+    write_jar(
+        &mods.join("colored.jar"),
+        &[(
+            "fabric.mod.json",
+            r#"{"schemaVersion": 1, "id": "colored", "version": "1", "name": "§aColor§r Mod"}"#
+                .as_bytes(),
+        )],
+    );
+
+    let scanned = scan(&dir.join("mods")).await.unwrap();
+    assert_eq!(scanned.len(), 1);
+    assert_eq!(scanned[0].entries[0].name, "Color Mod");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn scan_missing_mods_dir_is_empty() {
     let dir = temp_dir();
 
