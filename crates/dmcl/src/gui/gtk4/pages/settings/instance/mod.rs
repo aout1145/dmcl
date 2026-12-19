@@ -1,10 +1,9 @@
 //! 单个实例的设置页：左侧分两组分类，右侧按分类显示实例信息或游戏设置。
 //!
-//! 「实例」分类编辑图标、名称、分类、加载器并删除实例；「启动」复用全局游戏设置
-//! 表单；「补丁」管理补丁的启用与顺序；「模组」「资源包」「光影包」用通用内容页列出
-//! 游戏目录里的对应内容。页面是关闭即销毁的一次性标签页；实例文件的变化不走全局配置
-//! 仓库，各子页面自己写盘。同一实例由根组件按 `(root, 实例名)` 去重，这个模块只负责
-//! 页面本身。
+//! 「实例」分类编辑图标、名称、分类、调整（加载器与补丁）并删除实例；「启动」复用全局
+//! 游戏设置表单；「模组」「资源包」「光影包」用通用内容页列出游戏目录里的对应内容。
+//! 页面是关闭即销毁的一次性标签页；实例文件的变化不走全局配置仓库，各子页面自己写盘。
+//! 同一实例由根组件按 `(root, 实例名)` 去重，这个模块只负责页面本身。
 
 mod content;
 mod files;
@@ -34,7 +33,6 @@ use super::game::{GameOptionsInit, GameOptionsMsg, GameOptionsPage, InstanceGame
 pub(crate) use content::effective_game_dir;
 use content::{ContentInit, ContentMsg, ContentOut, ContentPage, ContentSpec};
 use general::{GeneralInit, GeneralMsg, GeneralOut, GeneralPage};
-use patches::{PatchesInit, PatchesMsg, PatchesOut, PatchesPage};
 
 /// 实例设置页发给根组件的动作。
 #[derive(Debug)]
@@ -64,8 +62,6 @@ pub(crate) enum InstanceMsg {
     DiscardAndNavigate(Category),
     /// 「实例」分类的动作。
     General(GeneralOut),
-    /// 「补丁」分类的动作。
-    Patches(PatchesOut),
     /// 打开某类内容的下载页。
     DownloadContent {
         game_dir: PathBuf,
@@ -78,7 +74,6 @@ pub(crate) enum InstanceMsg {
 pub(crate) enum Category {
     General,
     Game,
-    Patches,
     Mods,
     ResourcePacks,
     ShaderPacks,
@@ -89,7 +84,6 @@ impl Category {
         match self {
             Self::General => "general",
             Self::Game => "game",
-            Self::Patches => "patches",
             Self::Mods => "mods",
             Self::ResourcePacks => "resource-packs",
             Self::ShaderPacks => "shader-packs",
@@ -104,7 +98,6 @@ pub(crate) struct InstancePage {
     target: Rc<InstanceGameOptionsTarget>,
     general: Controller<GeneralPage>,
     game: Controller<GameOptionsPage>,
-    patches: Controller<PatchesPage>,
     mods: Controller<ContentPage>,
     resource_packs: Controller<ContentPage>,
     shader_packs: Controller<ContentPage>,
@@ -113,7 +106,6 @@ pub(crate) struct InstancePage {
     content_stack: gtk::Stack,
     current_page: Category,
     general_dirty: bool,
-    patches_dirty: bool,
     /// 共享给根组件：关闭标签时用来判断是否需要确认。
     dirty_flag: Rc<Cell<bool>>,
 }
@@ -161,14 +153,6 @@ impl SimpleComponent for InstancePage {
                                 set_activatable: true,
                                 add_prefix = &gtk::Image {
                                     set_icon_name: Some("media-playback-start-symbolic"),
-                                },
-                            },
-
-                            append = &adw::ActionRow {
-                                set_title: "补丁",
-                                set_activatable: true,
-                                add_prefix = &gtk::Image {
-                                    set_icon_name: Some("emblem-system-symbolic"),
                                 },
                             },
                         },
@@ -304,17 +288,6 @@ impl SimpleComponent for InstancePage {
         let general_widget = general.widget().clone();
         general_widget.set_vexpand(true);
 
-        let patches = PatchesPage::builder()
-            .launch(PatchesInit {
-                shell: Rc::clone(&shell),
-                page_toast: page_toast.clone(),
-                root_path: root_path.clone(),
-                name: name.clone(),
-            })
-            .forward(sender.input_sender(), InstanceMsg::Patches);
-        let patches_widget = patches.widget().clone();
-        patches_widget.set_vexpand(true);
-
         let content_root = root_path.clone();
         let content_name = name.clone();
         let content_sender = sender.input_sender().clone();
@@ -386,9 +359,6 @@ impl SimpleComponent for InstancePage {
             .content_stack
             .add_named(general.widget(), Some("general"));
         widgets.content_stack.add_named(game.widget(), Some("game"));
-        widgets
-            .content_stack
-            .add_named(patches.widget(), Some("patches"));
         widgets.content_stack.add_named(mods.widget(), Some("mods"));
         widgets
             .content_stack
@@ -402,7 +372,6 @@ impl SimpleComponent for InstancePage {
                 let category = match row.index() {
                     0 => Category::General,
                     1 => Category::Game,
-                    2 => Category::Patches,
                     _ => return,
                 };
                 sender.input(InstanceMsg::SelectCategory(category));
@@ -426,7 +395,6 @@ impl SimpleComponent for InstancePage {
             target,
             general,
             game,
-            patches,
             mods,
             resource_packs,
             shader_packs,
@@ -435,7 +403,6 @@ impl SimpleComponent for InstancePage {
             content_stack: widgets.content_stack.clone(),
             current_page: Category::General,
             general_dirty: false,
-            patches_dirty: false,
             dirty_flag,
         };
         model.show_category(Category::General);
@@ -459,12 +426,6 @@ impl SimpleComponent for InstancePage {
                     self.general_dirty = dirty;
                     self.sync_dirty();
                 }
-                GeneralOut::Busy(busy) => {
-                    let _ = self.patches.sender().send(PatchesMsg::SetLocked(busy));
-                    if !busy && self.current_page == Category::Patches {
-                        let _ = self.patches.sender().send(PatchesMsg::Reload);
-                    }
-                }
                 GeneralOut::Renamed { old, new } => {
                     self.target.rename(&new);
                     self.name = new.clone();
@@ -472,20 +433,10 @@ impl SimpleComponent for InstancePage {
                     for page in [&self.mods, &self.resource_packs, &self.shader_packs] {
                         let _ = page.sender().send(ContentMsg::Renamed(new.clone()));
                     }
-                    let _ = self.patches.sender().send(PatchesMsg::Renamed(new.clone()));
                     let _ = sender.output(InstanceOut::Renamed { old, new });
                 }
                 GeneralOut::Deleted { name } => {
                     let _ = sender.output(InstanceOut::Deleted { name });
-                }
-            },
-            InstanceMsg::Patches(out) => match out {
-                PatchesOut::Dirty(dirty) => {
-                    self.patches_dirty = dirty;
-                    self.sync_dirty();
-                }
-                PatchesOut::Busy(busy) => {
-                    let _ = self.general.sender().send(GeneralMsg::SetLocked(busy));
                 }
             },
             InstanceMsg::DownloadContent { game_dir, kind } => {
@@ -524,16 +475,7 @@ impl SimpleComponent for InstancePage {
 
 impl InstancePage {
     fn sync_dirty(&self) {
-        self.dirty_flag
-            .set(self.general_dirty || self.patches_dirty);
-    }
-
-    fn dirty_source(&self) -> Option<Category> {
-        match self.current_page {
-            Category::General if self.general_dirty => Some(Category::General),
-            Category::Patches if self.patches_dirty => Some(Category::Patches),
-            _ => None,
-        }
+        self.dirty_flag.set(self.general_dirty);
     }
 
     fn show_category(&mut self, category: Category) {
@@ -552,10 +494,6 @@ impl InstancePage {
             Category::Game => {
                 self.tools_list.unselect_all();
                 select(&self.instance_list, 1);
-            }
-            Category::Patches => {
-                self.tools_list.unselect_all();
-                select(&self.instance_list, 2);
             }
             Category::Mods => {
                 self.instance_list.unselect_all();
@@ -580,19 +518,17 @@ impl InstancePage {
         // 弹确认框期间先恢复原来的选中项，确认放弃后再切。
         let source = self.current_page;
         self.show_category(source);
-        let Some(dirty) = self.dirty_source() else {
+        if !self.general_dirty {
             self.navigate(target);
             return;
-        };
+        }
         let Some(window) = relm4::main_adw_application().active_window() else {
             return;
         };
-        let body = match dirty {
-            Category::General => "加载器更改尚未应用，切换分类后会丢失。",
-            Category::Patches => "补丁更改尚未应用，切换分类后会丢失。",
-            _ => "未应用的更改会丢失。",
-        };
-        let dialog = adw::AlertDialog::new(Some("放弃未应用的更改？"), Some(body));
+        let dialog = adw::AlertDialog::new(
+            Some("放弃未应用的更改？"),
+            Some("调整更改尚未应用，切换分类后会丢失。"),
+        );
         dialog.add_response("cancel", "取消");
         dialog.add_response("discard", "放弃更改");
         dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
@@ -611,26 +547,14 @@ impl InstancePage {
     }
 
     fn discard_and_navigate(&mut self, target: Category) {
-        match self.current_page {
-            Category::General => {
-                let _ = self.general.sender().send(GeneralMsg::DiscardChanges);
-                self.general_dirty = false;
-            }
-            Category::Patches => {
-                let _ = self.patches.sender().send(PatchesMsg::DiscardChanges);
-                self.patches_dirty = false;
-            }
-            _ => {}
-        }
+        let _ = self.general.sender().send(GeneralMsg::DiscardChanges);
+        self.general_dirty = false;
         self.sync_dirty();
         self.navigate(target);
     }
 
     fn navigate(&mut self, target: Category) {
         self.current_page = target;
-        if target == Category::Patches {
-            let _ = self.patches.sender().send(PatchesMsg::Reload);
-        }
         self.show_category(target);
     }
 }

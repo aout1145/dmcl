@@ -85,7 +85,7 @@ pub async fn update_patches_task(
     let reference = VersionRef::new(options.root_path.clone(), update.version_name.clone());
     let lock = InstanceLock::acquire(&reference).await;
     let history = read_history(&options.root_path, &update.version_name)?;
-    let name = format!("调整 {} 的补丁", update.version_name);
+    let name = format!("调整 {}", update.version_name);
     update_task(
         options,
         update.version_name,

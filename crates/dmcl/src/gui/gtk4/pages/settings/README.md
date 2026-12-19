@@ -5,7 +5,7 @@
 [gtk4/README.md](../../README.md)。
 
 首选项包含「Minecraft 目录」「账户」「Java 管理」「全局游戏选项」「外观」和「下载」。
-实例设置复用全局游戏选项的表单，并为单个实例提供实例信息、加载器、补丁与内容管理。
+实例设置复用全局游戏选项的表单，并为单个实例提供实例信息、调整（加载器与补丁）与内容管理。
 
 ## 目录与文档
 
@@ -13,7 +13,7 @@
   [launcher/README.md](launcher/README.md)。
 - `game/`：可复用的游戏设置表单与全局 / 实例两个落点，见
   [game/README.md](game/README.md)。
-- `instance/`：实例设置页、实例分类、补丁管理与通用内容页，见
+- `instance/`：实例设置页、实例分类、调整与通用内容页，见
   [instance/README.md](instance/README.md)。
 - `common/`：首选项与实例设置共用的小组件，见 [common/README.md](common/README.md)。
 

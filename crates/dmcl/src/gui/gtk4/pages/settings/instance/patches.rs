@@ -1,42 +1,35 @@
-//! 实例设置页的「补丁」分类：按应用顺序列出 Minecraft 快照、加载器 patch、内置补丁与
-//! 用户补丁，支持拖动排序、开关内置补丁、导入 / 移除 JSON 补丁，点「应用」统一重建版本
-//! JSON。
+//! 实例「调整」的补丁状态与补丁对话框。
+//!
+//! [`PatchEditor`] 是待应用的补丁状态：按应用顺序列出 Minecraft 快照、加载器 patch、
+//! 内置补丁与用户 JSON 补丁；页面改加载器选择时同步更新加载器行，保留其余补丁的
+//! 顺序。[`PatchesDialog`] 是模态对话框，编辑页面的副本，不在窗口里应用——关闭时交回，
+//! 由「调整」分组统一应用加载器与补丁。
 //!
 //! 第一行 Minecraft 固定不可拖动；其余行通过 [`drag_list`] 调整顺序，补丁间依赖只约束
-//! 相对先后，违反依赖顺序的拖动会被忽略。列表内容来自 `.dmcl/patches.json` 历史，开关与
-//! 顺序的改动先在页面内累积，点「应用」时交给 [`dmcl_install::update_patches_task`] 按顺序
-//! 重放并写盘。
+//! 相对先后，违反依赖顺序的拖动会被忽略。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::rc::Rc;
-use std::sync::Arc;
 
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::gtk::gio;
+use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use dmcl_install::{
-    BuiltinPatch, LoaderKind, LoaderRequest, PatchRequest, PatchUpdate, builtin_patch,
-    builtin_patches, is_reserved_patch_id, update_patches_task,
+    BuiltinPatch, LoaderKind, PatchRequest, builtin_patch, builtin_patches, is_reserved_patch_id,
 };
 use dmcl_mcpatch::VersionJsonPatch;
 
-use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
+use crate::gui::gtk4::pages::download::common::version_select::VersionItem;
 use crate::gui::gtk4::pages::settings::common::drag_list;
+use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
 
-use super::loaders::{PatchState, PatchSupport, read_patch_support, ui_version};
+use super::loaders::{PatchState, ui_version};
 
-pub(crate) struct PatchesInit {
-    pub shell: Rc<Shell>,
-    pub page_toast: PageToast,
-    pub root_path: PathBuf,
-    pub name: String,
-}
-
-/// 补丁页内部的列表项。
+/// 补丁编辑器里的一项。
 #[derive(Debug, Clone)]
 enum PatchItem {
     Loader {
@@ -124,7 +117,7 @@ impl PatchItem {
                 kind,
                 request_version,
                 ..
-            } => Some(PatchRequest::Loader(LoaderRequest {
+            } => Some(PatchRequest::Loader(dmcl_install::LoaderRequest {
                 kind: *kind,
                 version: request_version.clone(),
             })),
@@ -166,6 +159,120 @@ impl RowAction {
 
     fn enabled(self) -> bool {
         matches!(self, Self::Builtin { enabled: true })
+    }
+}
+
+/// 待应用到实例的补丁列表。
+#[derive(Debug, Clone)]
+pub(crate) struct PatchEditor {
+    mc_version: String,
+    /// 页面视角下的已保存补丁，用来判断改动与重置后的对照。
+    saved_patches: Vec<VersionJsonPatch>,
+    items: Vec<PatchItem>,
+}
+
+impl PatchEditor {
+    pub(crate) fn new(state: &PatchState) -> Self {
+        Self {
+            mc_version: state.mc_version.clone(),
+            saved_patches: retained_patches(state),
+            items: build_items(state),
+        }
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        is_dirty(&self.items, &self.saved_patches, &self.mc_version)
+    }
+
+    /// 同步主页面的加载器选择：换版本保留原位置，取消选择移除该行，新增加载器插到
+    /// 现有加载器之后（会破坏依赖顺序时放在首个依赖者之前）。
+    pub(crate) fn sync_loaders(&mut self, loaders: &[(LoaderKind, VersionItem)]) {
+        self.items.retain(|item| match item {
+            PatchItem::Loader { kind, .. } => loaders.iter().any(|(selected, _)| selected == kind),
+            _ => true,
+        });
+        for (kind, item) in loaders {
+            if let Some(PatchItem::Loader {
+                request_version,
+                version,
+                ..
+            }) = self
+                .items
+                .iter_mut()
+                .find(|row| matches!(row, PatchItem::Loader { kind: k, .. } if k == kind))
+            {
+                *request_version = item.id.clone();
+                *version = item.label.clone();
+            }
+        }
+
+        let has_forge = loaders.iter().any(|(kind, _)| *kind == LoaderKind::Forge);
+        for (kind, item) in loaders {
+            if self
+                .items
+                .iter()
+                .any(|row| matches!(row, PatchItem::Loader { kind: k, .. } if k == kind))
+            {
+                continue;
+            }
+            let dependent_at = self.items.iter().position(|row| {
+                row.enabled()
+                    && row
+                        .dependency_ids(has_forge)
+                        .iter()
+                        .any(|dependency| dependency.eq_ignore_ascii_case(kind.as_str()))
+            });
+            let insert_at = dependent_at.unwrap_or_else(|| {
+                self.items
+                    .iter()
+                    .rposition(|row| matches!(row, PatchItem::Loader { .. }))
+                    .map_or(0, |index| index + 1)
+            });
+            self.items.insert(
+                insert_at,
+                PatchItem::Loader {
+                    kind: *kind,
+                    request_version: item.id.clone(),
+                    title: kind.display_name().to_string(),
+                    version: item.label.clone(),
+                },
+            );
+        }
+    }
+
+    /// 当前启用的补丁按顺序对应的更新请求。
+    pub(crate) fn requests(&self) -> Vec<PatchRequest> {
+        self.items.iter().filter_map(PatchItem::request).collect()
+    }
+
+    fn move_item(&mut self, mv: drag_list::DragMove) {
+        move_item(&mut self.items, mv);
+    }
+
+    fn toggle_builtin(&mut self, key: &str, enabled: bool) {
+        if let Some(PatchItem::Builtin {
+            enabled: current, ..
+        }) = self
+            .items
+            .iter_mut()
+            .find(|item| item.key() == key && matches!(item, PatchItem::Builtin { .. }))
+        {
+            *current = enabled;
+        }
+    }
+
+    fn remove_user(&mut self, key: &str) {
+        if let Some(index) = self
+            .items
+            .iter()
+            .position(|item| matches!(item, PatchItem::User { .. }) && item.key() == key)
+        {
+            self.items.remove(index);
+        }
+    }
+
+    fn add_user(&mut self, patch: VersionJsonPatch) -> Result<(), String> {
+        add_user_patch(&mut self.items, patch)
     }
 }
 
@@ -251,9 +358,16 @@ fn title_markup(title: &str, version: Option<&str>) -> String {
     }
 }
 
-fn matches_saved(item: &PatchItem, saved: &VersionJsonPatch) -> bool {
+fn matches_saved(item: &PatchItem, saved: &VersionJsonPatch, mc_version: &str) -> bool {
     match item {
-        PatchItem::Loader { kind, .. } => LoaderKind::from_patch_id(&saved.id) == Some(*kind),
+        PatchItem::Loader {
+            kind,
+            request_version,
+            ..
+        } => {
+            LoaderKind::from_patch_id(&saved.id) == Some(*kind)
+                && ui_version(*kind, mc_version, &saved.version).0 == *request_version
+        }
         PatchItem::Builtin { patch, .. } => saved.id.eq_ignore_ascii_case(patch.id),
         PatchItem::User { patch } => {
             saved.id == patch.id
@@ -262,13 +376,13 @@ fn matches_saved(item: &PatchItem, saved: &VersionJsonPatch) -> bool {
     }
 }
 
-fn is_dirty(items: &[PatchItem], saved_patches: &[VersionJsonPatch]) -> bool {
+fn is_dirty(items: &[PatchItem], saved_patches: &[VersionJsonPatch], mc_version: &str) -> bool {
     let enabled: Vec<&PatchItem> = items.iter().filter(|item| item.enabled()).collect();
     enabled.len() != saved_patches.len()
         || enabled
             .iter()
             .zip(saved_patches)
-            .any(|(item, saved)| !matches_saved(item, saved))
+            .any(|(item, saved)| !matches_saved(item, saved, mc_version))
 }
 
 /// 当前启用补丁的顺序是否满足补丁间依赖：被依赖项必须排在依赖者之前。
@@ -341,7 +455,7 @@ fn add_user_patch(items: &mut Vec<PatchItem>, patch: VersionJsonPatch) -> Result
     Ok(())
 }
 
-fn choose_patch_file(sender: &ComponentSender<PatchesPage>) {
+fn choose_patch_file(sender: &ComponentSender<PatchesDialog>) {
     let Some(parent) = relm4::main_adw_application().active_window() else {
         return;
     };
@@ -359,128 +473,44 @@ fn choose_patch_file(sender: &ComponentSender<PatchesPage>) {
     let sender = sender.clone();
     dialog.open(Some(&parent), None::<&gio::Cancellable>, move |result| {
         if let Some(path) = result.ok().and_then(|file| file.path()) {
-            let _ = sender.input_sender().send(PatchesMsg::ImportPicked(path));
+            let _ = sender
+                .input_sender()
+                .send(PatchesDialogMsg::ImportPicked(path));
         }
     });
 }
 
-/// 补丁页发给实例设置页的输出。
-#[derive(Debug)]
-pub(crate) enum PatchesOut {
-    Dirty(bool),
-    Busy(bool),
+pub(crate) struct PatchesDialogInit {
+    pub window: gtk::Window,
+    pub editor: PatchEditor,
 }
 
-/// 补丁页收到的消息。
+/// 补丁对话框收到的消息。
 #[derive(Debug)]
-pub(crate) enum PatchesMsg {
-    Reload,
-    Renamed(String),
-    SetLocked(bool),
-    DiscardChanges,
+pub(crate) enum PatchesDialogMsg {
     Move(drag_list::DragMove),
     Toggle { key: String, enabled: bool },
     Remove(String),
     Add,
     ImportPicked(PathBuf),
     Imported(Result<Box<VersionJsonPatch>, String>),
-    Apply,
-    ApplyFinished(Result<(), String>),
+    Closed,
 }
 
-pub(crate) struct PatchesPage {
-    shell: Rc<Shell>,
-    config: ConfigRef,
-    page_toast: PageToast,
-    root_path: PathBuf,
-    name: String,
-    supported: bool,
-    reason: Option<String>,
-    group: adw::PreferencesGroup,
-    /// 固定的第一行：Minecraft 快照，不参与拖动。
-    mc_row: adw::ActionRow,
-    items: Vec<PatchItem>,
-    saved_patches: Vec<VersionJsonPatch>,
+pub(crate) struct PatchesDialog {
+    editor: PatchEditor,
     rows: FactoryVecDeque<PatchRow>,
-    busy: bool,
-    /// 另一页正在执行写实例的操作，本页控件与动作都要禁用。
-    locked: bool,
-    reported_busy: bool,
-    reported_dirty: bool,
+    toast_overlay: adw::ToastOverlay,
 }
 
-impl PatchesPage {
-    fn is_dirty(&self) -> bool {
-        is_dirty(&self.items, &self.saved_patches)
-    }
-
-    fn is_locked_out(&self) -> bool {
-        self.busy || self.locked
-    }
-
-    fn can_apply(&self) -> bool {
-        self.supported && !self.is_locked_out() && self.is_dirty()
-    }
-
-    fn apply_hint(&self) -> &'static str {
-        if self.busy {
-            "正在应用补丁…"
-        } else if self.locked {
-            "正在处理其它实例操作…"
-        } else if self.is_dirty() {
-            "有尚未应用的补丁更改。"
-        } else {
-            "补丁与当前实例一致。"
-        }
-    }
-
-    fn sync_outputs(&mut self, sender: &ComponentSender<Self>) {
-        if self.busy != self.reported_busy {
-            self.reported_busy = self.busy;
-            let _ = sender.output(PatchesOut::Busy(self.busy));
-        }
-        let dirty = self.is_dirty();
-        if dirty != self.reported_dirty {
-            self.reported_dirty = dirty;
-            let _ = sender.output(PatchesOut::Dirty(dirty));
-        }
-        self.group.set_sensitive(!self.is_locked_out());
-    }
-
-    fn reload(&mut self) {
-        let support = read_patch_support(&self.root_path, &self.name);
-        self.apply_support(support);
-    }
-
-    fn apply_support(&mut self, support: PatchSupport) {
-        match support {
-            PatchSupport::Supported(state) => {
-                let state = *state;
-                self.supported = true;
-                self.reason = None;
-                self.saved_patches = retained_patches(&state);
-                self.items = build_items(&state);
-                self.mc_row
-                    .set_title(&title_markup("Minecraft", Some(&state.mc_version)));
-                self.mc_row.set_subtitle("");
-                self.mc_row.set_visible(true);
-            }
-            PatchSupport::Unsupported(reason) => {
-                self.supported = false;
-                self.reason = Some(reason);
-                self.saved_patches.clear();
-                self.items.clear();
-                self.mc_row.set_title("Minecraft");
-                self.mc_row.set_subtitle("");
-                self.mc_row.set_visible(false);
-            }
-        }
-        self.group.set_visible(self.supported);
-        self.refresh_rows();
+impl PatchesDialog {
+    fn toast(&self, text: &str) {
+        self.toast_overlay.add_toast(adw::Toast::new(text));
     }
 
     fn refresh_rows(&mut self) {
         let inits: Vec<PatchRowInit> = self
+            .editor
             .items
             .iter()
             .map(|item| PatchRowInit {
@@ -496,117 +526,62 @@ impl PatchesPage {
             guard.push_back(init);
         }
     }
-
-    fn apply(&mut self, sender: &ComponentSender<Self>) {
-        if !self.can_apply() {
-            return;
-        }
-        let patches: Vec<PatchRequest> = self.items.iter().filter_map(PatchItem::request).collect();
-        let options = {
-            let config = self.config.read();
-            config.install_options(config.download_source(), &self.root_path)
-        };
-        let options = match options {
-            Ok(options) => Arc::new(options),
-            Err(err) => {
-                self.shell
-                    .page_toast(&self.page_toast, &format!("无法应用补丁：{err:#}"));
-                return;
-            }
-        };
-        let update = PatchUpdate {
-            version_name: self.name.clone(),
-            patches,
-        };
-        self.busy = true;
-        let shell = Rc::clone(&self.shell);
-        let name = self.name.clone();
-        let sender = sender.clone();
-        relm4::spawn_local(async move {
-            match update_patches_task(options, update).await {
-                Ok(graph) => {
-                    let handle = shell.run(format!("调整 {name} 的补丁"), graph);
-                    shell.open_tasks();
-                    let result = match handle.finished().await {
-                        Ok(_) => Ok(()),
-                        Err(err) => Err(format!("应用补丁失败：{err}")),
-                    };
-                    let _ = sender
-                        .input_sender()
-                        .send(PatchesMsg::ApplyFinished(result));
-                }
-                Err(err) => {
-                    let _ = sender
-                        .input_sender()
-                        .send(PatchesMsg::ApplyFinished(Err(format!(
-                            "无法应用补丁：{err:#}"
-                        ))));
-                }
-            }
-        });
-    }
 }
 
 #[relm4::component(pub(crate))]
-impl SimpleComponent for PatchesPage {
-    type Init = PatchesInit;
-    type Input = PatchesMsg;
-    type Output = PatchesOut;
+impl SimpleComponent for PatchesDialog {
+    type Init = PatchesDialogInit;
+    type Input = PatchesDialogMsg;
+    type Output = PatchEditor;
 
     view! {
-        adw::PreferencesPage {
-            #[local_ref]
-            patch_group -> adw::PreferencesGroup {},
-
-            adw::PreferencesGroup {
-                set_title: "补丁",
-                set_description: Some("补丁按从上到下的顺序应用。"),
-                #[watch]
-                set_visible: !model.supported,
-
-                adw::ActionRow {
-                    set_title: "无法调整补丁",
-                    set_activatable: false,
-                    set_use_markup: false,
-                    #[watch]
-                    set_subtitle: model.reason.as_deref().unwrap_or(""),
-                },
+        adw::Dialog {
+            set_title: "调整补丁",
+            set_content_width: 560,
+            set_content_height: 620,
+            connect_closed[sender] => move |_| {
+                sender.input(PatchesDialogMsg::Closed);
             },
 
-            adw::PreferencesGroup {
-                #[watch]
-                set_visible: model.supported,
-                #[watch]
-                set_sensitive: !model.is_locked_out(),
+            #[name(toast_overlay)]
+            #[wrap(Some)]
+            set_child = &adw::ToastOverlay {
+                #[wrap(Some)]
+                set_child = &adw::ToolbarView {
+                    add_top_bar = &adw::HeaderBar {},
 
-                adw::ActionRow {
-                    set_title: "添加补丁",
-                    set_subtitle: "从 JSON 文件导入补丁",
-                    set_use_markup: false,
-                    set_activatable: false,
-                    add_suffix = &gtk::Button {
-                        set_label: "添加",
-                        set_valign: gtk::Align::Center,
-                        connect_clicked => PatchesMsg::Add,
-                    },
-                },
-            },
+                    #[wrap(Some)]
+                    set_content = &gtk::ScrolledWindow {
+                        set_vexpand: true,
+                        set_hscrollbar_policy: gtk::PolicyType::Never,
 
-            adw::PreferencesGroup {
-                #[watch]
-                set_visible: model.supported,
+                        gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 24,
+                            set_margin_top: DIALOG_VERTICAL_PADDING,
+                            set_margin_bottom: DIALOG_VERTICAL_PADDING,
+                            set_margin_start: DIALOG_HORIZONTAL_PADDING,
+                            set_margin_end: DIALOG_HORIZONTAL_PADDING,
 
-                adw::ActionRow {
-                    set_title: "应用补丁更改",
-                    set_use_markup: false,
-                    #[watch]
-                    set_subtitle: &model.apply_hint(),
-                    add_suffix = &gtk::Button {
-                        set_label: "应用",
-                        set_valign: gtk::Align::Center,
-                        #[watch]
-                        set_sensitive: model.can_apply(),
-                        connect_clicked => PatchesMsg::Apply,
+                            #[local_ref]
+                            patch_group -> adw::PreferencesGroup {},
+
+                            adw::PreferencesGroup {
+                                adw::ActionRow {
+                                    set_title: "添加补丁",
+                                    set_subtitle: "从 JSON 文件导入补丁",
+                                    set_use_markup: false,
+                                    set_activatable: false,
+                                    add_suffix = &gtk::Button {
+                                        set_label: "添加",
+                                        set_valign: gtk::Align::Center,
+                                        connect_clicked[sender] => move |_| {
+                                            sender.input(PatchesDialogMsg::Add);
+                                        },
+                                    },
+                                },
+                            },
+                        },
                     },
                 },
             },
@@ -615,23 +590,14 @@ impl SimpleComponent for PatchesPage {
 
     fn init(
         init: Self::Init,
-        _root: Self::Root,
+        root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let PatchesInit {
-            shell,
-            page_toast,
-            root_path,
-            name,
-        } = init;
-        let config = config_store::store().config();
+        let PatchesDialogInit { window, editor } = init;
 
-        let patch_group = adw::PreferencesGroup::builder()
-            .title("补丁")
-            .description("补丁按从上到下的顺序应用。")
-            .build();
+        let patch_group = adw::PreferencesGroup::builder().build();
         let mc_row = adw::ActionRow::builder()
-            .title("Minecraft")
+            .title(title_markup("Minecraft", Some(&editor.mc_version)))
             .use_markup(true)
             .activatable(false)
             .build();
@@ -639,106 +605,39 @@ impl SimpleComponent for PatchesPage {
         let rows = FactoryVecDeque::builder()
             .launch(patch_group.clone())
             .forward(sender.input_sender(), |out| match out {
-                PatchRowOut::Move(mv) => PatchesMsg::Move(mv),
-                PatchRowOut::Toggle { key, enabled } => PatchesMsg::Toggle { key, enabled },
-                PatchRowOut::Remove(key) => PatchesMsg::Remove(key),
+                PatchRowOut::Move(mv) => PatchesDialogMsg::Move(mv),
+                PatchRowOut::Toggle { key, enabled } => PatchesDialogMsg::Toggle { key, enabled },
+                PatchRowOut::Remove(key) => PatchesDialogMsg::Remove(key),
             });
 
-        let mut model = Self {
-            shell,
-            config,
-            page_toast,
-            root_path,
-            name,
-            supported: false,
-            reason: None,
-            group: patch_group.clone(),
-            mc_row,
-            items: Vec::new(),
-            saved_patches: Vec::new(),
-            rows,
-            busy: false,
-            locked: false,
-            reported_busy: false,
-            reported_dirty: false,
-        };
-        model.reload();
         let widgets = view_output!();
+        let mut model = Self {
+            editor,
+            rows,
+            toast_overlay: widgets.toast_overlay.clone(),
+        };
+        model.refresh_rows();
+        let dialog = root;
+        glib::idle_add_local_once(move || dialog.present(Some(&window)));
         ComponentParts { model, widgets }
     }
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
-        let report = sender.clone();
-        self.handle(message, sender);
-        self.sync_outputs(&report);
-    }
-}
-
-impl PatchesPage {
-    fn handle(&mut self, message: PatchesMsg, sender: ComponentSender<Self>) {
         match message {
-            PatchesMsg::Reload => {
-                if !self.is_locked_out() {
-                    self.reload();
-                }
-            }
-            PatchesMsg::Renamed(name) => {
-                self.name = name;
-                if !self.is_locked_out() {
-                    self.reload();
-                }
-            }
-            PatchesMsg::SetLocked(locked) => {
-                self.locked = locked;
-            }
-            PatchesMsg::DiscardChanges => {
-                self.reload();
-            }
-            PatchesMsg::Move(mv) => {
-                if self.is_locked_out() {
-                    return;
-                }
-                move_item(&mut self.items, mv);
+            PatchesDialogMsg::Move(mv) => {
+                self.editor.move_item(mv);
                 self.refresh_rows();
             }
-            PatchesMsg::Toggle { key, enabled } => {
-                if self.is_locked_out() {
-                    return;
-                }
-                if let Some(PatchItem::Builtin {
-                    enabled: current, ..
-                }) = self
-                    .items
-                    .iter_mut()
-                    .find(|item| item.key() == key && matches!(item, PatchItem::Builtin { .. }))
-                {
-                    *current = enabled;
-                }
+            PatchesDialogMsg::Toggle { key, enabled } => {
+                self.editor.toggle_builtin(&key, enabled);
                 self.refresh_rows();
             }
-            PatchesMsg::Remove(key) => {
-                if self.is_locked_out() {
-                    return;
-                }
-                if let Some(index) = self
-                    .items
-                    .iter()
-                    .position(|item| matches!(item, PatchItem::User { .. }) && item.key() == key)
-                {
-                    self.items.remove(index);
-                    self.refresh_rows();
-                }
+            PatchesDialogMsg::Remove(key) => {
+                self.editor.remove_user(&key);
+                self.refresh_rows();
             }
-            PatchesMsg::Add => {
-                if !self.is_locked_out() && self.supported {
-                    choose_patch_file(&sender);
-                }
-            }
-            PatchesMsg::ImportPicked(path) => {
-                if self.is_locked_out() {
-                    return;
-                }
-                let sender = sender.clone();
+            PatchesDialogMsg::Add => choose_patch_file(&sender),
+            PatchesDialogMsg::ImportPicked(path) => {
                 relm4::spawn(async move {
                     let result = match tokio::fs::read_to_string(&path).await {
                         Ok(text) => serde_json::from_str::<VersionJsonPatch>(&text)
@@ -746,27 +645,19 @@ impl PatchesPage {
                             .map_err(|err| format!("无法解析补丁 JSON：{err}")),
                         Err(err) => Err(format!("无法读取补丁文件 {}：{err}", path.display())),
                     };
-                    let _ = sender.input_sender().send(PatchesMsg::Imported(result));
+                    let _ = sender
+                        .input_sender()
+                        .send(PatchesDialogMsg::Imported(result));
                 });
             }
-            PatchesMsg::Imported(result) => {
-                if self.is_locked_out() {
-                    return;
-                }
-                match result.and_then(|patch| add_user_patch(&mut self.items, *patch)) {
+            PatchesDialogMsg::Imported(result) => {
+                match result.and_then(|patch| self.editor.add_user(*patch)) {
                     Ok(()) => self.refresh_rows(),
-                    Err(err) => self.shell.page_toast(&self.page_toast, &err),
+                    Err(err) => self.toast(&err),
                 }
             }
-            PatchesMsg::Apply => self.apply(&sender),
-            PatchesMsg::ApplyFinished(Ok(())) => {
-                self.busy = false;
-                self.reload();
-                self.shell.page_toast(&self.page_toast, "已应用补丁");
-            }
-            PatchesMsg::ApplyFinished(Err(err)) => {
-                self.busy = false;
-                self.shell.page_toast(&self.page_toast, &err);
+            PatchesDialogMsg::Closed => {
+                let _ = sender.output(self.editor.clone());
             }
         }
     }
@@ -910,6 +801,16 @@ mod tests {
         }
     }
 
+    fn version_item(id: &str, label: &str) -> VersionItem {
+        VersionItem {
+            id: id.to_string(),
+            label: label.to_string(),
+            kind: String::new(),
+            badges: Vec::new(),
+            detail: None,
+        }
+    }
+
     #[test]
     fn enabled_ids_compare_applied_order() {
         let state = supported_state(vec![patch(json!({
@@ -924,7 +825,7 @@ mod tests {
             "version": "1"
         }))];
         // 内置补丁默认关闭，不影响已应用列表。
-        assert!(!is_dirty(&items, &saved));
+        assert!(!is_dirty(&items, &saved, "1.8.9"));
         let saved_with_builtin = vec![
             patch(json!({
                 "id": "lwjgl2-ime-fix",
@@ -933,12 +834,12 @@ mod tests {
             })),
             saved[0].clone(),
         ];
-        assert!(is_dirty(&items, &saved_with_builtin));
+        assert!(is_dirty(&items, &saved_with_builtin, "1.8.9"));
 
         // 同一个 id 的用户补丁内容变了也要算作未应用。
         let mut replacement = state.patches;
         replacement[0].name = "Changed".to_string();
-        assert!(is_dirty(&items, &replacement));
+        assert!(is_dirty(&items, &replacement, "1.8.9"));
 
         // 内置补丁版本落后不算页面上的未应用改动。
         let saved_builtin = vec![patch(json!({
@@ -949,7 +850,7 @@ mod tests {
         let state = supported_state(saved_builtin.clone());
         let items = build_items(&state);
         assert!(items[0].enabled());
-        assert!(!is_dirty(&items, &saved_builtin));
+        assert!(!is_dirty(&items, &saved_builtin, "1.8.9"));
     }
 
     #[test]
@@ -1153,5 +1054,83 @@ mod tests {
         );
         let after: Vec<String> = items.iter().map(|item| item.key().to_string()).collect();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn sync_loaders_keeps_changed_loader_in_place_and_removes_deselected() {
+        let state = supported_state(vec![
+            patch(json!({"id": "forge", "name": "Forge", "version": "1.8.9-11.15.1.2318"})),
+            patch(json!({"id": "custom", "name": "Custom", "version": "1"})),
+        ]);
+        let mut editor = PatchEditor::new(&state);
+        let forge = |id: &str, label: &str| vec![(LoaderKind::Forge, version_item(id, label))];
+
+        editor.sync_loaders(&forge("1.8.9-11.15.1.2318", "11.15.1.2318"));
+        assert!(!editor.is_dirty());
+
+        editor.sync_loaders(&forge("1.8.9-11.15.1.2319", "11.15.1.2319"));
+        let keys: Vec<&str> = editor.items.iter().map(PatchItem::key).collect();
+        assert_eq!(keys, ["forge", "lwjgl2-ime-fix", "custom"]);
+        assert!(editor.is_dirty());
+
+        editor.sync_loaders(&[]);
+        let keys: Vec<&str> = editor.items.iter().map(PatchItem::key).collect();
+        assert_eq!(keys, ["lwjgl2-ime-fix", "custom"]);
+    }
+
+    #[test]
+    fn sync_loaders_inserts_new_loader_before_dependents() {
+        let state = supported_state(vec![patch(json!({
+            "id": "optifine",
+            "name": "OptiFine",
+            "version": "1.8.9_HD_U_H6"
+        }))]);
+        let mut editor = PatchEditor::new(&state);
+        editor.sync_loaders(&[
+            (
+                LoaderKind::Forge,
+                version_item("1.8.9-11.15.1.2318", "11.15.1.2318"),
+            ),
+            (LoaderKind::OptiFine, version_item("HD_U_H6", "HD_U_H6")),
+        ]);
+        let keys: Vec<&str> = editor.items.iter().map(PatchItem::key).collect();
+        assert_eq!(keys, ["forge", "optifine", "lwjgl2-ime-fix"]);
+        assert!(dependency_order_valid(&editor.items));
+
+        let requests = editor.requests();
+        assert!(matches!(
+            requests[0],
+            PatchRequest::Loader(ref loader) if loader.kind == LoaderKind::Forge
+        ));
+        assert!(matches!(
+            requests[1],
+            PatchRequest::Loader(ref loader) if loader.kind == LoaderKind::OptiFine
+        ));
+    }
+
+    #[test]
+    fn sync_loaders_inserts_new_loader_before_user_dependent() {
+        let state = supported_state(vec![patch(json!({
+            "id": "needs-forge",
+            "name": "Needs Forge",
+            "version": "1",
+            "requires": [{"kind": "patch", "id": "forge"}]
+        }))]);
+        let mut editor = PatchEditor::new(&state);
+        editor.sync_loaders(&[(
+            LoaderKind::Forge,
+            version_item("1.8.9-11.15.1.2318", "11.15.1.2318"),
+        )]);
+        let keys: Vec<&str> = editor.items.iter().map(PatchItem::key).collect();
+        assert_eq!(keys, ["lwjgl2-ime-fix", "forge", "needs-forge"]);
+        let requests = editor.requests();
+        assert!(matches!(
+            requests[0],
+            PatchRequest::Loader(ref loader) if loader.kind == LoaderKind::Forge
+        ));
+        assert!(matches!(
+            &requests[1],
+            PatchRequest::Patch(patch) if patch.id == "needs-forge"
+        ));
     }
 }

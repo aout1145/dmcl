@@ -1,7 +1,8 @@
-//! 实例设置页的「实例」分类：图标、名称、分类、加载器与删除。
+//! 实例设置页的「实例」分类：图标、名称、分类、调整（加载器与补丁）与删除。
 //!
-//! 页面直接改实例目录里的文件：图标是 `logo.png`，分类在 `.dmcl/dmcl.json`，加载器通过版本
-//! 历史 `.dmcl/patches.json` 重建。所有文件操作都走后台任务，页面只维护一份展示状态。
+//! 页面直接改实例目录里的文件：图标是 `logo.png`，分类在 `.dmcl/dmcl.json`，加载器与补丁
+//! 通过版本历史 `.dmcl/patches.json` 重建；补丁在模态对话框里编辑，关闭后连同加载器选择一起
+//! 在本页「应用」。所有文件操作都走后台任务，页面只维护一份展示状态。
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -16,9 +17,7 @@ use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use dmcl_game::{InstanceLock, VersionRef, detect_version};
-use dmcl_install::{
-    LoaderKind, LoaderRequest, LoaderUpdate, update_loaders_task, validate_version_name,
-};
+use dmcl_install::{LoaderKind, PatchUpdate, update_patches_task, validate_version_name};
 use dmcl_mcmeta::layout::version_dir;
 
 use crate::config::{
@@ -35,7 +34,10 @@ use crate::gui::gtk4::widgets::category_picker::{
 use crate::gui::gtk4::widgets::instance_icon::{IconKind, choose_icon_file, save_png};
 
 use super::files::{delete_instance, rename_instance};
-use super::loaders::{CurrentLoader, LoaderSupport, read_loader_support};
+use super::loaders::{
+    CurrentLoader, LoaderSupport, PatchSupport, loader_support, read_patch_support,
+};
+use super::patches::{PatchEditor, PatchesDialog, PatchesDialogInit};
 
 /// 分类输入防抖：用户连续打字时只写最后一次。
 const CATEGORY_FLUSH_DELAY: Duration = Duration::from_millis(500);
@@ -51,10 +53,8 @@ pub(crate) struct GeneralInit {
 /// 「实例」分类发给设置页的输出。
 #[derive(Debug)]
 pub(crate) enum GeneralOut {
-    /// 加载器选择有未应用的更改。
+    /// 调整有未应用的更改。
     Dirty(bool),
-    /// 本页正在执行实例文件操作。
-    Busy(bool),
     /// 实例目录已经改名。
     Renamed { old: String, new: String },
     /// 实例目录已经删除。
@@ -67,7 +67,7 @@ enum Busy {
     Icon,
     Rename,
     Delete,
-    Loaders,
+    Apply,
 }
 
 #[derive(Debug)]
@@ -96,14 +96,15 @@ pub(crate) enum GeneralMsg {
     DeleteConfirmed,
     Deleted,
     DeleteFailed(String),
-    SetLocked(bool),
     DiscardChanges,
     LoaderChanged {
         kind: LoaderKind,
         item: Option<VersionItem>,
     },
-    ApplyLoaders,
-    LoadersFinished(Result<(), String>),
+    OpenPatches,
+    PatchesDialogClosed(PatchEditor),
+    ApplyAdjustments,
+    AdjustFinished(Result<(), String>),
 }
 
 pub(crate) struct GeneralPage {
@@ -127,26 +128,26 @@ pub(crate) struct GeneralPage {
     loader_supported: bool,
     loader_reason: Option<String>,
     mc_version: Option<String>,
-    current_loaders: Vec<CurrentLoader>,
+    /// 待应用的补丁状态；打开对话框时把副本交给它，关闭时再替换回来。
+    patch_editor: Option<PatchEditor>,
+    patches_dialog: Option<Controller<PatchesDialog>>,
     busy: Option<Busy>,
-    /// 另一页正在执行写实例的操作，本页控件与动作都要禁用。
-    locked: bool,
-    reported_busy: bool,
     reported_dirty: bool,
 }
 
 impl GeneralPage {
     fn is_busy(&self) -> bool {
-        self.busy.is_some() || self.locked
+        self.busy.is_some()
+    }
+
+    fn is_dirty(&self) -> bool {
+        self.patch_editor
+            .as_ref()
+            .is_some_and(PatchEditor::is_dirty)
     }
 
     fn sync_outputs(&mut self, sender: &ComponentSender<Self>) {
-        let busy = self.busy.is_some();
-        if busy != self.reported_busy {
-            self.reported_busy = busy;
-            let _ = sender.output(GeneralOut::Busy(busy));
-        }
-        let dirty = self.loader_dirty();
+        let dirty = self.is_dirty();
         if dirty != self.reported_dirty {
             self.reported_dirty = dirty;
             let _ = sender.output(GeneralOut::Dirty(dirty));
@@ -154,49 +155,42 @@ impl GeneralPage {
         self.category_picker.widget().set_sensitive(!self.is_busy());
     }
 
-    fn reset_loader_selection(&mut self) {
-        let current = self.current_loaders.clone();
-        for &kind in LOADER_KINDS {
-            let item = current
-                .iter()
-                .find(|loader| loader.kind == kind)
-                .map(current_item);
-            self.loaders.set_selection(kind, item);
-        }
+    fn can_apply_adjustments(&self) -> bool {
+        self.loader_supported && !self.is_busy() && self.is_dirty()
     }
 
-    fn loader_dirty(&self) -> bool {
-        let selected: Vec<(LoaderKind, String)> = self
-            .loaders
-            .selected()
-            .into_iter()
-            .map(|(kind, item)| (kind, item.id))
-            .collect();
-        if selected.len() != self.current_loaders.len() {
-            return true;
-        }
-        selected.iter().any(|(kind, id)| {
-            self.current_loaders
-                .iter()
-                .find(|loader| loader.kind == *kind)
-                .is_none_or(|loader| loader.id != *id)
-        })
-    }
-
-    fn can_apply_loaders(&self) -> bool {
-        self.loader_supported && !self.is_busy() && self.loader_dirty()
-    }
-
-    fn loader_hint(&self) -> String {
-        if self.busy == Some(Busy::Loaders) {
-            "正在应用加载器…".to_string()
-        } else if self.locked {
-            "正在处理其它实例操作…".to_string()
-        } else if self.loader_dirty() {
-            "有尚未应用的加载器更改。".to_string()
+    fn adjust_hint(&self) -> String {
+        if self.busy == Some(Busy::Apply) {
+            "正在应用调整…".to_string()
+        } else if self.is_dirty() {
+            "有尚未应用的调整更改。".to_string()
         } else {
-            "加载器与当前实例一致。".to_string()
+            "调整与当前实例一致。".to_string()
         }
+    }
+
+    fn sync_editor_loaders(&mut self) {
+        let selected = self.loaders.selected();
+        if let Some(editor) = &mut self.patch_editor {
+            editor.sync_loaders(&selected);
+        }
+    }
+
+    fn reload_adjust_state(&mut self) {
+        let support = read_patch_support(&self.root_path, &self.name);
+        match support {
+            PatchSupport::Supported(state) => {
+                let loader_support = loader_support(&state);
+                let supported = matches!(loader_support, LoaderSupport::Supported { .. });
+                self.apply_loader_support(loader_support);
+                self.patch_editor = supported.then(|| PatchEditor::new(&state));
+            }
+            PatchSupport::Unsupported(reason) => {
+                self.apply_loader_support(LoaderSupport::Unsupported(reason));
+                self.patch_editor = None;
+            }
+        }
+        self.sync_editor_loaders();
     }
 
     fn refresh_auto_icon(&self, sender: &ComponentSender<Self>) {
@@ -260,7 +254,6 @@ impl GeneralPage {
                 self.loader_supported = true;
                 self.loader_reason = None;
                 self.mc_version = Some(mc_version.clone());
-                self.current_loaders = loaders.clone();
                 self.loaders.set_minecraft(Some(LoaderMcContext {
                     mc_version,
                     release_time,
@@ -277,25 +270,20 @@ impl GeneralPage {
                 self.loader_supported = false;
                 self.loader_reason = Some(reason);
                 self.mc_version = None;
-                self.current_loaders.clear();
                 self.loaders.set_minecraft(None);
             }
         }
     }
 
-    fn apply_loaders(&mut self, sender: &ComponentSender<Self>) {
-        if !self.can_apply_loaders() {
+    fn apply_adjustments(&mut self, sender: &ComponentSender<Self>) {
+        if !self.can_apply_adjustments() {
             return;
         }
-        let loaders: Vec<LoaderRequest> = self
-            .loaders
-            .selected()
-            .into_iter()
-            .map(|(kind, item)| LoaderRequest {
-                kind,
-                version: item.id,
-            })
-            .collect();
+        self.sync_editor_loaders();
+        let Some(editor) = &self.patch_editor else {
+            return;
+        };
+        let patches = editor.requests();
         let options = {
             let config = self.config.read();
             config.install_options(config.download_source(), &self.root_path)
@@ -304,40 +292,57 @@ impl GeneralPage {
             Ok(options) => Arc::new(options),
             Err(err) => {
                 self.shell
-                    .page_toast(&self.page_toast, &format!("无法调整加载器：{err:#}"));
+                    .page_toast(&self.page_toast, &format!("无法应用调整：{err:#}"));
                 return;
             }
         };
-        let update = LoaderUpdate {
+        let update = PatchUpdate {
             version_name: self.name.clone(),
-            loaders,
+            patches,
         };
-        self.busy = Some(Busy::Loaders);
+        self.busy = Some(Busy::Apply);
         let shell = Rc::clone(&self.shell);
         let name = self.name.clone();
         let sender = sender.clone();
         relm4::spawn_local(async move {
-            match update_loaders_task(options, update).await {
+            match update_patches_task(options, update).await {
                 Ok(graph) => {
-                    let handle = shell.run(format!("调整 {name} 的加载器"), graph);
+                    let handle = shell.run(format!("调整 {name}"), graph);
                     shell.open_tasks();
                     let result = match handle.finished().await {
                         Ok(_) => Ok(()),
-                        Err(err) => Err(format!("调整加载器失败：{err}")),
+                        Err(err) => Err(format!("应用调整失败：{err}")),
                     };
                     let _ = sender
                         .input_sender()
-                        .send(GeneralMsg::LoadersFinished(result));
+                        .send(GeneralMsg::AdjustFinished(result));
                 }
                 Err(err) => {
                     let _ = sender
                         .input_sender()
-                        .send(GeneralMsg::LoadersFinished(Err(format!(
-                            "无法调整加载器：{err:#}"
+                        .send(GeneralMsg::AdjustFinished(Err(format!(
+                            "无法应用调整：{err:#}"
                         ))));
                 }
             }
         });
+    }
+
+    fn open_patches_dialog(&mut self, sender: &ComponentSender<Self>) {
+        if self.is_busy() || self.patches_dialog.is_some() || !self.loader_supported {
+            return;
+        }
+        let Some(window) = relm4::main_adw_application().active_window() else {
+            return;
+        };
+        self.sync_editor_loaders();
+        let Some(editor) = self.patch_editor.clone() else {
+            return;
+        };
+        let controller = PatchesDialog::builder()
+            .launch(PatchesDialogInit { window, editor })
+            .forward(sender.input_sender(), GeneralMsg::PatchesDialogClosed);
+        self.patches_dialog = Some(controller);
     }
 
     fn show_rename_dialog(&self, sender: &ComponentSender<Self>) {
@@ -529,8 +534,8 @@ impl SimpleComponent for GeneralPage {
 
             #[name(loader_group)]
             adw::PreferencesGroup {
-                set_title: "加载器",
-                set_description: Some("查看 Minecraft 版本，添加或更换加载器。"),
+                set_title: "调整",
+                set_description: Some("添加、更换加载器以及补丁。"),
                 #[watch]
                 set_visible: model.loader_supported,
                 #[watch]
@@ -545,30 +550,45 @@ impl SimpleComponent for GeneralPage {
                     set_subtitle: model.mc_version.as_deref().unwrap_or(""),
                 },
 
+                #[name(patch_row)]
+                adw::ActionRow {
+                    set_title: "自定义补丁",
+                    set_subtitle: "调整已有补丁顺序或添加自定义补丁",
+                    set_use_markup: false,
+                    set_activatable: true,
+                    connect_activated => GeneralMsg::OpenPatches,
+
+                    add_suffix = &gtk::Image {
+                        set_icon_name: Some("go-next-symbolic"),
+                        set_valign: gtk::Align::Center,
+                        add_css_class: "dim-label",
+                    },
+                },
+
                 #[name(apply_row)]
                 adw::ActionRow {
-                    set_title: "应用加载器更改",
+                    set_title: "应用更改",
                     set_use_markup: false,
                     #[watch]
-                    set_subtitle: &model.loader_hint(),
+                    set_subtitle: &model.adjust_hint(),
                     add_suffix = &gtk::Button {
                         set_label: "应用",
                         set_valign: gtk::Align::Center,
                         #[watch]
-                        set_sensitive: model.can_apply_loaders(),
-                        connect_clicked => GeneralMsg::ApplyLoaders,
+                        set_sensitive: model.can_apply_adjustments(),
+                        connect_clicked => GeneralMsg::ApplyAdjustments,
                     },
                 },
             },
 
             adw::PreferencesGroup {
-                set_title: "加载器",
-                set_description: Some("查看 Minecraft 版本，添加或更换加载器。"),
+                set_title: "调整",
+                set_description: Some("添加、更换加载器以及补丁。"),
                 #[watch]
                 set_visible: !model.loader_supported,
 
                 adw::ActionRow {
-                    set_title: "无法调整加载器",
+                    set_title: "无法调整",
                     set_activatable: false,
                     set_use_markup: false,
                     #[watch]
@@ -610,8 +630,16 @@ impl SimpleComponent for GeneralPage {
         } = init;
         let config = config_store::store().config();
         let category = read_instance_category_sync(&root_path, &name).unwrap_or_default();
-        let support = read_loader_support(&root_path, &name);
+        let patch_support = read_patch_support(&root_path, &name);
+        let support = match &patch_support {
+            PatchSupport::Supported(state) => loader_support(state),
+            PatchSupport::Unsupported(reason) => LoaderSupport::Unsupported(reason.clone()),
+        };
         let supported = matches!(support, LoaderSupport::Supported { .. });
+        let patch_editor = match &patch_support {
+            PatchSupport::Supported(state) if supported => Some(PatchEditor::new(state)),
+            _ => None,
+        };
 
         let category_picker = CategoryPicker::builder()
             .launch(CategoryPickerInit {
@@ -658,10 +686,9 @@ impl SimpleComponent for GeneralPage {
             loader_supported: false,
             loader_reason: None,
             mc_version: None,
-            current_loaders: Vec::new(),
+            patch_editor,
+            patches_dialog: None,
             busy: None,
-            locked: false,
-            reported_busy: false,
             reported_dirty: false,
         };
 
@@ -672,12 +699,15 @@ impl SimpleComponent for GeneralPage {
                 widgets.loader_group.add(&row);
             }
         }
-        // 加载器行在运行时才加入分组；把「应用加载器更改」重新挂到末尾。
+        // 加载器行在运行时才加入分组；把补丁入口与应用行重新挂到末尾。
+        widgets.loader_group.remove(&widgets.patch_row);
         widgets.loader_group.remove(&widgets.apply_row);
+        widgets.loader_group.add(&widgets.patch_row);
         widgets.loader_group.add(&widgets.apply_row);
 
         let mut model = model;
         model.apply_loader_support(support);
+        model.sync_editor_loaders();
         model.refresh_auto_icon(&sender);
         ComponentParts { model, widgets }
     }
@@ -890,24 +920,26 @@ impl GeneralPage {
                 self.shell
                     .page_toast(&self.page_toast, &format!("删除实例失败：{err}"));
             }
-            GeneralMsg::SetLocked(locked) => {
-                self.locked = locked;
-            }
             GeneralMsg::DiscardChanges => {
-                self.reset_loader_selection();
+                self.reload_adjust_state();
             }
             GeneralMsg::LoaderChanged { kind, item } => {
                 self.loaders.update_selection(kind, item);
+                self.sync_editor_loaders();
             }
-            GeneralMsg::ApplyLoaders => self.apply_loaders(&sender),
-            GeneralMsg::LoadersFinished(Ok(())) => {
+            GeneralMsg::OpenPatches => self.open_patches_dialog(&sender),
+            GeneralMsg::PatchesDialogClosed(editor) => {
+                self.patches_dialog = None;
+                self.patch_editor = Some(editor);
+            }
+            GeneralMsg::ApplyAdjustments => self.apply_adjustments(&sender),
+            GeneralMsg::AdjustFinished(Ok(())) => {
                 self.busy = None;
-                let support = read_loader_support(&self.root_path, &self.name);
-                self.apply_loader_support(support);
+                self.reload_adjust_state();
                 self.refresh_auto_icon(&sender);
-                self.shell.page_toast(&self.page_toast, "已更新加载器");
+                self.shell.page_toast(&self.page_toast, "已应用调整");
             }
-            GeneralMsg::LoadersFinished(Err(err)) => {
+            GeneralMsg::AdjustFinished(Err(err)) => {
                 self.busy = None;
                 self.shell.page_toast(&self.page_toast, &err);
             }

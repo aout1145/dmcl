@@ -1,4 +1,4 @@
-//! 读取实例的补丁历史：供加载器页与补丁页展示和修改。
+//! 读取实例的补丁历史：供「调整」分组与补丁对话框展示和修改。
 //!
 //! 只认 Dacite 写入的 `.dmcl/patches.json`。没有补丁历史的实例（其它启动器安装的）
 //! 不支持调整；历史损坏或不兼容时返回具体原因。
@@ -86,13 +86,8 @@ fn read_patch_state(root: &Path, name: &str) -> anyhow::Result<PatchState> {
     })
 }
 
-/// 读取实例的加载器信息；读不到或不是 Dacite 安装的实例时返回原因。
-pub(crate) fn read_loader_support(root: &Path, name: &str) -> LoaderSupport {
-    let state = match read_patch_state(root, name) {
-        Ok(state) => state,
-        Err(err) => return LoaderSupport::Unsupported(format!("{err:#}")),
-    };
-
+/// 从补丁历史整理出实例当前的加载器信息。
+pub(crate) fn loader_support(state: &PatchState) -> LoaderSupport {
     let mut loaders: Vec<CurrentLoader> = Vec::new();
     for patch in &state.patches {
         let Some(kind) = LoaderKind::from_patch_id(&patch.id) else {
@@ -109,8 +104,8 @@ pub(crate) fn read_loader_support(root: &Path, name: &str) -> LoaderSupport {
     }
 
     LoaderSupport::Supported {
-        mc_version: state.mc_version,
-        release_time: state.base.release_time,
+        mc_version: state.mc_version.clone(),
+        release_time: state.base.release_time.clone(),
         loaders,
     }
 }
@@ -179,6 +174,13 @@ mod tests {
         .unwrap();
     }
 
+    fn loader_support_at(root: &Path, name: &str) -> LoaderSupport {
+        match read_patch_support(root, name) {
+            PatchSupport::Supported(state) => loader_support(&state),
+            PatchSupport::Unsupported(reason) => LoaderSupport::Unsupported(reason),
+        }
+    }
+
     fn loaders(support: LoaderSupport) -> (String, Vec<CurrentLoader>) {
         match support {
             LoaderSupport::Supported {
@@ -205,7 +207,7 @@ mod tests {
             ]),
         );
 
-        let (mc_version, loaders) = loaders(read_loader_support(&root, "inst"));
+        let (mc_version, loaders) = loaders(loader_support_at(&root, "inst"));
         assert_eq!(mc_version, "1.20.1");
         assert_eq!(loaders.len(), 2);
         assert_eq!(loaders[0].kind, LoaderKind::Forge);
@@ -239,7 +241,7 @@ mod tests {
             json!([]),
         );
 
-        match read_loader_support(&root, "inst") {
+        match loader_support_at(&root, "inst") {
             LoaderSupport::Supported { release_time, .. } => {
                 assert_eq!(release_time.as_deref(), Some("2015-07-29T12:00:00+00:00"));
             }
@@ -247,7 +249,7 @@ mod tests {
         }
 
         write_history(&root, json!({"id": "1.20.1"}), json!([]));
-        match read_loader_support(&root, "inst") {
+        match loader_support_at(&root, "inst") {
             LoaderSupport::Supported { release_time, .. } => assert!(release_time.is_none()),
             LoaderSupport::Unsupported(reason) => panic!("{reason}"),
         }
@@ -260,7 +262,7 @@ mod tests {
         let root = root("bare");
         write_version(&root, json!({"id": "inst"}));
         assert!(matches!(
-            read_loader_support(&root, "inst"),
+            loader_support_at(&root, "inst"),
             LoaderSupport::Unsupported(_)
         ));
 
@@ -296,7 +298,7 @@ mod tests {
             ]),
         );
         assert!(matches!(
-            read_loader_support(&root, "inst"),
+            loader_support_at(&root, "inst"),
             LoaderSupport::Unsupported(_)
         ));
         assert!(matches!(
