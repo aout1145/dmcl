@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
+use dmcl_account::requires_login;
 use dmcl_game::VersionRef;
 use dmcl_java::JavaResolver;
 
@@ -78,7 +79,13 @@ pub(crate) async fn run(
         .map(|_| ());
     printer.finish();
     // 游戏已是独立子进程，stdout / stderr 继续继承当前终端；CLI 不再等它退出。
-    result
+    result.map_err(|err| {
+        if requires_login(&err) {
+            err.context("请运行 `dacite account login` 重新登录")
+        } else {
+            err
+        }
+    })
 }
 
 #[cfg(test)]

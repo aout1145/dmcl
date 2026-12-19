@@ -13,12 +13,14 @@ use serde::{Deserialize, Serialize};
 use super::{Config, ConfigWarning, ConfigWarningAction, LaunchConfig};
 
 /// 系统钥匙串里区分 dmcl 凭据的服务名；用户名是配置里的账户键。
-const KEYRING_SERVICE: &str = "dmcl";
+///
+/// 带缓存的凭据格式换了服务名，旧服务名 `dmcl` 下的条目直接忽略。
+const KEYRING_SERVICE: &str = "dmcl-v2";
 
 /// 一个账户条目。
 ///
-/// 微软账户只把玩家名与 uuid 写进配置；凭据（uuid + refresh token）在系统钥匙串里，
-/// 按账户键存取。
+/// 微软账户只把玩家名与 uuid 写进配置；凭据（uuid + refresh token + 会话缓存）在
+/// 系统钥匙串里，按账户键存取。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AccountConfig {

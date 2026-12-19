@@ -12,19 +12,39 @@ use std::cell::Cell;
 
 use std::sync::Arc;
 
+use dmcl_account::requires_login;
 use dmcl_task::{Cancelled, TaskGraph};
 
 use super::tasks::{TaskMsg, TaskOutcome};
 use super::toast::{PageToast, ToastService};
 
+/// 任务失败原因：给用户看的文本，以及是否是需要重新登录的账户错误。
+#[derive(Debug)]
+pub(crate) struct TaskError {
+    pub message: String,
+    pub requires_login: bool,
+}
+
 /// 任务结果句柄：`finished().await` 拿到最终节点的 `Arc<O>`。
 pub(crate) struct TaskHandle<O> {
-    rx: tokio::sync::oneshot::Receiver<Result<Arc<O>, String>>,
+    rx: tokio::sync::oneshot::Receiver<Result<Arc<O>, TaskError>>,
 }
 
 impl<O> TaskHandle<O> {
     pub async fn finished(self) -> Result<Arc<O>, String> {
-        self.rx.await.unwrap_or_else(|_| Err("任务已结束".into()))
+        self.finished_detailed()
+            .await
+            .map_err(|error| error.message)
+    }
+
+    /// 和 `finished` 一样，但保留结构化失败原因，供启动链判断是否需要重新登录。
+    pub async fn finished_detailed(self) -> Result<Arc<O>, TaskError> {
+        self.rx.await.unwrap_or_else(|_| {
+            Err(TaskError {
+                message: "任务已结束".into(),
+                requires_login: false,
+            })
+        })
     }
 }
 
@@ -71,11 +91,15 @@ impl Shell {
                 err.chain()
                     .any(|cause| cause.downcast_ref::<Cancelled>().is_some())
             });
-            let result = raw.map_err(|err| format!("{err:#}"));
+            let login_required = raw.as_ref().err().is_some_and(requires_login);
+            let result = raw.map_err(|err| TaskError {
+                message: format!("{err:#}"),
+                requires_login: login_required,
+            });
             let outcome = match &result {
                 Ok(_) => TaskOutcome::Succeeded,
-                Err(error) if cancelled => TaskOutcome::Cancelled(Some(error.clone())),
-                Err(error) => TaskOutcome::Failed(error.clone()),
+                Err(error) if cancelled => TaskOutcome::Cancelled(Some(error.message.clone())),
+                Err(error) => TaskOutcome::Failed(error.message.clone()),
             };
             let _ = done.send(TaskMsg::Finished { id, outcome });
             let _ = tx.send(result);

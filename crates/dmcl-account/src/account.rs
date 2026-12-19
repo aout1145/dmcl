@@ -39,6 +39,9 @@ pub trait AccountSource: Send + Sync {
     /// 确保拿到一个可用会话。
     async fn login(&self) -> Result<Account>;
 
-    /// 刷新已有会话。
+    /// 刷新已有会话；允许复用本地缓存的实现可以走短路。
     async fn refresh(&self) -> Result<Account>;
+
+    /// 忽略本地缓存，强制重新完成一次完整刷新。
+    async fn force_refresh(&self) -> Result<Account>;
 }

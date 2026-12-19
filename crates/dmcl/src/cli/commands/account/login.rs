@@ -2,9 +2,7 @@
 
 use anyhow::{Result, anyhow};
 use clap::ValueEnum;
-use dmcl_account::{
-    DeviceCodePresenter, DeviceCodePrompt, RefreshTokenStore, StoredCredential, device_code_login,
-};
+use dmcl_account::{DeviceCodePresenter, DeviceCodePrompt, RefreshTokenStore, device_code_login};
 
 use crate::config::{AccountConfig, Config, KeyringTokenStore, unique_account_name};
 
@@ -64,12 +62,7 @@ async fn login_microsoft(username: Option<&str>, config: &mut Config) -> Result<
     let key = unique_account_name(&config.accounts, &login.account.username);
 
     // 先写钥匙串：失败时配置保持不变，不会留下一个指向空凭据的账户。
-    KeyringTokenStore::new(&key)
-        .save(&StoredCredential {
-            uuid: login.account.uuid.clone(),
-            refresh_token: login.refresh_token,
-        })
-        .await?;
+    KeyringTokenStore::new(&key).save(&login.credential).await?;
 
     config.accounts.insert(
         key.clone(),

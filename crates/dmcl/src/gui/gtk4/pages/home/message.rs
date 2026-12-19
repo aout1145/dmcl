@@ -6,6 +6,7 @@ use std::sync::Arc;
 use dmcl_launch::{GameSession, PreparedLaunch};
 
 use crate::config::{LaunchConfig, LoadedInstanceConfig};
+use crate::gui::gtk4::widgets::account_login::LoginMsg;
 use crate::gui::gtk4::widgets::instance_icon::InstanceIcon;
 
 /// 一个已安装实例及其分类与图标。
@@ -49,6 +50,17 @@ pub(crate) enum HomeMsg {
     Launched { name: String, session: GameSession },
     /// 启动链失败或被取消。
     LaunchFailed { name: String },
+    /// 启动链因账户需要重新登录而中止；保留本次启动配置用于登录后重试。
+    LaunchLoginRequired { name: String, launch: LaunchConfig },
+    /// 启动触发的重新登录窗口事件。
+    Login(LoginMsg),
+    /// 重新登录的凭据已经写入钥匙串（或写入失败）。
+    ReloginCredentialSaved {
+        key: String,
+        username: String,
+        uuid: String,
+        error: Option<String>,
+    },
     /// 本页启动的进程已经退出。
     MonitorExited {
         name: String,

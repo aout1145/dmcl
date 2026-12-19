@@ -58,6 +58,10 @@ impl AccountSource for OfflineAccountSource {
     async fn refresh(&self) -> Result<Account> {
         Ok(self.account())
     }
+
+    async fn force_refresh(&self) -> Result<Account> {
+        Ok(self.account())
+    }
 }
 
 #[cfg(test)]

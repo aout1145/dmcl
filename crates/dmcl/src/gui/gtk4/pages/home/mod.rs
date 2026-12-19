@@ -26,14 +26,16 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
+use dmcl_account::{DeviceCodeLogin, RefreshTokenStore};
 use dmcl_game::{VersionRef, detect_version};
 use dmcl_launch::GameSession;
 use dmcl_mcmeta::layout::{installed_versions, version_dir};
 use dmcl_task::CancelHandle;
 
-use crate::config::{LaunchConfig, read_instance_category};
+use crate::config::{AccountConfig, KeyringTokenStore, LaunchConfig, read_instance_category};
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::watch::{DirWatcher, WatchPolicy, nearest_existing};
+use crate::gui::gtk4::widgets::account_login::{LoginMsg, LoginPurpose, MicrosoftLogin};
 use crate::gui::gtk4::widgets::instance_icon::{IconKind, InstanceIcon};
 
 use category_section::{CategorySection, group_instances};
@@ -92,6 +94,12 @@ enum RuntimeSource {
     },
 }
 
+/// 等待重新登录后自动重试的一次启动。
+struct PendingRelogin {
+    name: String,
+    launch: LaunchConfig,
+}
+
 /// 组件里的后台任务；drop 时主动中止。
 struct TaskGuard(relm4::JoinHandle<()>);
 
@@ -126,6 +134,9 @@ pub(crate) struct HomePage {
     runtimes: HashMap<String, InstanceRuntime>,
     /// 每次点击启动分配的编号，用来丢弃已经取消或过期的异步读取结果。
     next_launch_token: u64,
+    /// 启动触发的微软重新登录窗口与待重试的启动。
+    login: MicrosoftLogin,
+    pending_relogin: Option<PendingRelogin>,
     watch_task: Option<TaskGuard>,
 }
 
@@ -288,6 +299,8 @@ impl SimpleComponent for HomePage {
             icons: HashMap::new(),
             runtimes: HashMap::new(),
             next_launch_token: 0,
+            login: MicrosoftLogin::new(),
+            pending_relogin: None,
             watch_task: None,
         };
 
@@ -425,6 +438,16 @@ impl SimpleComponent for HomePage {
                     self.sync_sections();
                 }
             }
+            HomeMsg::LaunchLoginRequired { name, launch } => {
+                self.handle_launch_login_required(name, launch, &sender)
+            }
+            HomeMsg::Login(message) => self.handle_login(message, &sender),
+            HomeMsg::ReloginCredentialSaved {
+                key,
+                username,
+                uuid,
+                error,
+            } => self.finish_relogin(key, username, uuid, error, &sender),
             HomeMsg::MonitorExited {
                 name,
                 stopped,
@@ -588,11 +611,12 @@ impl HomePage {
         self.shell.open_tasks();
         let sender = sender.clone();
         let task_name = name;
+        let retry_launch = launch;
         // 这个任务不挂在 HomePage 的 TaskGuard 上：关闭标签后启动链继续跑，结果仍会
         // 回到常驻的组件。只有程序退出时发送失败，GameSession 随消息一起丢弃，
         // 游戏进程继续独立运行。
         relm4::spawn(async move {
-            match handle.finished().await {
+            match handle.finished_detailed().await {
                 Ok(session) => match std::sync::Arc::try_unwrap(session) {
                     Ok(session) => {
                         let _ = sender.input_sender().send(HomeMsg::Launched {
@@ -606,6 +630,12 @@ impl HomePage {
                             .send(HomeMsg::LaunchFailed { name: task_name });
                     }
                 },
+                Err(error) if error.requires_login => {
+                    let _ = sender.input_sender().send(HomeMsg::LaunchLoginRequired {
+                        name: task_name,
+                        launch: retry_launch,
+                    });
+                }
                 Err(_) => {
                     let _ = sender
                         .input_sender()
@@ -784,6 +814,160 @@ impl HomePage {
     fn deselect(&mut self) {
         self.selected = None;
         self.apply_selection();
+    }
+
+    /// 启动链因账户未登录 / 凭据失效中止：清理启动状态，直接弹重新登录窗口并记住这次启动。
+    fn handle_launch_login_required(
+        &mut self,
+        name: String,
+        launch: LaunchConfig,
+        sender: &ComponentSender<Self>,
+    ) {
+        if self
+            .runtimes
+            .get(&name)
+            .is_some_and(|runtime| matches!(runtime.source, RuntimeSource::Starting { .. }))
+        {
+            self.runtimes.remove(&name);
+            self.sync_sections();
+        }
+        let Some(key) = launch.account.clone() else {
+            return;
+        };
+        let is_microsoft = matches!(
+            self.config.read().accounts.get(&key),
+            Some(AccountConfig::Microsoft { .. })
+        );
+        if !is_microsoft {
+            return;
+        }
+        if self.login.is_active() {
+            self.shell
+                .global_toast("请先完成或关闭当前的登录窗口，再重试启动");
+            return;
+        }
+        self.pending_relogin = Some(PendingRelogin { name, launch });
+        self.login.start(
+            &self.shell,
+            LoginPurpose::Relogin(key),
+            sender.input_sender().clone(),
+            HomeMsg::Login,
+        );
+    }
+
+    fn handle_login(&mut self, message: LoginMsg, sender: &ComponentSender<Self>) {
+        match message {
+            LoginMsg::Prompt { generation, prompt } => self.login.prompt(generation, &prompt),
+            LoginMsg::Done { generation, result } => {
+                let Some((purpose, result)) = self.login.finish(generation, result) else {
+                    return;
+                };
+                let LoginPurpose::Relogin(key) = purpose else {
+                    return;
+                };
+                match result {
+                    Ok(login) => self.save_relogin(key, login, sender),
+                    Err(err) => {
+                        self.pending_relogin = None;
+                        self.shell.global_toast(&format!("重新登录失败：{err}"));
+                    }
+                }
+            }
+            LoginMsg::Closed { generation } => {
+                if self.login.closed(generation) {
+                    self.pending_relogin = None;
+                }
+            }
+        }
+    }
+
+    fn save_relogin(
+        &mut self,
+        key: String,
+        login: DeviceCodeLogin,
+        sender: &ComponentSender<Self>,
+    ) {
+        let username = login.account.username.clone();
+        let uuid = login.account.uuid.clone();
+        let credential = login.credential;
+        let sender = sender.clone();
+        relm4::spawn(async move {
+            let error = KeyringTokenStore::new(&key)
+                .save(&credential)
+                .await
+                .err()
+                .map(|err| format!("{err:#}"));
+            let _ = sender.input_sender().send(HomeMsg::ReloginCredentialSaved {
+                key,
+                username,
+                uuid,
+                error,
+            });
+        });
+    }
+
+    fn finish_relogin(
+        &mut self,
+        key: String,
+        username: String,
+        uuid: String,
+        error: Option<String>,
+        sender: &ComponentSender<Self>,
+    ) {
+        if let Some(error) = error {
+            self.pending_relogin = None;
+            self.shell
+                .global_toast(&format!("保存 Microsoft 登录凭据失败：{error}"));
+            return;
+        }
+
+        let mut update_error = None;
+        let shell = self.shell.clone();
+        config_store::store().update(
+            |config| {
+                let Some(AccountConfig::Microsoft {
+                    username: saved_name,
+                    uuid: saved_uuid,
+                }) = config.accounts.get_mut(&key)
+                else {
+                    update_error = Some(format!("账户「{key}」已不存在"));
+                    return;
+                };
+                *saved_name = username;
+                *saved_uuid = uuid;
+            },
+            move |err| shell.global_toast(&format!("保存配置失败：{err:#}")),
+        );
+        if let Some(error) = update_error {
+            self.pending_relogin = None;
+            self.shell.global_toast(&format!("无法更新账户：{error}"));
+            return;
+        }
+
+        let Some(pending) = self.pending_relogin.take() else {
+            return;
+        };
+        // 登录窗口关闭到凭据落盘之间用户已经手动启动了同一实例：不再重复启动。
+        if self.runtimes.contains_key(&pending.name) {
+            self.shell.global_toast("账户已重新登录");
+            return;
+        }
+        self.shell
+            .global_toast(&format!("已重新登录，正在重新启动「{}」", pending.name));
+        let token = self.next_launch_token;
+        self.next_launch_token = self.next_launch_token.wrapping_add(1);
+        self.runtimes.insert(
+            pending.name.clone(),
+            InstanceRuntime {
+                state: InstanceState::Starting,
+                source: RuntimeSource::Starting {
+                    cancel: None,
+                    token,
+                },
+            },
+        );
+        self.sync_sections();
+        self.begin_start(pending.name, token, pending.launch, sender);
     }
 }
 

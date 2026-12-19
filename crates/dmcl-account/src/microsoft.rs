@@ -4,14 +4,15 @@
 //!
 //! * [`device_code_login`] 是交互式授权，只在交互式登录场景里调用：展示一次性代码，
 //!   轮询 Microsoft 登录服务，成功后再换 Xbox / Minecraft 会话；
-//! * [`MicrosoftAccountSource`] 是启动链使用的账户源：只读取持久化的凭据
-//!   （uuid + refresh token）并静默刷新，不会在启动游戏时突然要求用户去浏览器授权。
+//! * [`MicrosoftAccountSource`] 是启动链使用的账户源：读取持久化的凭据（uuid +
+//!   refresh token + 可选 Minecraft 会话缓存），不会在启动游戏时突然要求用户去浏览器授权。
 //!
-//! refresh token 怎么存由调用方通过 [`RefreshTokenStore`] 决定；这个 crate 不直接
-//! 依赖系统钥匙串，测试与无桌面环境也能换成内存实现。
+//! Minecraft access token 还在有效期内时，启动只用它刷新一次档案；缓存过期或被服务端
+//! 拒绝时再回退到完整刷新。凭据怎么存由调用方通过 [`RefreshTokenStore`] 决定；这个
+//! crate 不直接依赖系统钥匙串，测试与无桌面环境也能换成内存实现。
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,10 @@ const XBOX_LIVE_XSTS_RELYING_PARTY: &str = "http://xboxlive.com";
 const MINECRAFT_LOGIN_URL: &str =
     "https://api.minecraftservices.com/authentication/login_with_xbox";
 const MINECRAFT_PROFILE_URL: &str = "https://api.minecraftservices.com/minecraft/profile";
+/// Minecraft 登录响应没给 `expires_in` 时按一小时缓存；估算偏差会由 401 回退兜底。
+const DEFAULT_MINECRAFT_TOKEN_LIFETIME_SECS: u64 = 60 * 60;
+/// 缓存过期前留出的余量，避免启动过程中 token 刚好失效。
+const CACHED_SESSION_MARGIN_SECS: u64 = 5 * 60;
 
 /// 设备代码流要展示给用户的信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,16 +64,33 @@ pub trait DeviceCodePresenter: Send + Sync {
 pub struct DeviceCodeLogin {
     /// 可启动的账户快照。
     pub account: Account,
-    /// 需要由调用方保存的 refresh token；下一次启动靠它静默刷新。
-    pub refresh_token: String,
+    /// 需要由调用方保存的凭据；下一次启动靠它静默刷新。
+    pub credential: StoredCredential,
 }
 
 impl std::fmt::Debug for DeviceCodeLogin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DeviceCodeLogin")
             .field("account", &self.account)
-            .field("refresh_token", &"<已隐藏>")
+            .field("credential", &"<已隐藏>")
             .finish()
+    }
+}
+
+/// 缓存的 Minecraft 会话：有效期内启动只需刷新一次档案。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedMinecraftSession {
+    /// `login_with_xbox` 换到的 Minecraft access token。
+    pub access_token: String,
+    /// Xbox User ID；完整刷新时从 XSTS 响应取得，缓存命中时直接复用。
+    pub xuid: String,
+    /// 到期时间（Unix 秒）。
+    pub expires_at: u64,
+}
+
+impl CachedMinecraftSession {
+    fn is_usable_at(&self, now: u64) -> bool {
+        now.saturating_add(CACHED_SESSION_MARGIN_SECS) < self.expires_at
     }
 }
 
@@ -82,6 +104,8 @@ pub struct StoredCredential {
     pub uuid: String,
     /// 用来换新会话的 refresh token。
     pub refresh_token: String,
+    /// 上次完整刷新得到的 Minecraft 会话；缺失、过期或被服务端拒绝时重新完整刷新。
+    pub cached_session: Option<CachedMinecraftSession>,
 }
 
 /// 微软凭据的持久化。
@@ -123,6 +147,94 @@ impl MicrosoftAccountSource {
     }
 }
 
+/// 账户需要重新走交互式登录：没有持久化凭据，或者 refresh token 已失效。
+#[derive(Debug)]
+struct ReauthorizationRequired;
+
+impl std::fmt::Display for ReauthorizationRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("需要重新登录")
+    }
+}
+
+impl std::error::Error for ReauthorizationRequired {}
+
+/// 判断刷新错误是否表示账户需要重新交互登录，调用方可以据此直接弹出登录流程。
+pub fn requires_login(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.downcast_ref::<ReauthorizationRequired>().is_some())
+}
+
+impl MicrosoftAccountSource {
+    async fn refresh_inner(&self, use_cache: bool) -> Result<Account> {
+        let mut credential = self.store.load().await?;
+        let credential = match &mut credential {
+            Some(credential) if same_profile(&credential.uuid, &self.uuid) => credential,
+            _ => {
+                return Err(anyhow::Error::new(ReauthorizationRequired)
+                    .context(format!("账户「{}」尚未登录", self.name)));
+            }
+        };
+
+        if use_cache
+            && let Some(cached) = credential
+                .cached_session
+                .as_ref()
+                .filter(|session| session.is_usable_at(unix_now()))
+        {
+            match fetch_profile(&self.http, &cached.access_token).await {
+                Ok(profile) => {
+                    return Ok(Account {
+                        username: profile.name,
+                        uuid: profile.id,
+                        access_token: cached.access_token.clone(),
+                        user_type: "msa".to_string(),
+                        xuid: cached.xuid.clone(),
+                    });
+                }
+                // 缓存 token 被提前吊销或时钟偏差导致过期：继续走完整刷新。
+                Err(ProfileError::Unauthorized) => {}
+                Err(error) => return Err(error.into_anyhow()),
+            }
+        }
+
+        let token = match exchange_refresh_token(&self.http, &credential.refresh_token).await {
+            Ok(token) => token,
+            Err(SessionError::InvalidGrant) => {
+                return Err(anyhow::Error::new(ReauthorizationRequired)
+                    .context(format!("账户「{}」的登录已过期", self.name)));
+            }
+            Err(SessionError::Other(err)) => return Err(err),
+        };
+
+        // Microsoft 会轮换 refresh token，旧的可能随即失效；先写回新凭据再继续
+        // 换 Xbox / Minecraft 会话，避免后续步骤失败时丢掉新 token。会话缓存此时
+        // 已失效，写回时一并清掉。
+        let TokenResponse {
+            access_token,
+            refresh_token,
+        } = token;
+        if let Some(rotated) = refresh_token
+            && rotated != credential.refresh_token
+        {
+            credential.refresh_token = rotated;
+            credential.cached_session = None;
+            self.store.save(credential).await?;
+        }
+
+        let session = authenticate_minecraft(&self.http, &access_token).await?;
+        credential.cached_session = Some(CachedMinecraftSession {
+            access_token: session.account.access_token.clone(),
+            xuid: session.account.xuid.clone(),
+            expires_at: session.expires_at,
+        });
+        // 缓存只是加速：写入失败不影响本次启动，下次重新完整刷新即可。
+        let _ = self.store.save(credential).await;
+        Ok(session.account)
+    }
+}
+
 #[async_trait::async_trait]
 impl AccountSource for MicrosoftAccountSource {
     fn name(&self) -> &str {
@@ -134,38 +246,11 @@ impl AccountSource for MicrosoftAccountSource {
     }
 
     async fn refresh(&self) -> Result<Account> {
-        let credential = self.store.load().await?;
-        let credential = match credential {
-            Some(credential) if same_profile(&credential.uuid, &self.uuid) => credential,
-            _ => return Err(anyhow!("账户「{}」尚未登录", self.name)),
-        };
+        self.refresh_inner(true).await
+    }
 
-        let token = match exchange_refresh_token(&self.http, &credential.refresh_token).await {
-            Ok(token) => token,
-            Err(SessionError::InvalidGrant) => {
-                return Err(anyhow!("账户「{}」的登录已过期", self.name));
-            }
-            Err(SessionError::Other(err)) => return Err(err),
-        };
-
-        // Microsoft 会轮换 refresh token，旧的可能随即失效；先写回新凭据再继续
-        // 换 Xbox / Minecraft 会话，避免后续步骤失败时丢掉新 token。
-        let TokenResponse {
-            access_token,
-            refresh_token,
-        } = token;
-        if let Some(rotated) = refresh_token
-            && rotated != credential.refresh_token
-        {
-            self.store
-                .save(&StoredCredential {
-                    uuid: credential.uuid,
-                    refresh_token: rotated,
-                })
-                .await?;
-        }
-
-        authenticate_minecraft(&self.http, &access_token).await
+    async fn force_refresh(&self) -> Result<Account> {
+        self.refresh_inner(false).await
     }
 }
 
@@ -184,7 +269,7 @@ fn same_profile(a: &str, b: &str) -> bool {
 
 /// 走设备代码流完成一次微软登录。
 ///
-/// 成功后返回账户快照与 refresh token。**保存 token、写入配置由调用方负责**：
+/// 成功后返回账户快照与待持久化凭据。**保存凭据、写入配置由调用方负责**：
 /// 账户键可能在拿到玩家名之后才能确定。
 pub async fn device_code_login(presenter: &dyn DeviceCodePresenter) -> Result<DeviceCodeLogin> {
     let client_id = client_id()?;
@@ -201,10 +286,19 @@ pub async fn device_code_login(presenter: &dyn DeviceCodePresenter) -> Result<De
     let refresh_token = token
         .refresh_token
         .ok_or_else(|| anyhow!("Microsoft 登录响应缺少 refresh token，无法保持登录状态"))?;
-    let account = authenticate_minecraft(&client, &token.access_token).await?;
-    Ok(DeviceCodeLogin {
-        account,
+    let session = authenticate_minecraft(&client, &token.access_token).await?;
+    let credential = StoredCredential {
+        uuid: session.account.uuid.clone(),
         refresh_token,
+        cached_session: Some(CachedMinecraftSession {
+            access_token: session.account.access_token.clone(),
+            xuid: session.account.xuid.clone(),
+            expires_at: session.expires_at,
+        }),
+    };
+    Ok(DeviceCodeLogin {
+        account: session.account,
+        credential,
     })
 }
 
@@ -486,12 +580,23 @@ struct MinecraftLoginRequest {
 #[derive(Deserialize)]
 struct MinecraftTokenResponse {
     access_token: String,
+    #[serde(default = "default_minecraft_token_lifetime")]
+    expires_in: u64,
+}
+
+fn default_minecraft_token_lifetime() -> u64 {
+    DEFAULT_MINECRAFT_TOKEN_LIFETIME_SECS
 }
 
 #[derive(Debug, Deserialize)]
 struct MinecraftProfile {
     id: String,
     name: String,
+}
+
+struct AuthenticatedSession {
+    account: Account,
+    expires_at: u64,
 }
 
 enum SessionError {
@@ -528,21 +633,27 @@ async fn exchange_refresh_token(
 async fn authenticate_minecraft(
     client: &reqwest::Client,
     msa_access_token: &str,
-) -> Result<Account> {
+) -> Result<AuthenticatedSession> {
     let (xbl_token, uhs) = authenticate_xbox_live(client, msa_access_token).await?;
     let ((xsts_token, _), (_, xuid)) = tokio::try_join!(
         authorize_xsts(client, &xbl_token, MINECRAFT_XSTS_RELYING_PARTY),
         authorize_xsts(client, &xbl_token, XBOX_LIVE_XSTS_RELYING_PARTY),
     )?;
     let minecraft_token = login_minecraft(client, &uhs, &xsts_token).await?;
-    let profile = fetch_profile(client, &minecraft_token).await?;
+    let profile = fetch_profile(client, &minecraft_token.access_token)
+        .await
+        .map_err(ProfileError::into_anyhow)?;
+    let expires_at = unix_now().saturating_add(minecraft_token.expires_in);
 
-    Ok(Account {
-        username: profile.name,
-        uuid: profile.id,
-        access_token: minecraft_token,
-        user_type: "msa".to_string(),
-        xuid: xuid.unwrap_or_default(),
+    Ok(AuthenticatedSession {
+        account: Account {
+            username: profile.name,
+            uuid: profile.id,
+            access_token: minecraft_token.access_token,
+            user_type: "msa".to_string(),
+            xuid: xuid.unwrap_or_default(),
+        },
+        expires_at,
     })
 }
 
@@ -639,7 +750,11 @@ fn xsts_error(xerr: i64) -> anyhow::Error {
     anyhow!("Xbox 授权失败（XErr {xerr}）：{hint}")
 }
 
-async fn login_minecraft(client: &reqwest::Client, uhs: &str, xsts_token: &str) -> Result<String> {
+async fn login_minecraft(
+    client: &reqwest::Client,
+    uhs: &str,
+    xsts_token: &str,
+) -> Result<MinecraftTokenResponse> {
     let request = MinecraftLoginRequest {
         identity_token: format!("XBL3.0 x={uhs};{xsts_token}"),
     };
@@ -659,32 +774,62 @@ async fn login_minecraft(client: &reqwest::Client, uhs: &str, xsts_token: &str) 
         return Err(anyhow!("Minecraft 登录失败（HTTP {status}）：{body}"));
     }
 
-    let response: MinecraftTokenResponse =
-        serde_json::from_str(&body).context("无法解析 Minecraft 登录响应")?;
-    Ok(response.access_token)
+    serde_json::from_str(&body).context("无法解析 Minecraft 登录响应")
 }
 
-async fn fetch_profile(client: &reqwest::Client, access_token: &str) -> Result<MinecraftProfile> {
+enum ProfileError {
+    /// 缓存的 access token 已失效，需要走完整刷新。
+    Unauthorized,
+    Other(anyhow::Error),
+}
+
+impl ProfileError {
+    fn into_anyhow(self) -> anyhow::Error {
+        match self {
+            Self::Unauthorized => {
+                anyhow!("获取 Minecraft 档案失败（HTTP 401）：Minecraft 登录会话已失效")
+            }
+            Self::Other(err) => err,
+        }
+    }
+}
+
+async fn fetch_profile(
+    client: &reqwest::Client,
+    access_token: &str,
+) -> std::result::Result<MinecraftProfile, ProfileError> {
     let response = client
         .get(MINECRAFT_PROFILE_URL)
         .bearer_auth(access_token)
         .send()
         .await
-        .context("无法连接 Minecraft 档案服务")?;
+        .map_err(|err| ProfileError::Other(anyhow!(err).context("无法连接 Minecraft 档案服务")))?;
     let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(ProfileError::Unauthorized);
+    }
     if status == reqwest::StatusCode::NOT_FOUND {
-        return Err(anyhow!(
+        return Err(ProfileError::Other(anyhow!(
             "该 Microsoft 账户没有购买 Minecraft，或 Minecraft 档案不可用"
-        ));
+        )));
     }
     let body = response
         .text()
         .await
-        .context("无法读取 Minecraft 档案响应")?;
+        .map_err(|err| ProfileError::Other(anyhow!(err).context("无法读取 Minecraft 档案响应")))?;
     if !status.is_success() {
-        return Err(anyhow!("获取 Minecraft 档案失败（HTTP {status}）：{body}"));
+        return Err(ProfileError::Other(anyhow!(
+            "获取 Minecraft 档案失败（HTTP {status}）：{body}"
+        )));
     }
-    serde_json::from_str(&body).context("无法解析 Minecraft 档案响应")
+    serde_json::from_str(&body)
+        .map_err(|err| ProfileError::Other(anyhow!(err).context("无法解析 Minecraft 档案响应")))
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
 }
 
 #[cfg(test)]
@@ -756,6 +901,47 @@ mod tests {
     }
 
     #[test]
+    fn minecraft_token_response_parses_lifetime_with_conservative_default() {
+        let token: MinecraftTokenResponse =
+            serde_json::from_str(r#"{"access_token":"t","expires_in":86400}"#).unwrap();
+        assert_eq!(token.expires_in, 86400);
+
+        let token: MinecraftTokenResponse =
+            serde_json::from_str(r#"{"access_token":"t"}"#).unwrap();
+        assert_eq!(token.expires_in, DEFAULT_MINECRAFT_TOKEN_LIFETIME_SECS);
+    }
+
+    #[test]
+    fn cached_session_is_not_usable_near_expiry() {
+        let session = CachedMinecraftSession {
+            access_token: "t".to_string(),
+            xuid: "1".to_string(),
+            expires_at: 1000,
+        };
+        assert!(session.is_usable_at(699));
+        assert!(!session.is_usable_at(700));
+        assert!(!session.is_usable_at(2000));
+    }
+
+    #[test]
+    fn stored_credential_round_trips_the_cached_session() {
+        let credential = StoredCredential {
+            uuid: "069a79f444e94726a5befca90e38aaf5".to_string(),
+            refresh_token: "refresh".to_string(),
+            cached_session: Some(CachedMinecraftSession {
+                access_token: "minecraft".to_string(),
+                xuid: "2535412345678901".to_string(),
+                expires_at: 1_800_000_000,
+            }),
+        };
+        let stored = serde_json::to_string(&credential).unwrap();
+        assert_eq!(
+            serde_json::from_str::<StoredCredential>(&stored).unwrap(),
+            credential
+        );
+    }
+
+    #[test]
     fn device_code_response_defaults_the_poll_interval() {
         let code: DeviceCodeResponse = serde_json::from_str(
             r#"{
@@ -823,6 +1009,7 @@ mod tests {
         let source = MicrosoftAccountSource::new("steve", "uuid", Arc::new(NoTokenStore));
         let error = source.login().await.unwrap_err();
         assert_eq!(error.to_string(), "账户「steve」尚未登录");
+        assert!(requires_login(&error));
     }
 
     #[tokio::test]
@@ -830,10 +1017,12 @@ mod tests {
         let store = FixedStore(StoredCredential {
             uuid: "069a79f444e94726a5befca90e38aaf5".to_string(),
             refresh_token: "token".to_string(),
+            cached_session: None,
         });
         let source = MicrosoftAccountSource::new("steve", "other-uuid", Arc::new(store));
         let error = source.login().await.unwrap_err();
         assert_eq!(error.to_string(), "账户「steve」尚未登录");
+        assert!(requires_login(&error));
     }
 
     #[test]

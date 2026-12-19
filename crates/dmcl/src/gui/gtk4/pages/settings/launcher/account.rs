@@ -1,11 +1,9 @@
 //! 首选项里的「账户」分类：账户列表、添加离线账户、微软登录与删除。
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
-use dmcl_account::{
-    DeviceCodeLogin, DeviceCodePresenter, DeviceCodePrompt, RefreshTokenStore, StoredCredential,
-    device_code_login,
-};
+use dmcl_account::{Account, DeviceCodeLogin, RefreshTokenStore, requires_login};
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
@@ -13,10 +11,10 @@ use relm4::gtk::gdk;
 use relm4::prelude::*;
 
 use crate::config::{AccountConfig, Config, KeyringTokenStore, unique_account_name};
-use crate::gui::gtk4::DIALOG_PADDING;
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::settings::common::{account_type_label, account_username};
 use crate::gui::gtk4::widgets::account_avatar::{AccountAvatar, start_account_avatar};
+use crate::gui::gtk4::widgets::account_login::{LoginMsg, LoginPurpose, MicrosoftLogin};
 
 /// 「账户」分类收到的消息。
 #[derive(Debug)]
@@ -29,33 +27,39 @@ pub(crate) enum AccountMsg {
     SaveOffline(String),
     /// 开始 Microsoft 设备代码登录。
     LoginMicrosoft,
-    /// 设备代码就绪，展示给用户。
-    MicrosoftPrompt {
-        generation: u64,
-        prompt: DeviceCodePrompt,
-    },
-    /// 设备代码登录结束。
-    MicrosoftDone {
-        generation: u64,
-        result: Result<DeviceCodeLogin, String>,
-    },
-    /// Microsoft 登录提示被用户关掉了。
-    LoginDialogClosed,
+    /// 登录窗口的提示、结果或关闭事件。
+    Login(LoginMsg),
     /// 微软凭据已经写入钥匙串（或写入失败），可以更新配置了。
     MicrosoftCredentialSaved {
         key: String,
         username: String,
         uuid: String,
+        /// true 表示覆盖已有账户的配置，false 表示新增账户。
+        replacing: bool,
         error: Option<String>,
     },
     /// 把某个账户设为默认（写入 `launch.account`）。
     SetDefault(String),
+    /// 强制刷新某个微软账户的会话与档案信息。
+    RefreshAccount(String),
+    /// 强制刷新结束。
+    RefreshAccountDone {
+        key: String,
+        result: Result<Account, RefreshError>,
+    },
     /// 请求删除某个账户（先弹确认框）。
     Remove(String),
     /// 确认框里点了删除。
     RemoveConfirmed(String),
     /// 账户已经删掉，但清理钥匙串凭据失败。
     KeyringCleanupFailed(String),
+}
+
+/// 强制刷新账户失败的原因；缺少凭据或 refresh token 失效需要直接重新登录。
+#[derive(Debug)]
+pub(crate) enum RefreshError {
+    LoginRequired,
+    Other(String),
 }
 
 pub(crate) struct AccountPage {
@@ -69,16 +73,10 @@ pub(crate) struct AccountPage {
     actions_row: adw::ActionRow,
     /// 微软登录按钮；登录进行时置灰。
     login_button: gtk::Button,
-    /// 正在展示的 Microsoft 登录提示。
-    login_dialog: Option<adw::Dialog>,
-    /// 登录提示里的内容容器；拿到设备代码后换成代码说明。
-    login_content: Option<adw::ToolbarView>,
-    /// 后台登录任务；关掉提示框时中止。
-    login_task: Option<tokio::task::JoinHandle<()>>,
-    /// 已经发起登录，避免重复点击。
-    logging_in: bool,
-    /// 每次登录 / 关闭提示框都会递增，用来丢弃过期的提示和结果。
-    login_generation: u64,
+    /// 微软设备代码登录窗口与后台任务。
+    login: MicrosoftLogin,
+    /// 正在强制刷新的账户键；刷新中的行刷新按钮置灰。
+    refreshing: HashSet<String>,
 }
 
 #[relm4::component(pub(crate))]
@@ -109,6 +107,7 @@ impl SimpleComponent for AccountPage {
             sender.input_sender(),
             |out| match out {
                 AccountRowOut::SetDefault(key) => AccountMsg::SetDefault(key),
+                AccountRowOut::Refresh(key) => AccountMsg::RefreshAccount(key),
                 AccountRowOut::Remove(key) => AccountMsg::Remove(key),
             },
         );
@@ -142,11 +141,8 @@ impl SimpleComponent for AccountPage {
             accounts,
             actions_row,
             login_button,
-            login_dialog: None,
-            login_content: None,
-            login_task: None,
-            logging_in: false,
-            login_generation: 0,
+            login: MicrosoftLogin::new(),
+            refreshing: HashSet::new(),
         };
         let accounts_group = model.accounts.widget();
         let widgets = view_output!();
@@ -168,34 +164,13 @@ impl SimpleComponent for AccountPage {
                 });
                 self.reload();
             }
-            AccountMsg::LoginMicrosoft => self.start_microsoft_login(&sender),
-            AccountMsg::MicrosoftPrompt { generation, prompt } => {
-                if generation == self.login_generation {
-                    self.show_login_prompt(&prompt);
-                }
-            }
-            AccountMsg::MicrosoftDone { generation, result } => {
-                if generation != self.login_generation {
-                    return;
-                }
-                self.login_task = None;
-                self.close_login_prompt();
-                self.logging_in = false;
-                self.login_button.set_sensitive(true);
-                match result {
-                    Ok(login) => self.save_microsoft_login(login, &sender),
-                    Err(err) => self.toast(&format!("Microsoft 登录失败：{err}")),
-                }
-            }
-            AccountMsg::LoginDialogClosed => {
-                if self.login_dialog.take().is_some() {
-                    self.cancel_login();
-                }
-            }
+            AccountMsg::LoginMicrosoft => self.start_microsoft_login(LoginPurpose::Add, &sender),
+            AccountMsg::Login(message) => self.handle_login(message, &sender),
             AccountMsg::MicrosoftCredentialSaved {
                 key,
                 username,
                 uuid,
+                replacing,
                 error,
             } => {
                 if let Some(error) = error {
@@ -203,11 +178,28 @@ impl SimpleComponent for AccountPage {
                     return;
                 }
                 let name = username.clone();
-                self.update_config(move |config| {
-                    config.add_account(&key, AccountConfig::Microsoft { username, uuid })
-                });
-                self.reload();
-                self.toast(&format!("已添加 Microsoft 账户：{name}"));
+                if replacing {
+                    self.update_config(move |config| {
+                        let Some(AccountConfig::Microsoft {
+                            username: saved_name,
+                            uuid: saved_uuid,
+                        }) = config.accounts.get_mut(&key)
+                        else {
+                            return Err(anyhow::anyhow!("账户「{key}」已不存在"));
+                        };
+                        *saved_name = username;
+                        *saved_uuid = uuid;
+                        Ok(())
+                    });
+                    self.reload();
+                    self.toast(&format!("已重新登录 Microsoft 账户：{name}"));
+                } else {
+                    self.update_config(move |config| {
+                        config.add_account(&key, AccountConfig::Microsoft { username, uuid })
+                    });
+                    self.reload();
+                    self.toast(&format!("已添加 Microsoft 账户：{name}"));
+                }
             }
             AccountMsg::Remove(key) => {
                 let account = self.config.read().accounts.get(&key).cloned();
@@ -228,6 +220,10 @@ impl SimpleComponent for AccountPage {
                     Ok(())
                 });
                 self.reload();
+            }
+            AccountMsg::RefreshAccount(key) => self.start_account_refresh(key, &sender),
+            AccountMsg::RefreshAccountDone { key, result } => {
+                self.finish_account_refresh(&key, result, &sender)
             }
             AccountMsg::RemoveConfirmed(key) => {
                 let account = self.config.read().accounts.get(&key).cloned();
@@ -265,6 +261,7 @@ impl AccountPage {
             (accounts, config.launch.account.clone())
         };
 
+        let refreshing = self.refreshing.clone();
         let group = self.accounts.widget().clone();
         {
             let mut guard = self.accounts.guard();
@@ -272,7 +269,8 @@ impl AccountPage {
             group.remove(&self.actions_row);
             for (name, account) in accounts {
                 let is_default = default.as_deref() == Some(name.as_str());
-                guard.push_back((name, account, is_default));
+                let is_refreshing = refreshing.contains(&name);
+                guard.push_back((name, account, is_default, is_refreshing));
             }
         }
         group.add(&self.actions_row);
@@ -300,49 +298,59 @@ impl AccountPage {
         self.shell.page_toast(&self.page_toast, text);
     }
 
-    /// 先弹出登录窗口，再后台请求设备代码；提示代码和结果都回到本组件。
-    fn start_microsoft_login(&mut self, sender: &ComponentSender<Self>) {
-        if self.logging_in {
+    /// 弹出登录窗口并在后台请求设备代码；提示代码和结果都回到本组件。
+    fn start_microsoft_login(&mut self, purpose: LoginPurpose, sender: &ComponentSender<Self>) {
+        if self.login.is_active() {
             return;
         }
-        self.logging_in = true;
-        self.login_generation = self.login_generation.wrapping_add(1);
-        let generation = self.login_generation;
         self.login_button.set_sensitive(false);
+        self.login.start(
+            &self.shell,
+            purpose,
+            sender.input_sender().clone(),
+            AccountMsg::Login,
+        );
+    }
 
-        self.open_login_dialog(sender);
-
-        let presenter = GuiPresenter {
-            sender: sender.clone(),
-            generation,
-        };
-        let sender = sender.clone();
-        let task = relm4::spawn(async move {
-            let result = async {
-                KeyringTokenStore::ensure_available().await?;
-                device_code_login(&presenter).await
+    fn handle_login(&mut self, message: LoginMsg, sender: &ComponentSender<Self>) {
+        match message {
+            LoginMsg::Prompt { generation, prompt } => self.login.prompt(generation, &prompt),
+            LoginMsg::Done { generation, result } => {
+                let Some((purpose, result)) = self.login.finish(generation, result) else {
+                    return;
+                };
+                self.login_button.set_sensitive(true);
+                match result {
+                    Ok(login) => self.save_microsoft_login(login, purpose, sender),
+                    Err(err) => self.toast(&format!("Microsoft 登录失败：{err}")),
+                }
             }
-            .await;
-            sender.input(AccountMsg::MicrosoftDone {
-                generation,
-                result: result.map_err(|err| format!("{err:#}")),
-            });
-        });
-        self.login_task = Some(task);
+            LoginMsg::Closed { generation } => {
+                if self.login.closed(generation) {
+                    self.login_button.set_sensitive(true);
+                }
+            }
+        }
     }
 
     /// 登录成功后先把凭据写进钥匙串，确认成功再写配置，避免留下指向空凭据的账户。
-    fn save_microsoft_login(&self, login: DeviceCodeLogin, sender: &ComponentSender<Self>) {
-        let key = {
-            let config = self.config.read();
-            unique_account_name(&config.accounts, &login.account.username)
+    fn save_microsoft_login(
+        &self,
+        login: DeviceCodeLogin,
+        purpose: LoginPurpose,
+        sender: &ComponentSender<Self>,
+    ) {
+        let replacing = matches!(purpose, LoginPurpose::Relogin(_));
+        let key = match purpose {
+            LoginPurpose::Relogin(key) => key,
+            LoginPurpose::Add => {
+                let config = self.config.read();
+                unique_account_name(&config.accounts, &login.account.username)
+            }
         };
         let username = login.account.username.clone();
         let uuid = login.account.uuid.clone();
-        let credential = StoredCredential {
-            uuid: uuid.clone(),
-            refresh_token: login.refresh_token,
-        };
+        let credential = login.credential;
 
         let sender = sender.clone();
         relm4::spawn(async move {
@@ -351,206 +359,119 @@ impl AccountPage {
                 .await
                 .err()
                 .map(|err| format!("{err:#}"));
-            sender.input(AccountMsg::MicrosoftCredentialSaved {
-                key,
-                username,
-                uuid,
-                error,
-            });
+            let _ = sender
+                .input_sender()
+                .send(AccountMsg::MicrosoftCredentialSaved {
+                    key,
+                    username,
+                    uuid,
+                    replacing,
+                    error,
+                });
         });
     }
 
-    /// 打开登录窗口，先只显示「正在获取登录代码」。
-    fn open_login_dialog(&mut self, sender: &ComponentSender<Self>) {
-        let dialog = adw::Dialog::new();
-        dialog.set_title("登录 Microsoft 账户");
-        dialog.set_content_width(420);
-        // 内容从加载提示换成设备代码后高度会变化，让窗口跟着内容走，
-        // 不要留下固定高度带来的空白。
-        dialog.set_follows_content_size(true);
+    /// 强制完整刷新一个微软账户：忽略会话缓存，成功后用最新档案更新配置里的名字与 uuid。
+    fn start_account_refresh(&mut self, key: String, sender: &ComponentSender<Self>) {
+        if self.refreshing.contains(&key) {
+            return;
+        }
+        let account = self.config.read().accounts.get(&key).cloned();
+        let Some(account @ AccountConfig::Microsoft { .. }) = account else {
+            return;
+        };
 
-        relm4::view! {
-            toolbar = adw::ToolbarView {
-                add_top_bar = &adw::HeaderBar {},
+        self.refreshing.insert(key.clone());
+        self.set_row_refreshing(&key, true);
 
-                #[wrap(Some)]
-                set_content = &gtk::Box {
-                    set_orientation: gtk::Orientation::Vertical,
-                    set_spacing: 12,
-                    set_valign: gtk::Align::Center,
-                    set_margin_top: DIALOG_PADDING,
-                    set_margin_bottom: DIALOG_PADDING,
-                    set_margin_start: DIALOG_PADDING,
-                    set_margin_end: DIALOG_PADDING,
+        let source = account.source(&key);
+        let sender = sender.clone();
+        relm4::spawn(async move {
+            let result = source.force_refresh().await.map_err(|err| {
+                if requires_login(&err) {
+                    RefreshError::LoginRequired
+                } else {
+                    RefreshError::Other(format!("{err:#}"))
+                }
+            });
+            let _ = sender
+                .input_sender()
+                .send(AccountMsg::RefreshAccountDone { key, result });
+        });
+    }
 
-                    adw::Spinner {
-                        set_halign: gtk::Align::Center,
-                    },
+    fn finish_account_refresh(
+        &mut self,
+        key: &str,
+        result: Result<Account, RefreshError>,
+        sender: &ComponentSender<Self>,
+    ) {
+        self.refreshing.remove(key);
+        self.set_row_refreshing(key, false);
+        let account = self.config.read().accounts.get(key).cloned();
+        let Some(account) = account else {
+            return;
+        };
 
-                    gtk::Label {
-                        set_label: "正在获取登录代码…",
-                        add_css_class: "dim-label",
-                    },
-                },
+        match result {
+            Ok(account) => {
+                let display_name = account.username.clone();
+                let username = account.username;
+                let uuid = account.uuid;
+                let key = key.to_string();
+                self.update_config(move |config| {
+                    let Some(AccountConfig::Microsoft {
+                        username: saved_name,
+                        uuid: saved_uuid,
+                    }) = config.accounts.get_mut(&key)
+                    else {
+                        return Err(anyhow::anyhow!("账户「{key}」已不存在"));
+                    };
+                    *saved_name = username;
+                    *saved_uuid = uuid;
+                    Ok(())
+                });
+                self.reload();
+                self.toast(&format!("已刷新 Microsoft 账户：{display_name}"));
+            }
+            Err(RefreshError::LoginRequired) => {
+                if self.login.is_active() {
+                    self.toast("请先完成或关闭当前登录窗口，再重新登录该账户");
+                } else {
+                    self.start_microsoft_login(LoginPurpose::Relogin(key.to_string()), sender);
+                }
+            }
+            Err(RefreshError::Other(err)) => {
+                self.toast(&format!(
+                    "刷新 Microsoft 账户「{}」失败：{err}",
+                    account_username(&account)
+                ));
             }
         }
-
-        dialog.set_child(Some(&toolbar));
-
-        let sender = sender.clone();
-        dialog.connect_closed(move |_| sender.input(AccountMsg::LoginDialogClosed));
-
-        self.login_dialog = Some(dialog.clone());
-        self.login_content = Some(toolbar);
-        let parent = relm4::main_adw_application().active_window();
-        dialog.present(parent.as_ref());
     }
 
-    /// 拿到设备代码后把加载提示替换成验证说明，并自动复制设备代码。
-    fn show_login_prompt(&self, prompt: &DeviceCodePrompt) {
-        if let Some(toolbar) = &self.login_content {
-            toolbar.set_content(Some(&prompt_content(prompt, self.shell.clone())));
+    fn set_row_refreshing(&mut self, key: &str, refreshing: bool) {
+        let index = {
+            let guard = self.accounts.guard();
+            guard.iter().position(|row| row.key == key)
+        };
+        if let Some(index) = index {
+            self.accounts
+                .send(index, AccountRowMsg::SetRefreshing(refreshing));
         }
-    }
-
-    fn close_login_prompt(&mut self) {
-        self.login_content = None;
-        if let Some(dialog) = self.login_dialog.take() {
-            dialog.close();
-        }
-    }
-
-    /// 用户关掉提示框：中止后台登录并恢复按钮。
-    fn cancel_login(&mut self) {
-        self.login_generation = self.login_generation.wrapping_add(1);
-        if let Some(task) = self.login_task.take() {
-            task.abort();
-        }
-        self.login_content = None;
-        self.logging_in = false;
-        self.login_button.set_sensitive(true);
-    }
-}
-
-/// 设备代码说明页：所有文字居中，底部是复制与打开按钮。
-///
-/// 展示时自动复制一次设备代码，并在提示文案里说明；手动再点「复制代码」会重新复制
-/// 并通过应用级 toast 给出反馈。
-fn prompt_content(prompt: &DeviceCodePrompt, shell: Rc<Shell>) -> gtk::Box {
-    let uri = prompt.verification_uri.clone();
-    let user_code = prompt.user_code.clone();
-    let open_uri = prompt.verification_uri.clone();
-    let copy_code = prompt.user_code.clone();
-    let expires = format!(
-        "代码 {} 秒内有效，登录完成后会自动继续。",
-        prompt.expires_in
-    );
-
-    relm4::view! {
-        content = gtk::Box {
-            set_orientation: gtk::Orientation::Vertical,
-            set_spacing: 12,
-            set_valign: gtk::Align::Center,
-            set_margin_top: DIALOG_PADDING,
-            set_margin_bottom: DIALOG_PADDING,
-            set_margin_start: DIALOG_PADDING,
-            set_margin_end: DIALOG_PADDING,
-
-            gtk::Label {
-                set_label: "代码已自动复制到剪贴板，请在浏览器打开下面的验证页面并粘贴。",
-                set_justify: gtk::Justification::Center,
-                set_wrap: true,
-            },
-
-            gtk::Label {
-                set_label: &uri,
-                set_justify: gtk::Justification::Center,
-                set_selectable: true,
-                set_wrap: true,
-                add_css_class: "dim-label",
-            },
-
-            gtk::Label {
-                set_label: &user_code,
-                set_selectable: true,
-                add_css_class: "title-1",
-                add_css_class: "monospace",
-            },
-
-            gtk::Label {
-                set_label: &expires,
-                set_justify: gtk::Justification::Center,
-                set_wrap: true,
-                add_css_class: "caption",
-                add_css_class: "dim-label",
-            },
-
-            gtk::Box {
-                set_orientation: gtk::Orientation::Horizontal,
-                set_spacing: 8,
-                set_halign: gtk::Align::Center,
-
-                gtk::Button::with_label("复制代码") {
-                    add_css_class: "pill",
-                    connect_clicked[copy_code, shell] => move |_| {
-                        if copy_to_clipboard(&copy_code) {
-                            shell.global_toast("已复制到剪贴板");
-                        }
-                    },
-                },
-
-                gtk::Button::with_label("打开验证页面") {
-                    add_css_class: "pill",
-                    add_css_class: "suggested-action",
-                    connect_clicked[open_uri] => move |_| {
-                        let launcher = gtk::UriLauncher::new(&open_uri);
-                        launcher.launch(
-                            relm4::main_adw_application().active_window().as_ref(),
-                            None::<&gtk::gio::Cancellable>,
-                            |_| {},
-                        );
-                    },
-                },
-            },
-        }
-    }
-
-    copy_to_clipboard(&prompt.user_code);
-    content
-}
-
-/// 把设备代码写入剪贴板；没有可用显示服务时返回 `false`。
-fn copy_to_clipboard(code: &str) -> bool {
-    let Some(display) = gtk::gdk::Display::default() else {
-        return false;
-    };
-    display.clipboard().set_text(code);
-    true
-}
-
-/// 把设备代码交给主线程上的页面组件。
-struct GuiPresenter {
-    sender: ComponentSender<AccountPage>,
-    generation: u64,
-}
-
-impl DeviceCodePresenter for GuiPresenter {
-    fn present(&self, prompt: &DeviceCodePrompt) {
-        self.sender.input(AccountMsg::MicrosoftPrompt {
-            generation: self.generation,
-            prompt: prompt.clone(),
-        });
     }
 }
 
 /// 一个账户行：左侧账户头像，标题是玩家名，下方小字是账户类型。
-/// 行尾是「设为默认」和删除按钮。
+/// 行尾是刷新（仅微软账户）、设为默认和删除按钮。
 pub(super) struct AccountRow {
     key: String,
     username: String,
     type_label: &'static str,
     avatar: AccountAvatar,
     is_default: bool,
+    is_microsoft: bool,
+    refreshing: bool,
 }
 
 /// 账户行的内部消息。
@@ -558,18 +479,21 @@ pub(super) struct AccountRow {
 pub(super) enum AccountRowMsg {
     /// 账户头像加载完成。
     AvatarLoaded(Option<gdk::Texture>),
+    /// 强制刷新开始或结束。
+    SetRefreshing(bool),
 }
 
 /// 账户行发出的动作；带配置键，列表顺序变化也不会指错。
 #[derive(Debug)]
 pub(super) enum AccountRowOut {
     SetDefault(String),
+    Refresh(String),
     Remove(String),
 }
 
 #[relm4::factory(pub(super))]
 impl FactoryComponent for AccountRow {
-    type Init = (String, AccountConfig, bool);
+    type Init = (String, AccountConfig, bool, bool);
     type Input = AccountRowMsg;
     type Output = AccountRowOut;
     type CommandOutput = ();
@@ -587,6 +511,19 @@ impl FactoryComponent for AccountRow {
             set_activatable: false,
 
             add_prefix = self.avatar.widget(),
+
+            #[name(refresh_button)]
+            add_suffix = &gtk::Button {
+                #[watch]
+                set_visible: self.is_microsoft,
+                #[watch]
+                set_sensitive: !self.refreshing,
+                #[watch]
+                set_tooltip_text: Some(if self.refreshing { "正在刷新…" } else { "刷新账户信息" }),
+                set_icon_name: "view-refresh-symbolic",
+                add_css_class: "flat",
+                set_valign: gtk::Align::Center,
+            },
 
             #[name(default_button)]
             add_suffix = &gtk::Button {
@@ -610,11 +547,12 @@ impl FactoryComponent for AccountRow {
     }
 
     fn init_model(
-        (key, account, is_default): Self::Init,
+        (key, account, is_default, refreshing): Self::Init,
         _index: &DynamicIndex,
         sender: FactorySender<Self>,
     ) -> Self {
         let username = account_username(&account).to_string();
+        let is_microsoft = matches!(account, AccountConfig::Microsoft { .. });
         let avatar = AccountAvatar::new(40);
         start_account_avatar(
             &account,
@@ -628,6 +566,8 @@ impl FactoryComponent for AccountRow {
             username,
             type_label: account_type_label(&account),
             is_default,
+            is_microsoft,
+            refreshing,
         }
     }
 
@@ -640,6 +580,13 @@ impl FactoryComponent for AccountRow {
     ) -> Self::Widgets {
         let widgets = view_output!();
 
+        widgets.refresh_button.connect_clicked({
+            let sender = sender.clone();
+            let key = self.key.clone();
+            move |_| {
+                let _ = sender.output(AccountRowOut::Refresh(key.clone()));
+            }
+        });
         widgets.default_button.connect_clicked({
             let sender = sender.clone();
             let key = self.key.clone();
@@ -660,6 +607,7 @@ impl FactoryComponent for AccountRow {
     fn update(&mut self, message: Self::Input, _sender: FactorySender<Self>) {
         match message {
             AccountRowMsg::AvatarLoaded(texture) => self.avatar.show_loaded(texture),
+            AccountRowMsg::SetRefreshing(refreshing) => self.refreshing = refreshing,
         }
     }
 }
