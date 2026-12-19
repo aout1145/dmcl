@@ -45,7 +45,9 @@ refresh 不可用时返回错误，由调用方的交互式登录流程重新授
 设备代码登录只负责交互式授权：请求设备代码、展示给用户、轮询令牌并换取 Xbox / Minecraft
 会话。`MicrosoftAccountSource` 只做静默刷新，从调用方提供的 `RefreshTokenStore` 读取
 uuid + refresh token；凭据缺失、不属于配置里的档案或已失效时按「尚未登录 / 登录已过期」
-返回错误。Azure 客户端 ID 通过编译期环境变量 `DMCL_MICROSOFT_CLIENT_ID` 嵌入。
+返回错误。轮换后的 refresh token 会先写回凭据存储再继续换 Xbox / Minecraft 会话，避免
+后续步骤失败时丢掉新凭据。Azure 客户端 ID 通过编译期环境变量 `DMCL_MICROSOFT_CLIENT_ID`
+嵌入。
 
 这个 crate 不直接依赖系统钥匙串：应用层用 `keyring` 实现 `RefreshTokenStore`，测试与无
 桌面环境可以换成内存实现。访问 Microsoft / Xbox 服务的 User-Agent 由 crate 自身按 workspace

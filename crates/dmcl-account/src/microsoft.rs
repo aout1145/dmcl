@@ -140,20 +140,32 @@ impl AccountSource for MicrosoftAccountSource {
             _ => return Err(anyhow!("账户「{}」尚未登录", self.name)),
         };
 
-        match refresh_session(&self.http, &credential.refresh_token).await {
-            Ok(session) => {
-                if let Some(token) = session.rotated_refresh_token {
-                    let credential = StoredCredential {
-                        uuid: session.account.uuid.clone(),
-                        refresh_token: token,
-                    };
-                    self.store.save(&credential).await?;
-                }
-                Ok(session.account)
+        let token = match exchange_refresh_token(&self.http, &credential.refresh_token).await {
+            Ok(token) => token,
+            Err(SessionError::InvalidGrant) => {
+                return Err(anyhow!("账户「{}」的登录已过期", self.name));
             }
-            Err(SessionError::InvalidGrant) => Err(anyhow!("账户「{}」的登录已过期", self.name)),
-            Err(SessionError::Other(err)) => Err(err),
+            Err(SessionError::Other(err)) => return Err(err),
+        };
+
+        // Microsoft 会轮换 refresh token，旧的可能随即失效；先写回新凭据再继续
+        // 换 Xbox / Minecraft 会话，避免后续步骤失败时丢掉新 token。
+        let TokenResponse {
+            access_token,
+            refresh_token,
+        } = token;
+        if let Some(rotated) = refresh_token
+            && rotated != credential.refresh_token
+        {
+            self.store
+                .save(&StoredCredential {
+                    uuid: credential.uuid,
+                    refresh_token: rotated,
+                })
+                .await?;
         }
+
+        authenticate_minecraft(&self.http, &access_token).await
     }
 }
 
@@ -249,6 +261,16 @@ impl OAuthFailure {
             code: "network".to_string(),
             description: Some(err.to_string()),
         }
+    }
+
+    /// 网络错误与 HTTP 429 / 5xx 通常可等下次轮询重试；其余错误需要立即失败。
+    fn is_transient(&self) -> bool {
+        self.code == "network"
+            || self
+                .code
+                .strip_prefix("http_")
+                .and_then(|status| status.parse::<u16>().ok())
+                .is_some_and(|status| status == 429 || (500..600).contains(&status))
     }
 
     fn into_anyhow(self) -> anyhow::Error {
@@ -358,6 +380,9 @@ async fn poll_device_code(
         match result {
             Ok(token) => return Ok(token),
             Err(error) if error.code == "authorization_pending" => {}
+            // 交互式登录可能持续十多分钟，单次网络抖动或服务端临时错误不应让用户
+            // 从头再来；在截止时间前按轮询间隔继续重试。
+            Err(error) if error.is_transient() => {}
             Err(error) if error.code == "slow_down" => interval += 5,
             Err(error) if error.code == "expired_token" => return Err(anyhow!("设备代码已过期")),
             Err(error) if error.code == "authorization_declined" => {
@@ -469,25 +494,19 @@ struct MinecraftProfile {
     name: String,
 }
 
-/// 用 refresh token 换一份新的 Minecraft 会话。
-struct RefreshedSession {
-    account: Account,
-    /// Microsoft 会轮换 refresh token；有新的才需要写回。
-    rotated_refresh_token: Option<String>,
-}
-
 enum SessionError {
     /// refresh token 已失效，需要重新走交互式登录。
     InvalidGrant,
     Other(anyhow::Error),
 }
 
-async fn refresh_session(
+/// 用 refresh token 换一份 Microsoft access token。
+async fn exchange_refresh_token(
     client: &reqwest::Client,
     refresh_token: &str,
-) -> std::result::Result<RefreshedSession, SessionError> {
+) -> std::result::Result<TokenResponse, SessionError> {
     let client_id = client_id().map_err(SessionError::Other)?;
-    let token = request_token(
+    request_token(
         client,
         &[
             ("client_id", client_id),
@@ -503,14 +522,6 @@ async fn refresh_session(
         } else {
             SessionError::Other(error.into_anyhow())
         }
-    })?;
-
-    let account = authenticate_minecraft(client, &token.access_token)
-        .await
-        .map_err(SessionError::Other)?;
-    Ok(RefreshedSession {
-        account,
-        rotated_refresh_token: token.refresh_token.filter(|token| token != refresh_token),
     })
 }
 
@@ -519,8 +530,10 @@ async fn authenticate_minecraft(
     msa_access_token: &str,
 ) -> Result<Account> {
     let (xbl_token, uhs) = authenticate_xbox_live(client, msa_access_token).await?;
-    let (xsts_token, _) = authorize_xsts(client, &xbl_token, MINECRAFT_XSTS_RELYING_PARTY).await?;
-    let (_, xuid) = authorize_xsts(client, &xbl_token, XBOX_LIVE_XSTS_RELYING_PARTY).await?;
+    let ((xsts_token, _), (_, xuid)) = tokio::try_join!(
+        authorize_xsts(client, &xbl_token, MINECRAFT_XSTS_RELYING_PARTY),
+        authorize_xsts(client, &xbl_token, XBOX_LIVE_XSTS_RELYING_PARTY),
+    )?;
     let minecraft_token = login_minecraft(client, &uhs, &xsts_token).await?;
     let profile = fetch_profile(client, &minecraft_token).await?;
 
@@ -714,6 +727,20 @@ mod tests {
 
         assert!(parse_oauth_error(r#"{"access_token":"x"}"#).is_none());
         assert!(parse_oauth_error("not json").is_none());
+    }
+
+    #[test]
+    fn only_network_and_server_errors_are_transient_during_polling() {
+        let failure = |code: &str| OAuthFailure {
+            code: code.to_string(),
+            description: None,
+        };
+        assert!(failure("network").is_transient());
+        assert!(failure("http_429").is_transient());
+        assert!(failure("http_503").is_transient());
+        assert!(!failure("http_400").is_transient());
+        assert!(!failure("authorization_pending").is_transient());
+        assert!(!failure("invalid_grant").is_transient());
     }
 
     #[test]

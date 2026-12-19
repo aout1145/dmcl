@@ -406,10 +406,10 @@ impl AccountPage {
         dialog.present(parent.as_ref());
     }
 
-    /// 拿到设备代码后把加载提示替换成验证说明。
+    /// 拿到设备代码后把加载提示替换成验证说明，并自动复制设备代码。
     fn show_login_prompt(&self, prompt: &DeviceCodePrompt) {
         if let Some(toolbar) = &self.login_content {
-            toolbar.set_content(Some(&prompt_content(prompt)));
+            toolbar.set_content(Some(&prompt_content(prompt, self.shell.clone())));
         }
     }
 
@@ -433,7 +433,10 @@ impl AccountPage {
 }
 
 /// 设备代码说明页：所有文字居中，底部是复制与打开按钮。
-fn prompt_content(prompt: &DeviceCodePrompt) -> gtk::Box {
+///
+/// 展示时自动复制一次设备代码，并在提示文案里说明；手动再点「复制代码」会重新复制
+/// 并通过应用级 toast 给出反馈。
+fn prompt_content(prompt: &DeviceCodePrompt, shell: Rc<Shell>) -> gtk::Box {
     let uri = prompt.verification_uri.clone();
     let user_code = prompt.user_code.clone();
     let open_uri = prompt.verification_uri.clone();
@@ -454,7 +457,7 @@ fn prompt_content(prompt: &DeviceCodePrompt) -> gtk::Box {
             set_margin_end: DIALOG_PADDING,
 
             gtk::Label {
-                set_label: "请在浏览器打开下面的验证页面，并输入代码。",
+                set_label: "代码已自动复制到剪贴板，请在浏览器打开下面的验证页面并粘贴。",
                 set_justify: gtk::Justification::Center,
                 set_wrap: true,
             },
@@ -489,9 +492,9 @@ fn prompt_content(prompt: &DeviceCodePrompt) -> gtk::Box {
 
                 gtk::Button::with_label("复制代码") {
                     add_css_class: "pill",
-                    connect_clicked[copy_code] => move |_| {
-                        if let Some(display) = gtk::gdk::Display::default() {
-                            display.clipboard().set_text(&copy_code);
+                    connect_clicked[copy_code, shell] => move |_| {
+                        if copy_to_clipboard(&copy_code) {
+                            shell.global_toast("已复制到剪贴板");
                         }
                     },
                 },
@@ -512,7 +515,17 @@ fn prompt_content(prompt: &DeviceCodePrompt) -> gtk::Box {
         }
     }
 
+    copy_to_clipboard(&prompt.user_code);
     content
+}
+
+/// 把设备代码写入剪贴板；没有可用显示服务时返回 `false`。
+fn copy_to_clipboard(code: &str) -> bool {
+    let Some(display) = gtk::gdk::Display::default() else {
+        return false;
+    };
+    display.clipboard().set_text(code);
+    true
 }
 
 /// 把设备代码交给主线程上的页面组件。
