@@ -24,6 +24,7 @@ static STORE: OnceLock<ConfigStore> = OnceLock::new();
 
 /// 用启动时读到的配置初始化全局仓库，每个进程只调用一次。
 pub(crate) fn init(config: Config) {
+    config.download.apply_cache_settings();
     if STORE.set(ConfigStore::new(config)).is_err() {
         panic!("配置仓库被重复初始化");
     }

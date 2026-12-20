@@ -11,9 +11,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
-use dmcl_mirror::{Fetched, RequestOptions, Source};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use dmcl_mirror::Source;
 use tokio::task::JoinSet;
 
 pub use curseforge::effective_api_key;
@@ -351,81 +349,6 @@ impl Providers {
     }
 }
 
-/// 按实际请求的方法、URL、请求头和请求体生成缓存键。
-pub(crate) fn request_key(url: &str, request: &RequestOptions) -> String {
-    let mut key = if request.body.is_some() {
-        format!("POST {url}")
-    } else {
-        format!("GET {url}")
-    };
-    let mut headers: Vec<_> = request
-        .headers
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.as_bytes()))
-        .collect();
-    headers.sort_unstable();
-    for (name, value) in headers {
-        key.push_str(&format!("\n{name}: {}", String::from_utf8_lossy(value)));
-    }
-    if let Some(body) = &request.body {
-        key.push_str("\n\n");
-        key.push_str(&String::from_utf8_lossy(body));
-    }
-    key
-}
-
-/// 响应缓存键：除请求内容外还包含当前源的候选地址，切换镜像或源配置后不复用旧响应。
-fn cache_key(source: &Source, url: &str, request: &RequestOptions) -> String {
-    let mut key = request_key(url, request);
-    for candidate in source.candidates(url) {
-        key.push_str("\nsource ");
-        key.push_str(&candidate);
-    }
-    key
-}
-
-/// 按完整请求参数缓存并返回原始响应；只缓存成功响应，同一键的并发请求合并。
-pub(crate) async fn fetch_cached(
-    source: &Source,
-    url: &str,
-    request: &RequestOptions,
-) -> Result<Arc<Fetched>> {
-    let key = cache_key(source, url, request);
-    crate::cache::content_cache()
-        .responses()
-        .get_or_load(key, || async {
-            source.fetch(url, request).await.map(Arc::new)
-        })
-        .await
-}
-
-/// 缓存请求并解析 JSON。
-pub(crate) async fn fetch_json<T: DeserializeOwned>(
-    source: &Source,
-    url: &str,
-    request: &RequestOptions,
-) -> Result<T> {
-    fetch_cached(source, url, request).await?.json()
-}
-
-/// 把已经拿到的 JSON 数据写回响应缓存，供紧接着的详情请求复用。
-pub(crate) fn remember_response<T: Serialize>(
-    source: &Source,
-    url: &str,
-    request: &RequestOptions,
-    value: &T,
-) -> Result<()> {
-    let text = serde_json::to_string(value)?;
-    let fetched = Fetched {
-        headers: Default::default(),
-        text,
-    };
-    crate::cache::content_cache()
-        .responses()
-        .insert(cache_key(source, url, request), Arc::new(fetched));
-    Ok(())
-}
-
 /// 查询参数里的值做百分号编码。
 pub(crate) fn encode_component(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -498,77 +421,6 @@ pub struct VersionFilter {
 mod tests {
     use super::*;
     use crate::model::{IdentifiedVersion, ProjectRef};
-    use dmcl_mirror::{FetchOptions, MirrorPolicy, MirrorSet, UrlGroup};
-
-    #[test]
-    fn request_key_covers_method_headers_and_body() {
-        let plain = RequestOptions::default();
-        assert_eq!(
-            request_key("https://example.test/api", &plain),
-            "GET https://example.test/api"
-        );
-
-        let first = RequestOptions::default()
-            .with_header("x-api-key", "first")
-            .unwrap();
-        let second = RequestOptions::default()
-            .with_header("x-api-key", "second")
-            .unwrap();
-        assert_ne!(request_key("u", &first), request_key("u", &plain));
-        assert_ne!(request_key("u", &first), request_key("u", &second));
-
-        let ordered_a = RequestOptions::default()
-            .with_header("a", "1")
-            .unwrap()
-            .with_header("b", "2")
-            .unwrap();
-        let ordered_b = RequestOptions::default()
-            .with_header("b", "2")
-            .unwrap()
-            .with_header("a", "1")
-            .unwrap();
-        assert_eq!(request_key("u", &ordered_a), request_key("u", &ordered_b));
-
-        let body_a = RequestOptions::post_json(&serde_json::json!({ "ids": ["a"] })).unwrap();
-        let body_b = RequestOptions::post_json(&serde_json::json!({ "ids": ["b"] })).unwrap();
-        assert_ne!(request_key("u", &body_a), request_key("u", &body_b));
-        assert_ne!(request_key("u", &body_a), request_key("u", &plain));
-    }
-
-    #[test]
-    fn cache_key_covers_source_candidates() {
-        let url = "https://api.example.test/v2/project";
-        let request = RequestOptions::default();
-        let official = Source::new(
-            FetchOptions::default(),
-            MirrorSet::new(Vec::new()),
-            MirrorPolicy::OfficialFirst,
-        );
-        let mirrored_set = || {
-            MirrorSet::new(vec![UrlGroup::new(
-                ["https://api.example.test"].map(String::from),
-                ["https://mirror.example.test"].map(String::from),
-            )])
-        };
-        let mirrored = Source::new(
-            FetchOptions::default(),
-            mirrored_set(),
-            MirrorPolicy::OfficialFirst,
-        );
-        assert_ne!(
-            cache_key(&official, url, &request),
-            cache_key(&mirrored, url, &request)
-        );
-        let mirror_first = Source::new(
-            FetchOptions::default(),
-            mirrored_set(),
-            MirrorPolicy::MirrorFirst,
-        );
-        assert_ne!(
-            cache_key(&mirrored, url, &request),
-            cache_key(&mirror_first, url, &request)
-        );
-    }
 
     struct Fake {
         provider: ProviderId,

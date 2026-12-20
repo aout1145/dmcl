@@ -2,16 +2,17 @@
 
 通用镜像策略、base 分组与带重试的取数层。它**不认识任何具体平台**：有哪些官方 base、
 哪些镜像覆盖它们，都由调用方在构造 `MirrorSet` 时用 `UrlGroup` 传入；镜像策略由调用方
-在展开候选时给出。这个 crate 不下载游戏文件、不读配置、不缓存。
+在展开候选时给出。它不下载游戏文件、不读配置；`Source` 自带进程级 HTTP 响应缓存。
 
-它是 workspace 最底层的叶子 crate，不依赖其他成员 crate。
+它是 workspace 底层的叶子业务 crate，不依赖其他成员 crate。
 
 ## 模块布局
 
 ```text
 mirror.rs   MirrorPolicy / UrlGroup / MirrorSet / base 匹配
-fetch.rs    FetchOptions / Fetcher / RequestOptions（超时、重试、退避、限流、候选轮换）
-source.rs   Source：MirrorSet + 策略 + Fetcher 的组合
+fetch.rs    FetchOptions / Fetcher / RequestOptions（方法、请求头、超时、重试、退避、限流、候选轮换）
+cache.rs    进程级 HTTP 响应缓存：Cache-Control 策略、条件重验证、LRU、字节预算、并发合并与启停
+source.rs   Source：MirrorSet + 策略 + Fetcher 的组合，以及缓存键与取数入口
 ```
 
 ## 设计意图
@@ -41,15 +42,32 @@ source.rs   Source：MirrorSet + 策略 + Fetcher 的组合
 
 429 优先遵循 `Retry-After`，bmclapi 的 `retry-after-short` 作为兜底；其它错误按指数退避。
 
-`RequestOptions` 给单次请求加额外请求头或 JSON body（有 body 时改用 POST），重试与退避对
-两种方法一视同仁；`fetch_with` 返回 `Fetched`，同时带回响应头和正文，响应头里的总数一类的
-信息不必再单独请求。
+`RequestOptions` 指定请求方法（默认 GET、`head()` 为 HEAD、`post_json` 为 POST）、额外请求头
+与请求体；`without_cache()` 让单次请求完全绕过响应缓存。`fetch_with` 返回 `Fetched`（状态码、
+响应头和正文），请求自带条件验证头时服务器的 `304 Not Modified` 作为成功响应返回，供缓存层
+合并旧响应。重试与退避对各方法一视同仁；响应头里总数一类的信息不必再单独请求。
 
 ### Source
 
 `Source` 把调用方构造好的 `MirrorSet`、策略与 `Fetcher` 绑在一起，提供 `candidates`、
-`fetch`、`fetch_json` 和取数配置的 builder，保证同一组请求始终使用同一套根表与镜像顺序。
-具体平台的取数入口（Minecraft 的版本清单、加载器列表等）由上层 crate 的扩展 trait 提供。
+`fetch` / `fetch_shared`、`fetch_json` / `fetch_json_with`、`remember_json` 和取数配置的
+builder，保证同一组请求始终使用同一套根表与镜像顺序。具体平台的取数入口（Minecraft 的
+版本清单、加载器列表等）由上层 crate 的扩展 trait 提供。
+
+`Source` 的 GET / HEAD 取数默认使用本 crate 私有的进程级 HTTP 响应缓存，请求键按方法、URL、
+请求头、User-Agent 与当前源的候选地址区分（长度前缀字节编码）。响应是否可存与新鲜度交由
+`http-cache-semantics` 按单用户客户端缓存（`shared = false`）判定，遵守 `Cache-Control`、
+`Expires`、`Age`、`Vary` 与验证头：服务端有新鲜度时优先采用，但单条新鲜度不超过本地 5 分钟
+硬上限；响应没有 `Cache-Control` 与 `Expires` 时按本地 5 分钟缺省缓存（`Vary: *`、
+`Pragma: no-cache` 等除外）。过期且带 `ETag` / `Last-Modified` 时生成条件请求，收到 `304`
+后合并响应头并复用旧正文；完整响应替换条目，不可缓存响应清除旧条目。缓存限制 512 条与
+16 MiB 总字节预算并按 LRU 淘汰；同键并发加载只发一次请求，等待者共享成功响应或失败结果，
+只有成功响应写入缓存。POST 等其他方法
+始终直接取网络，不读也不写回缓存。`RequestOptions::without_cache()` 让单次 GET / HEAD 请求
+绕过缓存，既不读取、写回，也不更新已有条目。`remember_json` 仅对 GET 把已解析出的详情 JSON
+写回同一缓存键，作为本地 5 分钟有效的合成条目，不携带服务端响应头；`set_http_cache_enabled`
+独立启停这层 HTTP 缓存，切换时清空已有条目并递增代际，关闭前发出的请求完成后不会写回新
+缓存。具体平台请求可以由调用方沿用 `Source` 的缓存，下载文件流与账户鉴权不经过这层缓存。
 
 ## 相关文档
 

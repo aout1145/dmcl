@@ -34,6 +34,7 @@ fn real_main() -> anyhow::Result<()> {
     let parsed = Cli::parse_localized();
     // 启动时同步读一次配置：GUI 必须在建窗口 / GLib 主循环之前拿到它。
     let LoadedConfig { config, error } = Config::load_sync(None);
+    config.download.apply_cache_settings();
     // 命令行先打印全局配置恢复结果，避免后面的参数错误让提示消失。
     let is_cli = matches!(
         &parsed.command,

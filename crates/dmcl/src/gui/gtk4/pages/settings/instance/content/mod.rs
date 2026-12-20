@@ -14,10 +14,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dmcl_cache::FILE_HASH_CACHE;
 use dmcl_content::{
     ContentType, IdentifiedVersion, InstalledContent, LocalContent, ProjectRef, ProjectSummary,
     ProviderId, Providers, UpgradeCandidate, UpgradeCheck, UpgradePlan, effective_api_key,
-    invalidate_content_paths,
 };
 use dmcl_game::VersionRef;
 use dmcl_mcmeta::layout::version_dir;
@@ -656,7 +656,7 @@ impl ContentPage {
 
         let task = relm4::spawn(async move {
             // 哈希识别和项目摘要在载入阶段一次取完；列表出现时名称、描述和版本已是最终值，
-            // 只有图标随后按可视范围补。重复请求由 `dmcl-content` 的响应缓存复用。
+            // 只有图标随后按可视范围补。重复请求由 `dmcl-mirror::Source` 的响应缓存复用。
             let content_dir = game_dir.join(spec.kind.dir());
             let contents = match LocalContent::scan(&content_dir, spec.kind).await {
                 Ok(contents) => contents,
@@ -1571,7 +1571,7 @@ async fn watch_content(
     loop {
         match watcher.next_change().await {
             Ok(paths) => {
-                invalidate_content_paths(&paths);
+                FILE_HASH_CACHE.invalidate_changed(&paths);
                 if sender.input_sender().send(ContentMsg::Reload).is_err() {
                     break;
                 }

@@ -34,7 +34,8 @@
 //!   },
 //!   "minecraft_root": "官方启动器",
 //!   "download": { "max_connections": 64, "skip_music": false, "java": "autoselect",
-//!                 "curseforge_api_key": null, "content_download_mode": "no-confirm", … },
+//!                 "curseforge_api_key": null, "content_download_mode": "no-confirm",
+//!                 "enable_http_cache": true, "enable_file_hash_cache": true, … },
 //!   "gtk4": { "theme": "system", "accent": "system", "font_scale": 100,
 //!             "renderer": "auto", "window_width": 960, "window_height": 640,
 //!             "window_maximized": false }
@@ -922,7 +923,9 @@ mod tests {
             "download": {
                 "mirror": "mirror-first",
                 "skip_music": true,
-                "curseforge_api_key": "custom-key"
+                "curseforge_api_key": "custom-key",
+                "enable_http_cache": false,
+                "enable_file_hash_cache": false
             }
         }"#;
         let (config, warnings) = Config::parse(text);
@@ -960,6 +963,8 @@ mod tests {
             config.download.curseforge_api_key.as_deref(),
             Some("custom-key")
         );
+        assert!(!config.download.enable_http_cache);
+        assert!(!config.download.enable_file_hash_cache);
     }
 
     #[test]

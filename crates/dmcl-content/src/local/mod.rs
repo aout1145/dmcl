@@ -11,10 +11,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use dmcl_cache::FILE_HASH_CACHE;
 use sha1::{Digest, Sha1};
 use zip::ZipArchive;
 
-use crate::cache::content_cache;
 use crate::model::{ContentType, Loader};
 
 /// 一个内容文件及其解析结果。
@@ -53,9 +53,8 @@ fn is_disabled(path: &Path) -> bool {
 
 /// 取文件的 SHA1，内容未变化时复用进程内缓存；读不到文件时返回空串。
 pub(crate) fn cached_sha1(path: &Path) -> String {
-    content_cache()
-        .files()
-        .cached(path, "sha1", sha1_file)
+    FILE_HASH_CACHE
+        .cached_digest(path, "sha1", sha1_file)
         .unwrap_or_default()
 }
 

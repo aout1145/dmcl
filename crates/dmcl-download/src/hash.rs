@@ -190,9 +190,9 @@ impl Checksum {
         self.compute(data) == self.hex
     }
 
-    /// 文件是否匹配。
+    /// 文件是否匹配；摘要按路径、大小与修改时间复用进程内缓存。
     pub async fn verify_file(&self, path: impl AsRef<Path>) -> Result<bool> {
-        Ok(hash_file(path, self.algorithm).await? == self.hex)
+        Ok(hash_file_cached(path, self.algorithm).await? == self.hex)
     }
 }
 
@@ -224,24 +224,38 @@ pub fn hash_bytes(algorithm: HashAlgorithm, data: &[u8]) -> String {
 /// 一个文件的十六进制摘要（流式读取，不把整个文件读进内存）。
 pub async fn hash_file(path: impl AsRef<Path>, algorithm: HashAlgorithm) -> Result<String> {
     let path = path.as_ref().to_path_buf();
-    tokio::task::spawn_blocking(move || -> Result<String> {
-        use std::io::Read;
+    tokio::task::spawn_blocking(move || hash_file_sync(&path, algorithm))
+        .await
+        .context("计算文件摘要的任务失败")?
+}
 
-        let mut file =
-            std::fs::File::open(&path).with_context(|| format!("无法打开 {}", path.display()))?;
-        let mut hasher = AnyHasher::new(algorithm);
-        let mut buffer = vec![0u8; 64 * 1024];
-        loop {
-            let read = file.read(&mut buffer)?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&buffer[..read]);
-        }
-        Ok(hasher.finish())
+/// 本地校验用的文件摘要：相同路径、大小与修改时间直接复用进程内缓存。
+async fn hash_file_cached(path: impl AsRef<Path>, algorithm: HashAlgorithm) -> Result<String> {
+    let path = path.as_ref().to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        dmcl_cache::FILE_HASH_CACHE.cached_digest(&path, algorithm.as_str(), |path| {
+            hash_file_sync(path, algorithm)
+        })
     })
     .await
     .context("计算文件摘要的任务失败")?
+}
+
+fn hash_file_sync(path: &Path, algorithm: HashAlgorithm) -> Result<String> {
+    use std::io::Read;
+
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("无法打开 {}", path.display()))?;
+    let mut hasher = AnyHasher::new(algorithm);
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finish())
 }
 
 // ---------------------------------------------------------------------------
@@ -547,6 +561,25 @@ mod tests {
 
         assert_eq!(files_ok(checks).await.unwrap(), expected);
         assert!(files_ok(std::iter::empty()).await.unwrap().is_empty());
+
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalidating_a_path_forces_verification_to_rehash() {
+        let dir = std::env::temp_dir().join(format!("dmcl-hash-cache-{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let path = dir.join("a.txt");
+        tokio::fs::write(&path, b"abc").await.unwrap();
+        let checksum = Checksum::sha1(hash_bytes(HashAlgorithm::Sha1, b"abc"));
+        assert!(file_ok(&path, Some(&checksum), None).await);
+
+        tokio::fs::write(&path, b"xyz").await.unwrap();
+        dmcl_cache::FILE_HASH_CACHE.invalidate(std::slice::from_ref(&path));
+        assert!(!file_ok(&path, Some(&checksum), None).await);
+        let changed = Checksum::sha1(hash_bytes(HashAlgorithm::Sha1, b"xyz"));
+        assert!(file_ok(&path, Some(&changed), None).await);
 
         tokio::fs::remove_dir_all(&dir).await.unwrap();
     }

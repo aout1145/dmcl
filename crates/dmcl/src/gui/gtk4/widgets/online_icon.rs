@@ -1,11 +1,10 @@
 //! 在线图标：全局 LRU 缓存、加载解码与共用显示控件。
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::num::NonZeroUsize;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 
+use dmcl_cache::BoundedCache;
 use dmcl_mirror::Source;
-use lru::LruCache;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
@@ -17,7 +16,7 @@ const ICON_CACHE_CAPACITY: usize = 64;
 
 /// 在线图标缓存：URL → 已解码纹理；只缓存成功结果，按 LRU 淘汰。
 pub(crate) struct IconCacheData {
-    state: Mutex<LruCache<String, gdk::Texture>>,
+    state: BoundedCache<String, gdk::Texture>,
 }
 
 /// 全局共享的图标缓存句柄。
@@ -25,22 +24,17 @@ pub(crate) type IconCache = Arc<IconCacheData>;
 
 impl IconCacheData {
     fn new() -> Self {
-        let capacity = NonZeroUsize::new(ICON_CACHE_CAPACITY).expect("图标缓存容量至少为 1");
         Self {
-            state: Mutex::new(LruCache::new(capacity)),
+            state: BoundedCache::new(ICON_CACHE_CAPACITY),
         }
     }
 
     fn get(&self, url: &str) -> Option<gdk::Texture> {
-        let mut state = self.state.lock().expect("图标缓存锁中毒");
-        state.get(url).cloned()
+        self.state.get(url)
     }
 
     fn insert(&self, url: &str, texture: gdk::Texture) {
-        self.state
-            .lock()
-            .expect("图标缓存锁中毒")
-            .put(url.to_string(), texture);
+        self.state.insert(url.to_string(), texture);
     }
 }
 

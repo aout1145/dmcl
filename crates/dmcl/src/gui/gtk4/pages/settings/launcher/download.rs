@@ -1,5 +1,5 @@
-//! 首选项里的「下载」分类：下载源、内容下载方式、并发、分块、重试、安装器 Java 与
-//! CurseForge API key。
+//! 首选项里的「下载」分类：下载源、内容下载方式、并发、分块、重试、安装器 Java、
+//! CurseForge API key 与进程内缓存开关。
 //!
 //! 改动先写进本页副本，防抖后整段写回共享配置。下载任务在开始时读取配置，所以修改从下一次
 //! 安装或启动起生效。
@@ -53,6 +53,8 @@ pub(super) enum DownloadMsg {
     MirrorSelected(u32),
     ContentDownloadModeSelected(u32),
     SkipMusicChanged(bool),
+    HttpCacheChanged(bool),
+    FileHashCacheChanged(bool),
     MaxConnectionsChanged(u32),
     MaxActiveFilesChanged(u32),
     MaxWorkersChanged(u32),
@@ -86,7 +88,7 @@ pub(super) struct DownloadPage {
     page_toast: PageToast,
     /// 同步控件时临时屏蔽信号。
     syncing: Rc<Cell<bool>>,
-    /// 页面正在编辑的下载配置。
+    /// 页面正在编辑的下载配置，含进程内缓存开关。
     download: DownloadConfig,
     /// 安装器 Java 的展开列表。
     java_list: JavaChoices,
@@ -98,6 +100,8 @@ pub(super) struct DownloadPage {
     mirror_row: adw::ComboRow,
     content_download_mode_row: adw::ComboRow,
     skip_music_row: adw::SwitchRow,
+    http_cache_enabled_row: adw::SwitchRow,
+    file_hash_cache_enabled_row: adw::SwitchRow,
     max_connections_row: adw::SpinRow,
     max_active_files_row: adw::SpinRow,
     max_workers_row: adw::SpinRow,
@@ -183,6 +187,15 @@ impl SimpleComponent for DownloadPage {
                 #[local_ref]
                 java_expander -> adw::ExpanderRow {},
             },
+
+            add = &adw::PreferencesGroup {
+                set_title: "缓存",
+                set_description: Some("HTTP 响应缓存与文件摘要缓存各自独立启停；关闭后立即停用并清空对应缓存。"),
+                #[local_ref]
+                http_cache_enabled_row -> adw::SwitchRow {},
+                #[local_ref]
+                file_hash_cache_enabled_row -> adw::SwitchRow {},
+            },
         }
     }
 
@@ -241,6 +254,30 @@ impl SimpleComponent for DownloadPage {
             &syncing,
             &sender,
             DownloadMsg::SkipMusicChanged,
+        );
+
+        let http_cache_enabled_row = adw::SwitchRow::builder()
+            .title("启用 HTTP 请求缓存")
+            .subtitle("复用 GET / HEAD 响应，遵循 Cache-Control 与 ETag；关闭后立即停用并清空")
+            .active(download.enable_http_cache)
+            .build();
+        connect_switch(
+            &http_cache_enabled_row,
+            &syncing,
+            &sender,
+            DownloadMsg::HttpCacheChanged,
+        );
+
+        let file_hash_cache_enabled_row = adw::SwitchRow::builder()
+            .title("启用文件哈希缓存")
+            .subtitle("复用本地文件摘要；关闭后立即停用并清空")
+            .active(download.enable_file_hash_cache)
+            .build();
+        connect_switch(
+            &file_hash_cache_enabled_row,
+            &syncing,
+            &sender,
+            DownloadMsg::FileHashCacheChanged,
         );
 
         let max_connections_row = spin_row(
@@ -395,6 +432,8 @@ impl SimpleComponent for DownloadPage {
             mirror_row: mirror_row.clone(),
             content_download_mode_row: content_download_mode_row.clone(),
             skip_music_row: skip_music_row.clone(),
+            http_cache_enabled_row: http_cache_enabled_row.clone(),
+            file_hash_cache_enabled_row: file_hash_cache_enabled_row.clone(),
             max_connections_row: max_connections_row.clone(),
             max_active_files_row: max_active_files_row.clone(),
             max_workers_row: max_workers_row.clone(),
@@ -438,6 +477,32 @@ impl SimpleComponent for DownloadPage {
             DownloadMsg::SkipMusicChanged(active) => {
                 self.download.skip_music = active;
                 self.mark_dirty(&sender);
+            }
+            DownloadMsg::HttpCacheChanged(active) => {
+                if self.download.enable_http_cache == active {
+                    return;
+                }
+                self.download.enable_http_cache = active;
+                dmcl_mirror::set_http_cache_enabled(active);
+                let shell = self.shell.clone();
+                let page_toast = self.page_toast.clone();
+                config_store::store().update(
+                    move |config| config.download.enable_http_cache = active,
+                    move |err| shell.page_toast(&page_toast, &format!("保存配置失败：{err:#}")),
+                );
+            }
+            DownloadMsg::FileHashCacheChanged(active) => {
+                if self.download.enable_file_hash_cache == active {
+                    return;
+                }
+                self.download.enable_file_hash_cache = active;
+                dmcl_cache::FILE_HASH_CACHE.set_enabled(active);
+                let shell = self.shell.clone();
+                let page_toast = self.page_toast.clone();
+                config_store::store().update(
+                    move |config| config.download.enable_file_hash_cache = active,
+                    move |err| shell.page_toast(&page_toast, &format!("保存配置失败：{err:#}")),
+                );
             }
             DownloadMsg::MaxConnectionsChanged(value) => {
                 self.download.max_connections = value as usize;
@@ -534,6 +599,10 @@ impl DownloadPage {
                 self.download.content_download_mode,
             ));
         self.skip_music_row.set_active(self.download.skip_music);
+        self.http_cache_enabled_row
+            .set_active(self.download.enable_http_cache);
+        self.file_hash_cache_enabled_row
+            .set_active(self.download.enable_file_hash_cache);
         set_spin(
             &self.max_connections_row,
             self.download.max_connections as u64,

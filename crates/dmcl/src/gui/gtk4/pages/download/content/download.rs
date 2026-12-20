@@ -6,9 +6,10 @@ use std::time::Duration;
 use relm4::adw::prelude::*;
 use relm4::prelude::*;
 
+use dmcl_cache::FILE_HASH_CACHE;
 use dmcl_content::{
     ContentContext, ContentType, ProjectSummary, ProjectVersion, Relation, ResolvedContent,
-    Resolver, invalidate_content_paths,
+    Resolver,
 };
 use dmcl_game::InstanceLock;
 use dmcl_mirror::Source;
@@ -457,7 +458,7 @@ pub(crate) fn event_changes_content(event: &Event, content_dir: &Path, kind: Con
     )
 }
 
-/// 监听内容目录；变化后使文件哈希缓存失效。
+/// 监听内容目录；变化后使进程级文件哈希缓存失效。
 struct DownloadWatch {
     dir: PathBuf,
     kind: ContentType,
@@ -484,7 +485,7 @@ async fn watch_install_dir(install_dir: PathBuf, kind: ContentType) {
     };
     loop {
         match watcher.next_change().await {
-            Ok(paths) => invalidate_content_paths(&paths),
+            Ok(paths) => FILE_HASH_CACHE.invalidate_changed(&paths),
             Err(_) => return,
         }
     }

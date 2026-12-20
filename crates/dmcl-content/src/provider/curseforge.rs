@@ -17,7 +17,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::{
     Category, Identifier, LatestChannelPicker, Provider, ProviderOptions, SearchPage, SearchQuery,
-    VersionFilter, dedup, encode_component, fetch_json, remember_response,
+    VersionFilter, dedup, encode_component,
 };
 use crate::model::{
     Channel, ContentType, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef, ProjectSummary,
@@ -80,7 +80,7 @@ impl CurseForge {
         T: serde::de::DeserializeOwned,
     {
         let request = self.get_request()?;
-        fetch_json(&self.source, url, &request).await
+        self.source.fetch_json_with(url, &request).await
     }
 
     async fn post<T, B>(&self, url: &str, body: &B) -> Result<T>
@@ -89,7 +89,7 @@ impl CurseForge {
         B: Serialize,
     {
         let request = RequestOptions::post_json(body)?.with_header("x-api-key", &self.api_key)?;
-        fetch_json(&self.source, url, &request).await
+        self.source.fetch_json_with(url, &request).await
     }
 
     async fn fetch_categories(&self, kind: ContentType) -> Result<Vec<Category>> {
@@ -264,12 +264,8 @@ impl Provider for CurseForge {
             encode_component(project),
             encode_component(&summary.id)
         );
-        remember_response(
-            &self.source,
-            &detail_url,
-            &self.get_request()?,
-            &Envelope { data: file },
-        )?;
+        self.source
+            .remember_json(&detail_url, &self.get_request()?, &Envelope { data: file })?;
         Ok(Some(summary))
     }
 
@@ -383,10 +379,11 @@ async fn fingerprint_groups(files: &[PathBuf]) -> HashMap<String, Vec<PathBuf>> 
 }
 
 /// 取带缓存的 CurseForge 文件指纹（十六进制）。
+///
+/// 缓存种类名带上平台前缀：这里不是通用 Murmur2，而是去掉空白字节、seed=1 的 CurseForge
+/// 指纹变体。
 fn cached_fingerprint(path: &Path) -> Result<String> {
-    crate::cache::content_cache()
-        .files()
-        .cached(path, "murmur2", fingerprint_hex)
+    dmcl_cache::FILE_HASH_CACHE.cached_digest(path, "curseforge-fingerprint", fingerprint_hex)
 }
 
 /// CurseForge 使用的 Murmur2 指纹（十六进制）。

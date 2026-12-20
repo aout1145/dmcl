@@ -6,8 +6,8 @@
 
 ## 概览
 
-一个 cargo workspace，按职责拆成十五个 crate：**通用任务**（`dmcl-task`）、
-**镜像与取数**（`dmcl-mirror`）、**Minecraft 元数据**（`dmcl-mcmeta`）、
+一个 cargo workspace，按职责拆成十六个 crate：**文件摘要与有界缓存**（`dmcl-cache`）、**通用任务**
+（`dmcl-task`）、**镜像与取数**（`dmcl-mirror`）、**Minecraft 元数据**（`dmcl-mcmeta`）、
 **版本 patch**（`dmcl-mcpatch`）、**下载**（`dmcl-download`）、**版本文件物化**
 （`dmcl-game`）、**Java 运行时**（`dmcl-java`）、**安装**（`dmcl-install`）、
 **账户**（`dmcl-account`）、**启动**（`dmcl-launch`）、**崩溃分析**
@@ -18,6 +18,7 @@
 dmcl-rs/
 ├── Cargo.toml                 # 纯 workspace（members + 统一的依赖版本）
 └── crates/
+    ├── dmcl-cache/            # 进程内缓存：有界 LRU 与文件摘要
     ├── dmcl-task/             # 通用任务 DAG + Step / 进度事件（与 MC 无关）
     ├── dmcl-mirror/           # 镜像策略、base 分组、带重试的取数
     ├── dmcl-mcmeta/           # MC 元数据文档、下载根 / 镜像覆盖、本地目录布局
@@ -40,11 +41,13 @@ dmcl-rs/
 按 crate 看（箭头表示「依赖」）：
 
 ```text
+dmcl-cache
 dmcl-task
+dmcl-watch
 dmcl-mirror
 dmcl-mcmeta ─────► dmcl-mirror
 dmcl-mcpatch ────► dmcl-mcmeta / dmcl-mirror
-dmcl-download ───► dmcl-mirror / dmcl-task
+dmcl-download ───► dmcl-mirror / dmcl-task / dmcl-cache
 
 dmcl-game ──────► dmcl-mcmeta / dmcl-mcpatch / dmcl-mirror / dmcl-download / dmcl-task
 dmcl-java ──────► dmcl-mcmeta / dmcl-mirror / dmcl-download / dmcl-task
@@ -55,24 +58,27 @@ dmcl-install ───► dmcl-game / dmcl-java / dmcl-mcmeta / dmcl-mcpatch / d
                   / dmcl-lwjgl2-ime-fix
 dmcl-launch ────► dmcl-account / dmcl-game / dmcl-java / dmcl-mcmeta / dmcl-mcpatch / dmcl-task
 dmcl-crash-analysis ──► 无业务 crate 依赖
-dmcl-content ─────────► dmcl-mirror
-dmcl-watch ───────────► 无业务 crate 依赖
+dmcl-content ─────────► dmcl-mirror / dmcl-cache
 
 dmcl ───────────► 全部
 ```
 
-- `dmcl-task` 与 `dmcl-mirror` 是最底层的两个 crate，互不依赖；
+- `dmcl-cache` 是最底层的缓存设施（有界 LRU 与文件摘要缓存），不依赖任何业务 crate；
+- `dmcl-task`、`dmcl-watch` 与 `dmcl-mirror` 互不依赖；`dmcl-mirror` 自己拥有进程级 HTTP 响应
+  缓存（仅 GET / HEAD，按 `Cache-Control` / `Expires` / `ETag` 等 HTTP 缓存语义判定），内容
+  提供方与 MC 元数据等所有取数共用；
 - `dmcl-mcmeta` 只依赖 `dmcl-mirror`，负责 MC 的下载根 / 镜像覆盖关系与文档；
 - `dmcl-mcpatch` 依赖 `dmcl-mcmeta` / `dmcl-mirror`，负责 Dacite 自己的加载器 patch、
   补丁依赖声明与校验、`.dmcl/patches.json` 安装历史与版本 JSON 读取；它不做安装，也不认识配置；
-- `dmcl-download` 依赖 `dmcl-mirror`（重试 / 限流辅助）与 `dmcl-task`；
+- `dmcl-download` 依赖 `dmcl-mirror`（重试 / 限流辅助）、`dmcl-task` 与 `dmcl-cache`（本地
+  校验复用文件摘要缓存）；
 - `dmcl-game` 负责「一个版本在磁盘上是什么、该有哪些文件、缺了什么、怎么补齐」；
 - `dmcl-java` 负责 Java 探测 / 选择与 JRE 安装，不认识游戏文件；
 - `dmcl-lwjgl2-ime-fix` 只有资源：整体嵌入的上游 unified installer jar，不理解其中的
   清单、模板或生成逻辑；
 - `dmcl-account` 负责账户快照、离线账户与微软登录，不认识启动链、任务系统或配置文件；
 - `dmcl-crash-analysis` 只做日志文本分析，不读文件、不认识启动链，调用方把日志拼好传进来；
-- `dmcl-content` 负责本地内容扫描、在线内容提供方、已装内容识别、依赖解析与升级检查；内容目录和提供方由调用方传入，不读配置、不写盘；
+- `dmcl-content` 负责本地内容扫描、在线内容提供方、已装内容识别、依赖解析与升级检查；内容目录和提供方由调用方传入，不读配置、不写盘；文件摘要复用 `dmcl-cache`，HTTP 响应复用 `dmcl-mirror` 的进程级缓存；
 - `dmcl-watch` 负责跨平台文件监听：把文件目标转换为父目录监听、缺失路径退回最近存在的祖先目录、目录变化后自动对齐监听集合、防抖并过滤事件；不依赖任何业务 crate 或 GUI；
 - `dmcl-install` 与 `dmcl-launch` 是**平级能力**：都通过 `dmcl-game` 使用同一套规划 /
   完整性 / natives，通过 `dmcl-java` 使用同一套 Java 解析；`dmcl-launch` **不依赖**
@@ -88,8 +94,9 @@ dmcl ───────────► 全部
 
 | crate           | 入参                                                                                  |
 | --------------- | ------------------------------------------------------------------------------------- |
+| `dmcl-cache`    | 文件摘要单例由 `dmcl` 启停；通用缓存容器由使用方自行构造；不涉及 HTTP 响应              |
 | `dmcl-task`     | 无（纯任务抽象）                                                                      |
-| `dmcl-mirror`   | `FetchOptions`（UA、重试、退避、超时）、调用方构造的 `MirrorSet`                       |
+| `dmcl-mirror`   | `FetchOptions`（UA、重试、退避、超时）、调用方构造的 `MirrorSet`；HTTP 缓存由 `dmcl` 启停 |
 | `dmcl-mcmeta`   | `MirrorSet`（MC 根表）、`MirrorPolicy`；取数入口是 `McMetaSource` trait                 |
 | `dmcl-mcpatch`  | 无（纯文档与路径操作）                                                                |
 | `dmcl-download` | `DownloadOptions`（并发、分块、重试、UA 等）、`DownloadItem`（地址、校验、附加请求头） |
@@ -112,6 +119,7 @@ dmcl ───────────► 全部
 
 | crate | 一句话职责 | 文档 |
 | --- | --- | --- |
+| `dmcl-cache` | 进程内缓存：有界 LRU 与文件摘要 | [crates/dmcl-cache/README.md](crates/dmcl-cache/README.md) |
 | `dmcl-task` | 通用任务 DAG、Step / 全局进度、取消与回滚 | [crates/dmcl-task/README.md](crates/dmcl-task/README.md) |
 | `dmcl-mirror` | 镜像策略、base 分组、带重试的取数 | [crates/dmcl-mirror/README.md](crates/dmcl-mirror/README.md) |
 | `dmcl-mcmeta` | 强类型元数据文档、下载根与镜像覆盖、目录布局 | [crates/dmcl-mcmeta/README.md](crates/dmcl-mcmeta/README.md) |

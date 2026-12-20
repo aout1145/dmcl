@@ -178,13 +178,13 @@ impl SimpleComponent for PreferencesPage {
     ) -> ComponentParts<Self> {
         // Java 管理页和游戏设置页共用探测结果，切换分类不会重复执行 Java。
         let config = config_store::store().config();
-        let cache = Rc::new(JavaProbeCache::new());
+        let probe_cache = Rc::new(JavaProbeCache::new());
         let directory = DirectoryPage::builder().launch(shell.clone()).detach();
         let account = AccountPage::builder().launch(shell.clone()).detach();
         let java = JavaPage::builder()
             .launch(JavaPageInit {
                 shell: shell.clone(),
-                cache: Rc::clone(&cache),
+                cache: Rc::clone(&probe_cache),
             })
             .detach();
         let target = Rc::new(GlobalGameOptionsTarget::new(
@@ -196,14 +196,17 @@ impl SimpleComponent for PreferencesPage {
             .launch(GameOptionsInit {
                 target,
                 config,
-                cache: Rc::clone(&cache),
+                cache: Rc::clone(&probe_cache),
                 allow_inherit: false,
                 required_java_major: None,
             })
             .detach();
         let appearance = AppearancePage::builder().launch(shell.clone()).detach();
         let download = DownloadPage::builder()
-            .launch(DownloadPageInit { shell, cache })
+            .launch(DownloadPageInit {
+                shell,
+                cache: probe_cache,
+            })
             .detach();
 
         // 右栏按左侧分类切换；各分类页都保活，切换只影响显示。

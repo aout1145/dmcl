@@ -6,7 +6,8 @@
 //!   继续用同一个源，否则换下一个；换走的源在冷却结束前不会被重试，冷却还很久就直接放弃；
 //! * 429 / 5xx / 网络错误按指数退避重试，429 优先遵循 `Retry-After`
 //!   （bmclapi 的 `retry-after-short` 作为兜底）；
-//! * 非 2xx 响应带上状态码与 URL，方便上层定位。
+//! * 非 2xx 响应带上状态码与 URL，方便上层定位；请求自带条件验证头时，
+//!   `304 Not Modified` 作为成功响应返回。
 
 use std::fmt;
 use std::time::Duration;
@@ -61,21 +62,61 @@ impl Default for FetchOptions {
 }
 
 /// 单次请求的额外参数。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RequestOptions {
+    /// 请求方法；默认 GET。
+    pub method: reqwest::Method,
     /// 额外请求头，例如 CurseForge 的 `x-api-key`。
     pub headers: reqwest::header::HeaderMap,
-    /// 非空时改用 POST，并按 `application/json` 发送。
+    /// 请求体；`post_json` 同时把方法设为 POST 并按 `application/json` 发送。
     pub body: Option<Vec<u8>>,
+    /// 为 true 时本次请求完全绕过响应缓存（只允许由 `without_cache` 设置）。
+    pub(crate) bypass_cache: bool,
+}
+
+impl Default for RequestOptions {
+    fn default() -> Self {
+        Self {
+            method: reqwest::Method::GET,
+            headers: reqwest::header::HeaderMap::new(),
+            body: None,
+            bypass_cache: false,
+        }
+    }
 }
 
 impl RequestOptions {
     /// 以 JSON body 发起 POST。
     pub fn post_json<T: serde::Serialize>(body: &T) -> Result<Self> {
         Ok(Self {
-            headers: reqwest::header::HeaderMap::new(),
+            method: reqwest::Method::POST,
             body: Some(serde_json::to_vec(body)?),
+            ..Self::default()
         })
+    }
+
+    /// 以 HEAD 发起请求；无正文，GET 与 HEAD 默认都允许走响应缓存。
+    pub fn head() -> Self {
+        Self {
+            method: reqwest::Method::HEAD,
+            ..Self::default()
+        }
+    }
+
+    /// 本次请求绕过响应缓存：不读、不写也不更新缓存，直接取网络响应。
+    pub fn without_cache(mut self) -> Self {
+        self.bypass_cache = true;
+        self
+    }
+
+    /// 当前请求是否允许经过响应缓存：仅未绕过缓存的 GET / HEAD。
+    pub(crate) fn cacheable(&self) -> bool {
+        !self.bypass_cache && matches!(self.method, reqwest::Method::GET | reqwest::Method::HEAD)
+    }
+
+    /// `remember_json` 只允许未绕过缓存的 GET 请求写入。
+    pub(crate) fn rememberable(&self) -> bool {
+        !self.bypass_cache && self.method == reqwest::Method::GET
     }
 
     /// 加上一个请求头；名字或值不合法时报错。
@@ -90,8 +131,10 @@ impl RequestOptions {
 }
 
 /// 一次成功取数的结果。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Fetched {
+    /// 响应状态码。
+    pub status: reqwest::StatusCode,
     pub headers: reqwest::header::HeaderMap,
     pub text: String,
 }
@@ -131,9 +174,10 @@ impl Fetcher {
             .json()
     }
 
-    /// 按候选顺序发一次请求，带回响应头与正文。
+    /// 按候选顺序发一次请求，带回状态、响应头与正文。
     ///
-    /// `request` 带 body 时改用 POST；重试和退避对两种方法一视同仁。
+    /// `request.method` 决定请求方法；重试和退避对各方法一视同仁。请求自带条件验证头时，
+    /// 服务器的 `304 Not Modified` 作为成功响应返回，供缓存层合并旧响应。
     pub async fn fetch_with(
         &self,
         candidates: &[String],
@@ -188,10 +232,7 @@ impl Fetcher {
 
     /// 单次请求（响应体按 UTF-8 文本返回）；重试由 [`Fetcher::fetch_with`] 负责。
     async fn fetch_one(&self, url: &str, request: &RequestOptions) -> Result<Fetched> {
-        let mut builder = match request.body {
-            Some(_) => self.client.post(url),
-            None => self.client.get(url),
-        };
+        let mut builder = self.client.request(request.method.clone(), url);
         if request.body.is_some() {
             builder = builder.header(reqwest::header::CONTENT_TYPE, "application/json");
         }
@@ -205,16 +246,35 @@ impl Fetcher {
         let response = builder
             .send()
             .await
-            .map_err(|err| anyhow::Error::new(err.without_url()))
-            .and_then(|response| ensure_success(response, url))?;
+            .map_err(|err| anyhow::Error::new(err.without_url()))?;
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED
+            && has_conditional_headers(&request.headers)
+        {
+            return Ok(Fetched {
+                status: response.status(),
+                headers: response.headers().clone(),
+                text: String::new(),
+            });
+        }
+        let response = ensure_success(response, url)?;
+        let status = response.status();
         let headers = response.headers().clone();
         let bytes = response
             .bytes()
             .await
             .map_err(|err| anyhow::Error::new(err.without_url()))?;
         let text = String::from_utf8(bytes.to_vec()).context("响应不是合法 UTF-8")?;
-        Ok(Fetched { headers, text })
+        Ok(Fetched {
+            status,
+            headers,
+            text,
+        })
     }
+}
+
+fn has_conditional_headers(headers: &reqwest::header::HeaderMap) -> bool {
+    headers.contains_key(reqwest::header::IF_NONE_MATCH)
+        || headers.contains_key(reqwest::header::IF_MODIFIED_SINCE)
 }
 
 /// 非 2xx 响应转成错误；429 等限流响应带上服务器要求的等待时间。

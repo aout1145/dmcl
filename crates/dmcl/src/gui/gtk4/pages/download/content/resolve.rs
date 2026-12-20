@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 use dmcl_content::{
     Channel, ContentContext, ContentType, ProjectSummary, ProjectVersion, ProviderId, Providers,
-    Relation, ResolvedContent, Resolver, VersionSummary, invalidate_content_paths,
+    Relation, ResolvedContent, Resolver, VersionSummary,
 };
 use dmcl_download::{Checksum, DownloadItem};
 use dmcl_game::{GameFilesOptions, InstanceLock, VersionRef, lock_instance_task};
@@ -106,25 +106,8 @@ fn safe_file_name(filename: &str) -> Result<&str> {
     }
 }
 
-/// 下载任务离开作用域时失效全部目标路径，覆盖成功、失败与取消。
-struct InvalidatePaths(Vec<PathBuf>);
-
-impl InvalidatePaths {
-    fn from_items(items: &[DownloadItem]) -> Self {
-        Self(items.iter().map(|item| item.save_to.clone()).collect())
-    }
-}
-
-impl Drop for InvalidatePaths {
-    fn drop(&mut self) {
-        invalidate_content_paths(&self.0);
-    }
-}
-
-async fn wait_downloads(
-    handles: Vec<dmcl_task::DynamicHandle<()>>,
-    _paths: InvalidatePaths,
-) -> Result<()> {
+/// 等待所有下载任务结束；成功替换目标文件时由下载任务更新摘要缓存。
+async fn wait_downloads(handles: Vec<dmcl_task::DynamicHandle<()>>) -> Result<()> {
     let mut failure = None;
     for handle in handles {
         if let Err(err) = handle.wait().await {
@@ -165,9 +148,8 @@ pub(crate) fn download_task(
             let items = items.clone();
             async move {
                 let _lock = lock;
-                let paths = InvalidatePaths::from_items(&items);
                 let handles = downloads.prepare(&ctx, ctx.step(), items).await?;
-                wait_downloads(handles, paths).await
+                wait_downloads(handles).await
             }
         }),
     );
@@ -273,9 +255,8 @@ pub(crate) fn resolve_download_task(init: ResolveDownloadInit) -> Result<TaskGra
                     &source,
                     curseforge_api_key.as_deref(),
                 )?;
-                let paths = InvalidatePaths::from_items(&items);
                 let handles = downloads.prepare(&ctx, ctx.step(), items).await?;
-                wait_downloads(handles, paths).await
+                wait_downloads(handles).await
             }
         }),
     );

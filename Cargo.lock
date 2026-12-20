@@ -684,6 +684,7 @@ dependencies = [
  "dialoguer",
  "dirs",
  "dmcl-account",
+ "dmcl-cache",
  "dmcl-content",
  "dmcl-crash-analysis",
  "dmcl-download",
@@ -700,7 +701,6 @@ dependencies = [
  "indexmap",
  "keyring",
  "libadwaita",
- "lru",
  "relm4",
  "serde",
  "serde_json",
@@ -729,14 +729,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dmcl-cache"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "lru",
+]
+
+[[package]]
 name = "dmcl-content"
 version = "0.0.1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "dmcl-cache",
  "dmcl-mirror",
  "hex",
- "lru",
  "serde",
  "serde_json",
  "sha1",
@@ -759,6 +767,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "dmcl-cache",
  "dmcl-mirror",
  "dmcl-task",
  "hex",
@@ -886,6 +895,9 @@ name = "dmcl-mirror"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "http",
+ "http-cache-semantics",
+ "lru",
  "reqwest",
  "serde",
  "serde_json",
@@ -1552,6 +1564,16 @@ dependencies = [
  "http",
  "http-body",
  "pin-project-lite",
+]
+
+[[package]]
+name = "http-cache-semantics"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0603b99309a1e404c2c0945650c0f775b50bb72ac90ae570cb93f9ff05d9efe7"
+dependencies = [
+ "http",
+ "time",
 ]
 
 [[package]]

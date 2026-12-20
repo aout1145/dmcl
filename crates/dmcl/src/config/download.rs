@@ -53,6 +53,10 @@ pub struct DownloadConfig {
     pub curseforge_api_key: Option<String>,
     /// 内容下载页提交下载项的方式。
     pub content_download_mode: ContentDownloadMode,
+    /// 是否启用进程内 HTTP 响应缓存。
+    pub enable_http_cache: bool,
+    /// 是否启用进程内文件摘要缓存。
+    pub enable_file_hash_cache: bool,
 }
 
 impl Default for DownloadConfig {
@@ -72,6 +76,8 @@ impl Default for DownloadConfig {
             java: JavaChoice::Auto,
             curseforge_api_key: None,
             content_download_mode: ContentDownloadMode::NoConfirm,
+            enable_http_cache: true,
+            enable_file_hash_cache: true,
         }
     }
 }
@@ -91,6 +97,12 @@ impl DownloadConfig {
             .as_deref()
             .map(str::trim)
             .filter(|key| !key.is_empty())
+    }
+
+    /// 把 HTTP 响应缓存与文件摘要缓存的开关应用到进程级单例。
+    pub fn apply_cache_settings(&self) {
+        dmcl_mirror::set_http_cache_enabled(self.enable_http_cache);
+        dmcl_cache::FILE_HASH_CACHE.set_enabled(self.enable_file_hash_cache);
     }
 }
 
@@ -176,6 +188,28 @@ mod tests {
         assert_eq!(download.max_retries, 5);
         assert_eq!(download.retry_base_delay, Duration::from_millis(250));
         assert_eq!(download.retry_max_delay, Duration::from_millis(8_000));
+    }
+
+    #[test]
+    fn cache_switches_default_on_and_parse_independently() {
+        let defaults = DownloadConfig::default();
+        assert!(defaults.enable_http_cache);
+        assert!(defaults.enable_file_hash_cache);
+
+        let disabled: DownloadConfig =
+            serde_json::from_str(r#"{"enable_http_cache":false,"enable_file_hash_cache":false}"#)
+                .unwrap();
+        assert!(!disabled.enable_http_cache);
+        assert!(!disabled.enable_file_hash_cache);
+
+        let only_http: DownloadConfig =
+            serde_json::from_str(r#"{"enable_http_cache":false}"#).unwrap();
+        assert!(!only_http.enable_http_cache);
+        assert!(only_http.enable_file_hash_cache);
+
+        let missing: DownloadConfig = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(missing.enable_http_cache);
+        assert!(missing.enable_file_hash_cache);
     }
 
     #[test]

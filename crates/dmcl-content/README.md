@@ -17,14 +17,13 @@ src/
                   ProjectVersion / Relation，以及模型上的兼容性、版本标签、同版本判断和条目名匹配
   provider/
     mod.rs        Providers（按 ProviderId 分发、跨源批量）、内部的查询 / 识别 trait、
-                  ProviderOptions、查询类型与统一响应缓存取数
+                  ProviderOptions 与查询类型；GET / HEAD 取数走 Source 的响应缓存
     curseforge.rs CurseForge API、Murmur2 指纹、classId / modLoaderType 映射
     modrinth.rs   Modrinth API、wire 类型转换、版本级依赖归一
   local/
-    mod.rs        LocalContent / LocalEntry、内容目录扫描、哈希缓存与内容路径列表
+    mod.rs        LocalContent / LocalEntry、内容目录扫描、文件哈希复用与内容路径列表
     mods/         mods/ 扫描、并行解析、各加载器元数据
     packs/        resourcepacks/ 与 shaderpacks/ 扫描，zip 或目录
-  cache.rs        进程内 LRU 缓存：响应缓存（响应头 + 文本，TTL 与字节预算）与文件哈希缓存
   contents.rs     InstalledContent 与按平台列表的轻量目录识别
   resolve.rs      依赖解析：ContentContext、Resolver、按需识别已装内容
   upgrade.rs      升级检查：检查单候选、计算目标路径、汇总并解析升级依赖
@@ -67,23 +66,30 @@ src/
   的 coremod 标记才标成 Forge，不支持 Forge 的版本（如 1.13.2）只显示名称、版本和图标。
 - 一个 jar 可以有多份元数据（multi-loader）；打不开或解析失败的 jar 也会返回，元数据为空。
   文件较多时在阻塞线程池内按文件分片并行解析，返回顺序与文件名排序一致。
-- 扫描时计算 SHA1 并按文件路径缓存（以大小和修改时间校验，按 LRU 淘汰旧条目，文件消失
-  或读取失败时清理条目）。在线识别由
+- 扫描时计算 SHA1，并复用 `dmcl-cache` 的进程级文件摘要缓存（以路径、大小和修改时间校验，
+  文件消失或读取失败时清理条目）。在线识别由
   `Providers::identify(&[ProviderId], &[PathBuf])` 完成：只查询传入的内容源，各平台自己决定
   需要的哈希（Modrinth 用缓存的 SHA1 调 `/version_files`，CurseForge 用缓存的 Murmur2 指纹
   调 `/fingerprints`），返回每个路径按注册顺序排列的 `Vec<IdentifiedVersion>`；单个来源失败
-  不影响其它来源，空平台列表或空路径返回空结果。内容目录监听收到文件变化后按路径使哈希
-  缓存失效；内容管理页与下载页的 watcher、下载完成都会触发失效。识别结果只带项目归属、
-  平台版本 id 与可选版本号（`IdentifiedVersion`），不解析依赖、发布时间和文件列表；
+  不影响其它来源，空平台列表或空路径返回空结果。文件监听收到内容目录变化后调用
+  `dmcl_cache::FILE_HASH_CACHE.invalidate_changed(&paths)`，只丢弃元数据已变化的路径；
+  下载替换目标文件时先无条件失效旧摘要，校验通过后再记录新摘要。内容管理页 / 下载页的
+  watcher 都走同一校验失效入口。GET / HEAD 请求需要最新结果时可用
+  `RequestOptions::without_cache()` 绕过响应缓存，不读也不写回；POST 始终不经过缓存。
+  识别结果只带项目归属、平台版本 id 与可选版本号（`IdentifiedVersion`），不解析依赖、
+  发布时间和文件列表；
   CurseForge 没有独立版本号，`version` 为空且不回退文件名。展示再按平台各取所需，不丢掉
   其它平台的结果。
-- 在线接口响应由 `cache` 保存在进程内，键是实际请求的方法、URL、请求头和请求体；缓存保存
-  原始响应（响应头 + 响应文本）并在解析 JSON 时复用，成功后共享给所有页面与提供方。同一键的
-  并发请求合并为一次加载，等待者复用成功响应或失败结果，只缓存成功响应；响应缓存按 LRU
-  淘汰，同时限制条目数与总字节数，并保留 5 分钟 TTL，过期条目在访问或写入缓存时清理并重新
-  请求。`latest_version` 拿到列表里选中的版本后，会把对应详情响应
-  写回同一缓存键，随后的 `version` 调用不再请求一次。API 缓存和文件哈希缓存的实现都收在
-  `dmcl-content` 内部，对外只暴露按路径失效的函数 `invalidate_content_paths`。
+- 在线接口取数统一走 `dmcl-mirror::Source` 提供的进程级响应缓存（实现在 `dmcl-mirror`），
+  仅 GET / HEAD 请求经过缓存，POST 等其他方法始终直接请求网络；缓存保存原始响应（状态码、
+  响应头 + 响应文本）并在解析 JSON 时复用，成功后共享给所有页面与提供方。响应策略由
+  `http-cache-semantics` 按单用户客户端缓存判定，遵守 `Cache-Control`、`Expires`、`Age`、
+  `Vary`：服务端新鲜度优先但最多保留 5 分钟，响应没有 `Cache-Control` 与 `Expires` 时按本地
+  5 分钟缺省缓存；过期且带 `ETag` / `Last-Modified` 时发送条件请求，`304` 合并响应头并复用旧
+  正文，不可缓存响应清除旧条目。同一键的并发请求合并为一次加载，等待者复用成功响应或失败
+  结果；响应缓存按 LRU 淘汰，同时限制 512 条与 16 MiB 总字节预算。`latest_version` 拿到列表
+  里选中的版本后，会把对应详情响应通过 `Source::remember_json` 写回本地 5 分钟有效的合成
+  缓存条目，随后的 `version` 调用不再请求一次。
 - 项目摘要带平台类别 (`Category`) 和支持的加载器 (`LoaderTag`)，都同时携带 id 与展示名：
   Modrinth 从搜索命中的 `categories` 按已知类别表拆出类别与加载器 id，类别映射为中文展示名，
   未知标签按加载器 id 原样保留；项目详情直接读 `loaders`。CurseForge 的类别保留数字类别 id
@@ -137,3 +143,5 @@ src/
 ## 相关文档
 
 - 总体结构与依赖关系：[ARCHITECTURE.md](../../ARCHITECTURE.md)
+- 文件摘要缓存：[crates/dmcl-cache/README.md](../dmcl-cache/README.md)
+- HTTP 响应缓存与取数：[crates/dmcl-mirror/README.md](../dmcl-mirror/README.md)

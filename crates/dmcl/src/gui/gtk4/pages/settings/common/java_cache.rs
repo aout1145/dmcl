@@ -6,21 +6,23 @@
 //! 键统一成可执行文件所在的目录：配置里存的是目录，而扫描 / 手动选择给的是可执行文件。
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use dmcl_cache::BoundedCache;
 use dmcl_java::JavaDetails;
 use dmcl_mcmeta::layout::absolute;
 
 /// 按 Java 目录缓存的探测结果。
-#[derive(Default)]
 pub(crate) struct JavaProbeCache {
-    entries: RefCell<HashMap<PathBuf, JavaDetails>>,
+    entries: RefCell<BoundedCache<PathBuf, JavaDetails>>,
 }
 
 impl JavaProbeCache {
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self {
+            entries: RefCell::new(BoundedCache::new(256)),
+        }
     }
 
     /// 已缓存的探测结果；路径按绝对路径比较。
@@ -28,7 +30,6 @@ impl JavaProbeCache {
         self.entries
             .borrow()
             .get(&absolute(dmcl_java::java_dir(path)))
-            .cloned()
     }
 
     /// 记下一次探测结果。
@@ -44,8 +45,6 @@ impl JavaProbeCache {
             .iter()
             .map(|path| absolute(dmcl_java::java_dir(path)))
             .collect();
-        self.entries
-            .borrow_mut()
-            .retain(|path, _| keep.contains(path));
+        self.entries.borrow().retain(|path, _| keep.contains(path));
     }
 }

@@ -8,6 +8,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+dmcl-cache.workspace = true
 dmcl-mirror.workspace = true
 tokio.workspace = true
 time.workspace = true
@@ -19,7 +20,6 @@ anyhow.workspace = true
 async-trait.workspace = true
 sha1.workspace = true
 hex.workspace = true
-lru.workspace = true
 
 [lints]
 workspace = true

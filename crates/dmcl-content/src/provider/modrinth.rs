@@ -15,8 +15,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::{
     Category, Identifier, LatestChannelPicker, Provider, ProviderOptions, SearchPage, SearchQuery,
-    VersionFilter, dedup, encode_component, fetch_cached, fetch_json, json_array,
-    non_empty_version, remember_response,
+    VersionFilter, dedup, encode_component, json_array, non_empty_version,
 };
 use crate::model::{
     Channel, ContentType, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef, ProjectSummary,
@@ -62,8 +61,10 @@ impl Modrinth {
             url.push('?');
             url.push_str(&params.join("&"));
         }
-        let mut versions: Vec<WireVersion> =
-            fetch_json(&self.source, &url, &RequestOptions::default()).await?;
+        let mut versions: Vec<WireVersion> = self
+            .source
+            .fetch_json_with(&url, &RequestOptions::default())
+            .await?;
         // 平台通常按发布时间从新到旧返回，但不保证；本地再排一次，和 CurseForge 一致。
         versions.sort_by(|left, right| {
             right
@@ -76,8 +77,10 @@ impl Modrinth {
 
     async fn fetch_categories(&self, kind: ContentType) -> Result<Vec<Category>> {
         let url = format!("{BASE}/tag/category");
-        let tags: Vec<WireCategory> =
-            fetch_json(&self.source, &url, &RequestOptions::default()).await?;
+        let tags: Vec<WireCategory> = self
+            .source
+            .fetch_json_with(&url, &RequestOptions::default())
+            .await?;
         Ok(tags
             .iter()
             .filter(|tag| tag.project_type == project_type(kind))
@@ -90,8 +93,10 @@ impl Modrinth {
 
     async fn fetch_loaders(&self, kind: ContentType) -> Result<Vec<LoaderTag>> {
         let url = format!("{BASE}/tag/loader");
-        let tags: Vec<WireLoader> =
-            fetch_json(&self.source, &url, &RequestOptions::default()).await?;
+        let tags: Vec<WireLoader> = self
+            .source
+            .fetch_json_with(&url, &RequestOptions::default())
+            .await?;
         Ok(tags
             .iter()
             .filter(|tag| {
@@ -113,8 +118,10 @@ impl Modrinth {
             "{BASE}/versions?ids={}",
             encode_component(&json_array(&ids))
         );
-        let versions: Vec<WireVersion> =
-            fetch_json(&self.source, &url, &RequestOptions::default()).await?;
+        let versions: Vec<WireVersion> = self
+            .source
+            .fetch_json_with(&url, &RequestOptions::default())
+            .await?;
         Ok(versions
             .iter()
             .map(|version| (version.id.clone(), version.project_id.clone()))
@@ -254,7 +261,10 @@ impl Provider for Modrinth {
             query.offset,
             query.limit.clamp(1, MAX_LIMIT),
         );
-        let fetched = fetch_cached(&self.source, &url, &RequestOptions::default()).await?;
+        let fetched = self
+            .source
+            .fetch_shared(&url, &RequestOptions::default())
+            .await?;
         let total = fetched
             .headers
             .get("x-total-hits")
@@ -278,8 +288,10 @@ impl Provider for Modrinth {
             "{BASE}/projects?ids={}",
             encode_component(&json_array(&ids))
         );
-        let projects: Vec<WireProject> =
-            fetch_json(&self.source, &url, &RequestOptions::default()).await?;
+        let projects: Vec<WireProject> = self
+            .source
+            .fetch_json_with(&url, &RequestOptions::default())
+            .await?;
         Ok(projects
             .iter()
             .filter_map(WireProject::to_summary)
@@ -288,8 +300,10 @@ impl Provider for Modrinth {
 
     async fn game_versions(&self, project: &str) -> Result<Vec<String>> {
         let url = format!("{BASE}/project/{}", encode_component(project));
-        let project: WireProject =
-            fetch_json(&self.source, &url, &RequestOptions::default()).await?;
+        let project: WireProject = self
+            .source
+            .fetch_json_with(&url, &RequestOptions::default())
+            .await?;
         Ok(dedup(project.game_versions))
     }
 
@@ -337,12 +351,8 @@ impl Provider for Modrinth {
             encode_component(project),
             encode_component(&summary.id)
         );
-        remember_response(
-            &self.source,
-            &detail_url,
-            &RequestOptions::default(),
-            &versions[index],
-        )?;
+        self.source
+            .remember_json(&detail_url, &RequestOptions::default(), &versions[index])?;
         Ok(Some(summary))
     }
 
@@ -352,7 +362,9 @@ impl Provider for Modrinth {
             encode_component(project),
             encode_component(version_id)
         );
-        let version: WireVersion = fetch_json(&self.source, &url, &RequestOptions::default())
+        let version: WireVersion = self
+            .source
+            .fetch_json_with(&url, &RequestOptions::default())
             .await
             .with_context(|| format!("{project} 没有版本 {version_id}"))?;
         self.convert_version(&version).await
@@ -404,7 +416,8 @@ impl Identifier for Modrinth {
         let body = json!({ "hashes": hashes, "algorithm": "sha1" });
         let url = format!("{BASE}/version_files");
         let request = RequestOptions::post_json(&body)?;
-        let found: BTreeMap<String, WireVersion> = fetch_json(&self.source, &url, &request).await?;
+        let found: BTreeMap<String, WireVersion> =
+            self.source.fetch_json_with(&url, &request).await?;
         let mut out = HashMap::new();
         for (hash, version) in &found {
             if let Some(paths) = hashed.get(hash) {

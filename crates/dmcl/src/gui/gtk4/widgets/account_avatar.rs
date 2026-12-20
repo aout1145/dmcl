@@ -3,11 +3,10 @@
 //! 微软账户按 UUID 从 Mojang 获取皮肤，在后台裁出头部正面并叠加帽子层；取到的头像在
 //! 进程内按 LRU 缓存。加载前与加载失败时都显示按 UUID 选的离线默认皮肤。
 
-use std::num::NonZeroUsize;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 
 use dmcl_account::{DefaultSkin, fetch_skin, offline_uuid};
-use lru::LruCache;
+use dmcl_cache::BoundedCache;
 use relm4::adw::prelude::*;
 use relm4::gtk::{self, gdk, gdk_pixbuf, gio, glib};
 
@@ -35,11 +34,8 @@ const AVATAR_PIXELS: i32 = 128;
 /// 头像缓存保留的纹理数量上限。
 const AVATAR_CACHE_CAPACITY: usize = 64;
 
-static AVATAR_CACHE: LazyLock<Mutex<LruCache<String, gdk::Texture>>> = LazyLock::new(|| {
-    Mutex::new(LruCache::new(
-        NonZeroUsize::new(AVATAR_CACHE_CAPACITY).expect("头像缓存容量至少为 1"),
-    ))
-});
+static AVATAR_CACHE: LazyLock<BoundedCache<String, gdk::Texture>> =
+    LazyLock::new(|| BoundedCache::new(AVATAR_CACHE_CAPACITY));
 
 /// 账户头像控件：直接作为行前缀显示方形皮肤头像。
 pub(crate) struct AccountAvatar {
@@ -127,18 +123,11 @@ fn cache_key(uuid: &str) -> String {
 }
 
 fn cached_avatar(uuid: &str) -> Option<gdk::Texture> {
-    AVATAR_CACHE
-        .lock()
-        .expect("头像缓存锁中毒")
-        .get(&cache_key(uuid))
-        .cloned()
+    AVATAR_CACHE.get(&cache_key(uuid))
 }
 
 fn insert_cached_avatar(uuid: &str, texture: &gdk::Texture) {
-    AVATAR_CACHE
-        .lock()
-        .expect("头像缓存锁中毒")
-        .put(cache_key(uuid), texture.clone());
+    AVATAR_CACHE.insert(cache_key(uuid), texture.clone());
 }
 
 fn spawn_microsoft_avatar<M: Send + 'static>(

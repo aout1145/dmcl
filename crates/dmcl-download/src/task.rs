@@ -267,7 +267,7 @@ impl DownloadContext {
         drop(file_permit);
 
         let worker_permit = acquire(&self.worker_semaphore, ctx).await?;
-        if let Some(checksum) = item.checksum.as_ref() {
+        let verified = if let Some(checksum) = item.checksum.as_ref() {
             let cancel = ctx.cancel_handle();
             let actual = tokio::select! {
                 actual = hash_file(&part, checksum.algorithm()) => actual?,
@@ -280,16 +280,27 @@ impl DownloadContext {
                     checksum.hex()
                 );
             }
-        } else if let Some(size) = item.size
-            && bytes != size
-        {
-            anyhow::bail!("大小不匹配（期望 {size} 字节，实际 {bytes} 字节）");
-        }
+            Some((checksum.algorithm(), actual))
+        } else {
+            if let Some(size) = item.size
+                && bytes != size
+            {
+                anyhow::bail!("大小不匹配（期望 {size} 字节，实际 {bytes} 字节）");
+            }
+            None
+        };
         drop(worker_permit);
 
         tokio::fs::rename(&part, save_to)
             .await
             .with_context(|| format!("无法把 {} 改名为 {}", part.display(), save_to.display()))?;
+        // 目标文件已被替换，先清掉旧路径摘要，再记录本次校验通过的新摘要。
+        let target = save_to.to_path_buf();
+        dmcl_cache::FILE_HASH_CACHE.invalidate(std::slice::from_ref(&target));
+        if let Some((algorithm, actual)) = verified {
+            // 改名后的文件就是刚校验通过的内容，下次预检或启动完整性检查可直接复用摘要。
+            dmcl_cache::FILE_HASH_CACHE.remember_digest(save_to, algorithm.as_str(), &actual);
+        }
         Ok(bytes)
     }
 

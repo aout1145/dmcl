@@ -1167,7 +1167,7 @@ async fn watch_versions(root: PathBuf, sender: ComponentSender<HomePage>) {
     loop {
         match watcher.next_change().await {
             Ok(paths) => {
-                dmcl_content::invalidate_content_paths(&paths);
+                dmcl_cache::FILE_HASH_CACHE.invalidate_changed(&paths);
                 if sender.input_sender().send(HomeMsg::Reload).is_err() {
                     break;
                 }

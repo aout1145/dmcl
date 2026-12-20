@@ -3,9 +3,9 @@
 单文件下载任务 + 共享并发预算 + 全局进度。每个文件是一个独立的 `dmcl_task::Task`，由下载
 准备节点动态加入任务图；下载层只负责单文件，失败由 DAG FailFast 处理。
 
-`dmcl-download` 在 workspace 内依赖 `dmcl-task`（任务抽象）与 `dmcl-mirror`（重试 / 限流
-辅助）。它不读配置：并发数、分块阈值、重试次数、UA 等全部由调用者通过 `DownloadOptions`
-传入。
+`dmcl-download` 在 workspace 内依赖 `dmcl-task`（任务抽象）、`dmcl-mirror`（重试 / 限流
+辅助）与 `dmcl-cache`（本地文件摘要缓存）。它不读配置：并发数、分块阈值、重试次数、UA
+等全部由调用者通过 `DownloadOptions` 传入。
 
 ## 模块布局
 
@@ -13,7 +13,7 @@
 task.rs     DownloadContext / 单文件任务：预检、分块、重试、进度、信号量
 item.rs     DownloadItem：固定候选列表或「一个地址 + 镜像」、目标路径、校验值、大小、显示名、附加请求头
 options.rs  DownloadOptions；默认 User-Agent 复用 dmcl-mirror
-hash.rs     Checksum / HashAlgorithm，以及 file_ok / files_ok / files_ok_with
+hash.rs     Checksum / HashAlgorithm，以及 file_ok / files_ok / files_ok_with（本地校验复用摘要缓存）
 ```
 
 ## 设计意图
@@ -40,10 +40,14 @@ hash.rs     Checksum / HashAlgorithm，以及 file_ok / files_ok / files_ok_with
 - **不做断点续传**：失败即整份重来，保持实现简单。
 
 完整性校验支持 md5 / sha1 / sha256 / sha512；没有下载地址的条目仍参与本地检查，缺失时由
-上层报错。
+上层报错。本地校验（预检 `files_ok` 与 `Checksum::verify_file`）按路径、大小、修改时间与
+算法复用 `dmcl-cache` 的进程内文件摘要缓存；下载完成校验通过、改名落盘后先丢弃目标路径
+旧摘要，再把刚算出的摘要记到最终路径，下次预检或启动完整性检查直接命中。`.part` 文件的校验仍每次重新计算，缓存
+关闭时所有校验都退化为直接计算。
 
 ## 相关文档
 
 - 总体结构与依赖关系：[ARCHITECTURE.md](../../ARCHITECTURE.md)
 - 任务图、Step 与事件：[crates/dmcl-task/README.md](../dmcl-task/README.md)
 - 谁构造下载项、如何按镜像展开候选地址：[crates/dmcl-install/README.md](../dmcl-install/README.md)
+- 共享缓存设施：[crates/dmcl-cache/README.md](../dmcl-cache/README.md)

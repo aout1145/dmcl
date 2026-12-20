@@ -1,5 +1,6 @@
 # The launcher is a cargo workspace: one crate per responsibility.
 #
+#   dmcl-cache     bounded in-process caches and shared file digests
 #   dmcl-task      generic task chains + progress reporting (no MC knowledge)
 #   dmcl-mcmeta    Minecraft metadata documents, download roots and mirrors
 #   dmcl-mcpatch   Dacite's version patches: loader patches and patch history
@@ -19,6 +20,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/dmcl-cache",
     "crates/dmcl",
     "crates/dmcl-task",
     "crates/dmcl-mcmeta",
@@ -51,6 +53,7 @@ authors = ["a_out_"]
 
 [workspace.dependencies]
 # workspace members
+dmcl-cache = { path = "crates/dmcl-cache", version = "0.0.1" }
 dmcl-task = { path = "crates/dmcl-task", version = "0.0.1" }
 dmcl-mcmeta = { path = "crates/dmcl-mcmeta", version = "0.0.1" }
 dmcl-mcpatch = { path = "crates/dmcl-mcpatch", version = "0.0.1" }
@@ -74,6 +77,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 toml = "1"
 indexmap = { version = "2", features = ["serde"] }
 reqwest = "0.13"
+http = "1"
+http-cache-semantics = { version = "3", default-features = false }
 sha1 = "0.11"
 sha2 = "0.11"
 md-5 = "0.11"
