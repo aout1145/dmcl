@@ -36,6 +36,25 @@ impl ContentType {
             Self::ShaderPack => "shaderpacks",
         }
     }
+
+    /// 内容目录里某个顶层条目名是否可能是该类内容；本地扫描与目录监听共用。
+    ///
+    /// 模组只认 `.jar`（可带 `.disabled` 后缀），资源包与光影既可能是 zip 文件也可能是
+    /// 未打包目录，无法只按名字区分，因此只排除隐藏条目和下载临时文件。
+    pub fn matches_entry_name(self, name: &str) -> bool {
+        match self {
+            Self::Mod => {
+                let name = name.strip_suffix(".disabled").unwrap_or(name);
+                std::path::Path::new(name)
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("jar"))
+            }
+            Self::ResourcePack | Self::ShaderPack => {
+                !name.starts_with('.') && !name.ends_with(".part") && !name.ends_with(".tmp")
+            }
+        }
+    }
 }
 
 /// 本地 jar 声明的加载器格式；到在线平台加载器 id / 展示名的转换由提供方层完成。
@@ -128,6 +147,25 @@ pub struct IdentifiedVersion {
     pub version: Option<String>,
 }
 
+impl IdentifiedVersion {
+    /// 判断已识别版本与平台返回的最新版本是否为同一版本。
+    ///
+    /// 优先比较平台版本 id；版本号都存在时也按版本号比较，兼容平台没有独立版本号的情况。
+    pub fn matches(&self, latest: &VersionSummary) -> bool {
+        if !self.id.is_empty() && latest.id == self.id {
+            return true;
+        }
+        match (&self.version, &latest.version) {
+            (Some(installed), Some(latest)) => {
+                let installed = installed.trim();
+                let latest = latest.trim();
+                !installed.is_empty() && installed == latest
+            }
+            _ => false,
+        }
+    }
+}
+
 /// 搜索、批量查询和界面展示用的项目摘要。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSummary {
@@ -182,6 +220,41 @@ impl VersionSummary {
         ProjectVersion {
             summary: self,
             relations,
+        }
+    }
+
+    /// 版本是否兼容当前检索的游戏版本与加载器；空列表表示不限制。
+    pub fn is_compatible(&self, game_version: Option<&str>, loader: Option<&str>) -> bool {
+        if let Some(wanted) = game_version
+            && !self.game_versions.is_empty()
+            && !self.game_versions.iter().any(|value| value == wanted)
+        {
+            return false;
+        }
+        if let Some(wanted) = loader
+            && !self.loaders.is_empty()
+            && !self
+                .loaders
+                .iter()
+                .any(|loader| loader.id.eq_ignore_ascii_case(wanted))
+        {
+            return false;
+        }
+        true
+    }
+
+    /// 版本展示标签：优先版本号，其次标题，最后回退文件名。
+    pub fn label(&self, file_name: &str) -> String {
+        if let Some(value) = self
+            .version
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            value.to_string()
+        } else if !self.display_name.trim().is_empty() {
+            self.display_name.clone()
+        } else {
+            file_name.to_string()
         }
     }
 }
@@ -244,11 +317,4 @@ pub enum Channel {
     Release,
     Beta,
     Alpha,
-}
-
-/// 识别本地文件用的哈希算法。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HashKind {
-    Sha1,
-    Murmur2,
 }

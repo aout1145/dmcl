@@ -3,22 +3,23 @@
 //! 这个 crate 不读配置文件：游戏目录和内容提供方都由调用方传入。
 //! 本地扫描只产出展示信息，依赖关系来自在线版本；不做冲突处理。
 
-pub mod contents;
-pub mod local;
-pub mod model;
-pub mod provider;
-pub mod resolve;
-pub mod upgrade;
+mod cache;
+mod contents;
+mod local;
+mod model;
+mod provider;
+mod resolve;
+mod upgrade;
 
+pub use cache::invalidate_content_paths;
 pub use contents::InstalledContent;
 pub use local::{LocalContent, LocalEntry};
 pub use model::*;
-pub use provider::{Providers, SearchPage, SearchQuery, VersionFilter};
-pub use resolve::{
-    InstalledIndex, ResolvedContent, add_roots_with_dependencies, add_with_dependencies,
-    is_compatible, latest_compatible_version,
+pub use provider::{
+    ProviderOptions, Providers, SearchPage, SearchQuery, VersionFilter, effective_api_key,
 };
+pub use resolve::{ContentContext, ResolvedContent, Resolver};
 pub use upgrade::{
     CandidateCheck, CheckedUpgrade, UpgradeCandidate, UpgradeCheck, UpgradePlan, UpgradeRoot,
-    check_candidate, check_candidate_with_latest, is_same_version, plan_upgrades, version_label,
+    check_candidate, plan_upgrades,
 };

@@ -11,7 +11,6 @@ use relm4::prelude::*;
 
 use dmcl_content::{
     ProjectRef, ProjectSummary, ProjectVersion, Providers, Relation, RelationKind, VersionSummary,
-    is_compatible,
 };
 use dmcl_mirror::Source;
 
@@ -498,11 +497,8 @@ impl SimpleComponent for ConfirmDialog {
             instance_loader,
             concurrency,
         } = init;
-        let incompatible_warning = (!is_compatible(
-            &version,
-            instance_game_version.as_deref(),
-            instance_loader.as_deref(),
-        ))
+        let incompatible_warning = (!version
+            .is_compatible(instance_game_version.as_deref(), instance_loader.as_deref()))
         .then(|| {
             format!(
                 "该{}与当前实例不兼容，自动依赖解析已禁用",
@@ -523,8 +519,7 @@ impl SimpleComponent for ConfirmDialog {
         let item_title_markup = download_title_markup(&version, downloadable);
         let item_subtitle = published_label(&version);
         let item_url = providers
-            .get(summary.project.provider)
-            .and_then(|provider| provider.version_page_url(&summary, &version))
+            .version_page_url(&summary, &version)
             .or_else(|| (!summary.page_url.is_empty()).then(|| summary.page_url.clone()));
         let icon_letter = channel_letter(version.channel);
         let icon_class = channel_icon_class(version.channel);
@@ -671,11 +666,8 @@ async fn fetch_dependencies(
     version_id: &str,
     concurrency: usize,
 ) -> Result<LoadedDependencies, String> {
-    let provider = providers
-        .get(summary.project.provider)
-        .ok_or_else(|| "未注册该下载源".to_string())?;
-    let version = provider
-        .version(&summary.project.id, version_id)
+    let version = providers
+        .version(&summary.project, version_id)
         .await
         .map_err(|err| format!("获取版本信息失败：{err:#}"))?;
     let (required_relations, optional_relations) = select_display_relations(&version.relations);
@@ -700,10 +692,7 @@ async fn fetch_dependencies(
             let Ok(_permit) = permits.acquire_owned().await else {
                 return (key, None);
             };
-            let Some(provider) = providers.get(key.0.provider) else {
-                return (key, None);
-            };
-            let found = provider.version(&key.0.id, &pinned).await.ok();
+            let found = providers.version(&key.0, &pinned).await.ok();
             (key, found)
         });
     }
@@ -770,7 +759,6 @@ fn dependency_items(
             .map(|project| project.page_url.clone())
             .filter(|url| !url.is_empty());
         if let Some(pinned) = relation.version.as_deref() {
-            let provider = providers.get(relation.project.provider);
             let pinned_version =
                 pinned_versions.get(&(relation.project.clone(), pinned.to_string()));
             match pinned_version {
@@ -783,8 +771,8 @@ fn dependency_items(
                     if !label.trim().is_empty() {
                         version_name = Some(label);
                     }
-                    if let (Some(provider), Some(summary)) = (provider, summary)
-                        && let Some(page) = provider.version_page_url(summary, &version.summary)
+                    if let Some(summary) = summary
+                        && let Some(page) = providers.version_page_url(summary, &version.summary)
                     {
                         url = Some(page);
                     }

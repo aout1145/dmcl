@@ -43,8 +43,7 @@ pub(crate) enum InstanceOut {
     Deleted { name: String },
     /// 打开某类内容的下载页。
     DownloadContent {
-        instance: String,
-        install_dir: PathBuf,
+        reference: VersionRef,
         kind: ContentType,
         game_version: Option<String>,
         loader: Option<Loader>,
@@ -63,10 +62,7 @@ pub(crate) enum InstanceMsg {
     /// 「实例」分类的动作。
     General(GeneralOut),
     /// 打开某类内容的下载页。
-    DownloadContent {
-        game_dir: PathBuf,
-        kind: ContentType,
-    },
+    DownloadContent { kind: ContentType },
 }
 
 /// 实例设置页左侧的分类。
@@ -303,9 +299,7 @@ impl SimpleComponent for InstancePage {
                     page_toast: content_toast.clone(),
                 })
                 .forward(&content_sender, move |out| match out {
-                    ContentOut::Download { game_dir, kind } => {
-                        InstanceMsg::DownloadContent { game_dir, kind }
-                    }
+                    ContentOut::Download { kind } => InstanceMsg::DownloadContent { kind },
                 });
             page.widget().set_vexpand(true);
             page
@@ -315,24 +309,18 @@ impl SimpleComponent for InstancePage {
             title: "已安装的模组",
             description: "管理实例已安装的模组。",
             empty_title: "没有安装模组",
-            extensions: &["jar"],
-            directories: false,
         });
         let resource_packs = content_page(ContentSpec {
             kind: ContentType::ResourcePack,
             title: "已安装的资源包",
             description: "管理实例已安装的资源包。",
             empty_title: "没有安装资源包",
-            extensions: &["zip"],
-            directories: true,
         });
         let shader_packs = content_page(ContentSpec {
             kind: ContentType::ShaderPack,
             title: "已安装的光影包",
             description: "管理实例已安装的光影包。",
             empty_title: "没有安装光影包",
-            extensions: &["zip"],
-            directories: true,
         });
 
         tab.set_title(&instance_tab_title(&name));
@@ -439,12 +427,12 @@ impl SimpleComponent for InstancePage {
                     let _ = sender.output(InstanceOut::Deleted { name });
                 }
             },
-            InstanceMsg::DownloadContent { game_dir, kind } => {
+            InstanceMsg::DownloadContent { kind } => {
                 let reference = VersionRef::new(self.root_path.clone(), self.name.clone());
-                let self_name = self.name.clone();
+                let detect_reference = reference.clone();
                 let sender = sender.clone();
                 relm4::spawn(async move {
-                    let detected = detect_version(&reference).await.ok();
+                    let detected = detect_version(&detect_reference).await.ok();
                     let game_version = detected
                         .as_ref()
                         .and_then(|version| version.minecraft.clone());
@@ -461,8 +449,7 @@ impl SimpleComponent for InstancePage {
                         None
                     };
                     let _ = sender.output(InstanceOut::DownloadContent {
-                        instance: self_name.clone(),
-                        install_dir: game_dir.join(kind.dir()),
+                        reference,
                         kind,
                         game_version,
                         loader,

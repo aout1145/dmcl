@@ -12,10 +12,11 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use sha1::{Digest, Sha1};
 use zip::ZipArchive;
 
-use crate::local::{LocalContent, LocalEntry, parallel_map, read_entry, strip_formatting};
+use crate::local::{
+    LocalContent, LocalEntry, cached_sha1, parallel_map, read_entry, strip_formatting,
+};
 use crate::model::ContentType;
 
 /// 元数据文件允许的最大解压大小。
@@ -31,7 +32,24 @@ struct Pack {
 }
 
 /// 扫描已解析好的资源包 / 光影包目录。
-pub async fn scan(dir: &Path, kind: ContentType) -> Result<Vec<LocalContent>> {
+pub(crate) async fn scan(dir: &Path, kind: ContentType) -> Result<Vec<LocalContent>> {
+    let packs = list_packs(dir, kind).await?;
+    tokio::task::spawn_blocking(move || parallel_map(packs, |pack| parse(pack, kind)))
+        .await
+        .context("内容包扫描任务崩溃")
+}
+
+/// 只列出文件形态内容包的路径；目录形态没有单文件哈希，不参与在线识别。
+pub(crate) async fn list_archive_paths(dir: &Path, kind: ContentType) -> Result<Vec<PathBuf>> {
+    Ok(list_packs(dir, kind)
+        .await?
+        .into_iter()
+        .filter(|pack| pack.archive)
+        .map(|pack| pack.path)
+        .collect())
+}
+
+async fn list_packs(dir: &Path, kind: ContentType) -> Result<Vec<Pack>> {
     let mut entries = match tokio::fs::read_dir(dir).await {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -45,8 +63,8 @@ pub async fn scan(dir: &Path, kind: ContentType) -> Result<Vec<LocalContent>> {
         .with_context(|| format!("无法读取 {}", dir.display()))?
     {
         let name = entry.file_name().to_string_lossy().into_owned();
-        // 隐藏文件 / 目录不是内容包。
-        if name.starts_with('.') {
+        // 隐藏文件 / 目录和下载临时文件不是内容包。
+        if !kind.matches_entry_name(&name) {
             continue;
         }
         // 跟随软链接；断链或其它错误直接跳过。
@@ -73,10 +91,7 @@ pub async fn scan(dir: &Path, kind: ContentType) -> Result<Vec<LocalContent>> {
             .cmp(&right.to_lowercase())
             .then_with(|| left.cmp(&right))
     });
-
-    tokio::task::spawn_blocking(move || parallel_map(packs, |pack| parse(pack, kind)))
-        .await
-        .context("内容包扫描任务崩溃")
+    Ok(packs)
 }
 
 fn parse(pack: Pack, kind: ContentType) -> LocalContent {
@@ -90,9 +105,7 @@ fn parse(pack: Pack, kind: ContentType) -> LocalContent {
     };
 
     let sha1 = if pack.archive {
-        std::fs::read(&pack.path)
-            .map(|bytes| hex::encode(Sha1::digest(bytes)))
-            .unwrap_or_default()
+        cached_sha1(&pack.path)
     } else {
         String::new()
     };

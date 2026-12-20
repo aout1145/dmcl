@@ -7,14 +7,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow, bail};
-use dmcl_content::upgrade::{
-    CandidateCheck, UpgradeCandidate, UpgradeCheck, UpgradePlan, check_candidate,
-    check_candidate_with_latest, is_same_version, plan_upgrades, version_label,
-};
+use anyhow::{Context, Result, anyhow, bail};
 use dmcl_content::{
-    ContentType, IdentifiedVersion, InstalledIndex, ProjectRef, ProjectSummary, Providers,
-    VersionSummary, latest_compatible_version,
+    CandidateCheck, ContentContext, ContentType, IdentifiedVersion, ProjectRef, ProjectSummary,
+    Providers, UpgradeCandidate, UpgradeCheck, UpgradePlan, VersionSummary, check_candidate,
+    plan_upgrades,
 };
 use dmcl_download::DownloadItem;
 use dmcl_game::{DetectedLoaderKind, VersionRef, detect_version};
@@ -49,7 +46,6 @@ pub(crate) struct CheckUpgradesInit {
     pub(crate) providers: Arc<Providers>,
     pub(crate) kind: ContentType,
     pub(crate) install_dir: PathBuf,
-    pub(crate) installed: InstalledIndex,
     pub(crate) candidates: Vec<UpgradeCandidate>,
     pub(crate) reference: VersionRef,
     pub(crate) task_name: String,
@@ -97,20 +93,14 @@ pub(crate) async fn check_available_update(
         None
     };
     let project = identified.project.clone();
-    let provider = providers
-        .get(project.provider)
-        .ok_or_else(|| anyhow!("未注册内容源 {}", project.provider.display_name()))?;
-    let latest = latest_compatible_version(
-        provider,
-        &project.id,
-        detected.minecraft.as_deref(),
-        loader.as_deref(),
-    )
-    .await?;
+    let latest = providers
+        .latest_version(&project, detected.minecraft.as_deref(), loader.as_deref())
+        .await
+        .with_context(|| format!("获取项目 {} 的版本列表失败", project.id))?;
     let Some(latest) = latest else {
         return Ok(None);
     };
-    if is_same_version(&identified, &latest) {
+    if identified.matches(&latest) {
         return Ok(None);
     }
     let file_name = latest
@@ -126,7 +116,7 @@ pub(crate) async fn check_available_update(
         loader,
     };
     Ok(Some(AvailableUpdate {
-        new_version: version_label(&latest, file_name),
+        new_version: latest.label(file_name),
         current_version,
         context,
         latest,
@@ -140,7 +130,6 @@ pub(crate) fn check_upgrades_task(init: CheckUpgradesInit) -> Result<TaskGraph<U
         providers,
         kind,
         install_dir,
-        installed,
         candidates,
         reference,
         task_name,
@@ -255,28 +244,17 @@ pub(crate) fn check_upgrades_task(init: CheckUpgradesInit) -> Result<TaskGraph<U
                         permit = permits.acquire_owned() => permit
                             .map_err(|_| anyhow!("检查更新已取消"))?,
                     };
-                    let check = match cached_latest {
-                        Some(latest) => tokio::select! {
-                            biased;
-                            _ = cancel.cancelled() => return Err(anyhow::Error::new(Cancelled)),
-                            check = check_candidate_with_latest(
-                                &providers,
-                                &install_dir,
-                                candidate,
-                                latest,
-                            ) => check,
-                        },
-                        None => tokio::select! {
-                            biased;
-                            _ = cancel.cancelled() => return Err(anyhow::Error::new(Cancelled)),
-                            check = check_candidate(
-                                &providers,
-                                &install_dir,
-                                candidate,
-                                game_version.as_deref(),
-                                loader.as_deref(),
-                            ) => check,
-                        },
+                    let check_context = ContentContext {
+                        providers: &providers,
+                        kind,
+                        install_dir: &install_dir,
+                        game_version: game_version.as_deref(),
+                        loader: loader.as_deref(),
+                    };
+                    let check = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(anyhow::Error::new(Cancelled)),
+                        check = check_candidate(&check_context, candidate, cached_latest) => check,
                     };
                     Ok(check)
                 }
@@ -289,23 +267,23 @@ pub(crate) fn check_upgrades_task(init: CheckUpgradesInit) -> Result<TaskGraph<U
         "解析升级依赖",
         (context_handle, summary_handle, checks),
         task_fn(
-            move |(context, _summaries, checks): SummaryDeps, task_ctx| {
+            move |(check_context, _summaries, checks): SummaryDeps, task_ctx| {
                 let providers = Arc::clone(&providers);
-                let installed = installed.clone();
+                let install_dir = install_dir.clone();
                 async move {
                     let cancel = task_ctx.cancel_handle();
                     let outcomes = checks.into_iter().map(|check| (*check).clone()).collect();
+                    let context = ContentContext {
+                        providers: &providers,
+                        kind,
+                        install_dir: &install_dir,
+                        game_version: check_context.game_version.as_deref(),
+                        loader: check_context.loader.as_deref(),
+                    };
                     tokio::select! {
                         biased;
                         _ = cancel.cancelled() => Err(anyhow::Error::new(Cancelled)),
-                        check = plan_upgrades(
-                            &providers,
-                            &installed,
-                            context.game_version.as_deref(),
-                            context.loader.as_deref(),
-                            outcomes,
-                            concurrency,
-                        ) => Ok(check),
+                        check = plan_upgrades(&context, concurrency, outcomes) => Ok(check),
                     }
                 }
             },
@@ -355,7 +333,7 @@ fn dialog_items(plan: &UpgradePlan, kind: ContentType) -> Vec<UpgradeDialogItem>
             .primary_file()
             .map(|file| file.filename.as_str())
             .unwrap_or("");
-        let version = version_label(&item.version, fallback);
+        let version = item.version.label(fallback);
         out.push(UpgradeDialogItem {
             title: item.summary.name.clone(),
             provider: item.summary.project.provider.display_name(),

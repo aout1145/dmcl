@@ -41,13 +41,13 @@ use crate::config::{Config, ConfigError, Gtk4Renderer, LoadedConfig};
 use crate::gui::gtk4::pages::download::common;
 use crate::gui::gtk4::pages::download::content::{
     CSS as CONTENT_DOWNLOAD_CSS, ContentDownloadArgs, ContentDownloadPage,
-    ContentMsg as ContentDownloadMsg,
+    ContentMsg as ContentDownloadMsg, DownloadMsg as ContentDownloadSubMsg,
 };
 use crate::gui::gtk4::pages::download::custom::CustomPage;
 use crate::gui::gtk4::pages::home::{HomeMsg, HomeOut, HomePage};
 use crate::gui::gtk4::pages::settings::{
     APPEARANCE_CSS, InstanceMsg, InstanceOut, InstancePage, PreferencesMsg, PreferencesPage,
-    apply_accent, apply_font_scale, apply_theme, effective_game_dir,
+    apply_accent, apply_font_scale, apply_theme,
 };
 use crate::gui::gtk4::widgets::content_list::CSS as CONTENT_LIST_CSS;
 use header::{Header, HeaderMsg, HeaderOut};
@@ -639,11 +639,6 @@ impl AppModel {
                     self.tab_view.close_page(&previous.tab);
                 }
 
-                let root_path = self.config.read().root_path(root).ok();
-                let game_dir = root_path.map(|root_path| {
-                    let config = self.config.read();
-                    effective_game_dir(&config, &root_path, &new).0
-                });
                 let kinds: Vec<ContentType> = self
                     .content_tabs
                     .borrow()
@@ -659,10 +654,9 @@ impl AppModel {
                     };
                     self.page_host.send::<ContentDownloadPage>(
                         &entry.tab,
-                        ContentDownloadMsg::SetInstance {
+                        ContentDownloadMsg::Download(ContentDownloadSubMsg::SetInstance {
                             name: new.clone(),
-                            install_dir: game_dir.as_ref().map(|dir| dir.join(kind.dir())),
-                        },
+                        }),
                     );
                     let new_content_key = (root.to_string(), new.clone(), kind);
                     let previous = self
@@ -701,13 +695,12 @@ impl AppModel {
                 }
             }
             InstanceOut::DownloadContent {
-                instance,
-                install_dir,
+                reference,
                 kind,
                 game_version,
                 loader,
             } => {
-                let key = (root.to_string(), instance.clone(), kind);
+                let key = (root.to_string(), reference.name.clone(), kind);
                 let existing = self
                     .content_tabs
                     .borrow()
@@ -716,10 +709,9 @@ impl AppModel {
                 if let Some(tab) = existing {
                     self.page_host.send::<ContentDownloadPage>(
                         &tab,
-                        ContentDownloadMsg::SetInstance {
-                            name: instance,
-                            install_dir: Some(install_dir),
-                        },
+                        ContentDownloadMsg::Download(ContentDownloadSubMsg::SetInstance {
+                            name: reference.name,
+                        }),
                     );
                     self.tab_view.set_selected_page(&tab);
                 } else {
@@ -729,8 +721,7 @@ impl AppModel {
                         self.shell.clone(),
                         self.window.clone(),
                         ContentDownloadArgs {
-                            instance_name: instance,
-                            install_dir,
+                            reference,
                             kind,
                             game_version,
                             loader,

@@ -8,9 +8,8 @@ mod tests;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use sha1::{Digest, Sha1};
 
-use crate::local::{LocalContent, LocalEntry, parallel_map, strip_formatting};
+use crate::local::{LocalContent, LocalEntry, cached_sha1, parallel_map, strip_formatting};
 use crate::model::ContentType;
 use meta::ParsedMeta;
 
@@ -18,7 +17,14 @@ use meta::ParsedMeta;
 ///
 /// 只认顶层的 `*.jar` 和 `*.jar.disabled`；目录不存在时返回空列表。
 /// 目录枚举用 tokio，哈希和 zip 解析放进阻塞线程池，并在线程池内按文件分片并行。
-pub async fn scan(mods_dir: &Path) -> Result<Vec<LocalContent>> {
+pub(crate) async fn scan(mods_dir: &Path) -> Result<Vec<LocalContent>> {
+    let files = list_files(mods_dir).await?;
+    tokio::task::spawn_blocking(move || parallel_map(files, parse_file))
+        .await
+        .context("模组扫描任务崩溃")
+}
+
+pub(crate) async fn list_files(mods_dir: &Path) -> Result<Vec<PathBuf>> {
     let mut entries = match tokio::fs::read_dir(mods_dir).await {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -35,7 +41,9 @@ pub async fn scan(mods_dir: &Path) -> Result<Vec<LocalContent>> {
         let Ok(metadata) = entry.metadata().await else {
             continue;
         };
-        if !metadata.is_file() || !is_mod_file_name(&entry.file_name().to_string_lossy()) {
+        if !metadata.is_file()
+            || !ContentType::Mod.matches_entry_name(&entry.file_name().to_string_lossy())
+        {
             continue;
         }
         files.push(entry.path());
@@ -48,16 +56,11 @@ pub async fn scan(mods_dir: &Path) -> Result<Vec<LocalContent>> {
             .cmp(&right.to_lowercase())
             .then_with(|| left.cmp(&right))
     });
-
-    tokio::task::spawn_blocking(move || parallel_map(files, parse_file))
-        .await
-        .context("模组扫描任务崩溃")
+    Ok(files)
 }
 
 fn parse_file(path: PathBuf) -> LocalContent {
-    let sha1 = std::fs::read(&path)
-        .map(|bytes| hex::encode(Sha1::digest(bytes)))
-        .unwrap_or_default();
+    let sha1 = cached_sha1(&path);
     let entries = parse::parse(&path).into_iter().map(entry).collect();
     LocalContent {
         path,
@@ -76,10 +79,4 @@ fn entry(meta: ParsedMeta) -> LocalEntry {
         description: meta.description,
         icon: meta.icon,
     }
-}
-
-fn is_mod_file_name(name: &str) -> bool {
-    name.strip_suffix(".disabled")
-        .unwrap_or(name)
-        .ends_with(".jar")
 }

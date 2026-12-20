@@ -2,16 +2,19 @@
 //!
 //! 扫描只产出展示信息；依赖关系来自在线版本。
 
-pub mod mods;
+mod mods;
 mod packs;
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use sha1::{Digest, Sha1};
 use zip::ZipArchive;
 
+use crate::cache::content_cache;
 use crate::model::{ContentType, Loader};
 
 /// 一个内容文件及其解析结果。
@@ -26,6 +29,16 @@ pub struct LocalContent {
 }
 
 impl LocalContent {
+    /// 扫描已解析好的内容目录（如 `.../mods`）。
+    pub async fn scan(content_dir: &Path, kind: ContentType) -> Result<Vec<LocalContent>> {
+        match kind {
+            ContentType::Mod => mods::scan(content_dir).await,
+            ContentType::ResourcePack | ContentType::ShaderPack => {
+                packs::scan(content_dir, kind).await
+            }
+        }
+    }
+
     /// 文件名以 `.disabled` 结尾：已经停用的旧备份，仍然展示。
     pub fn disabled(&self) -> bool {
         is_disabled(&self.path)
@@ -33,9 +46,56 @@ impl LocalContent {
 }
 
 /// 路径是不是一个停用的 `.disabled` 备份。
-pub fn is_disabled(path: &Path) -> bool {
+fn is_disabled(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name.to_string_lossy().ends_with(".disabled"))
+}
+
+/// 取文件的 SHA1，内容未变化时复用进程内缓存；读不到文件时返回空串。
+pub(crate) fn cached_sha1(path: &Path) -> String {
+    content_cache()
+        .files()
+        .cached(path, "sha1", sha1_file)
+        .unwrap_or_default()
+}
+
+/// 流式计算文件 SHA1，避免把整个内容文件读进内存。
+fn sha1_file(path: &Path) -> Result<String> {
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("无法打开 {}", path.display()))?;
+    let mut hasher = Sha1::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// 在阻塞线程池里为一批路径计算 SHA1，并按哈希分组；空哈希（读不到文件）跳过。
+pub(crate) async fn sha1_groups(paths: &[PathBuf]) -> HashMap<String, Vec<PathBuf>> {
+    let paths = paths.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let mut out: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        let hashed = parallel_map(paths, |path| {
+            let sha1 = cached_sha1(&path);
+            (path, sha1)
+        });
+        for (path, sha1) in hashed {
+            if !sha1.is_empty() {
+                out.entry(sha1).or_default().push(path);
+            }
+        }
+        out
+    })
+    .await
+    .unwrap_or_else(|err| {
+        eprintln!("计算文件 SHA1 的后台任务失败：{err}");
+        HashMap::new()
+    })
 }
 
 /// 从文件元数据里读到的展示信息。
@@ -51,16 +111,16 @@ pub struct LocalEntry {
     pub icon: Option<Vec<u8>>,
 }
 
-/// 扫描 `game_dir` 下某类内容的顶层条目。
-pub async fn scan(game_dir: &Path, kind: ContentType) -> Result<Vec<LocalContent>> {
-    scan_dir(&game_dir.join(kind.dir()), kind).await
-}
-
-/// 直接扫描已解析好的内容目录（如 `.../mods`）。
-pub async fn scan_dir(content_dir: &Path, kind: ContentType) -> Result<Vec<LocalContent>> {
+/// 只列出内容目录里可在线识别的内容文件路径，不解析元数据与哈希；供依赖解析使用。
+pub(crate) async fn list_content_paths(
+    content_dir: &Path,
+    kind: ContentType,
+) -> Result<Vec<PathBuf>> {
     match kind {
-        ContentType::Mod => mods::scan(content_dir).await,
-        ContentType::ResourcePack | ContentType::ShaderPack => packs::scan(content_dir, kind).await,
+        ContentType::Mod => mods::list_files(content_dir).await,
+        ContentType::ResourcePack | ContentType::ShaderPack => {
+            packs::list_archive_paths(content_dir, kind).await
+        }
     }
 }
 
@@ -131,4 +191,24 @@ pub(crate) fn read_entry(
         .read_to_end(&mut bytes)
         .ok()?;
     (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_entry_names_match_scan_rules() {
+        assert!(ContentType::Mod.matches_entry_name("example.jar"));
+        assert!(ContentType::Mod.matches_entry_name("example.jar.disabled"));
+        assert!(ContentType::Mod.matches_entry_name("EXAMPLE.JAR"));
+        assert!(!ContentType::Mod.matches_entry_name("example.zip"));
+        assert!(!ContentType::Mod.matches_entry_name("example.jar.part"));
+
+        assert!(ContentType::ResourcePack.matches_entry_name("pack.zip"));
+        assert!(ContentType::ResourcePack.matches_entry_name("My.Pack"));
+        assert!(!ContentType::ResourcePack.matches_entry_name(".hidden"));
+        assert!(!ContentType::ResourcePack.matches_entry_name("pack.zip.part"));
+        assert!(!ContentType::ShaderPack.matches_entry_name("pack.zip.tmp"));
+    }
 }

@@ -695,12 +695,11 @@ dependencies = [
  "dmcl-mcpatch",
  "dmcl-mirror",
  "dmcl-task",
+ "dmcl-watch",
  "gtk4",
  "indexmap",
  "keyring",
  "libadwaita",
- "notify",
- "notify-debouncer-full",
  "relm4",
  "serde",
  "serde_json",
@@ -897,6 +896,15 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "tokio",
+]
+
+[[package]]
+name = "dmcl-watch"
+version = "0.0.1"
+dependencies = [
+ "notify",
+ "notify-debouncer-full",
  "tokio",
 ]
 

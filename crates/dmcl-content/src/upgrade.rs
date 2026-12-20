@@ -10,10 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::model::{IdentifiedVersion, ProjectRef, ProjectSummary, ProjectVersion, VersionSummary};
-use crate::provider::Providers;
-use crate::resolve::{
-    InstalledIndex, ResolvedContent, add_roots_with_dependencies, latest_compatible_version,
-};
+use crate::resolve::{ContentContext, ResolvedContent, Resolver};
 
 /// 一个待检查升级的本地内容项。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,48 +168,23 @@ pub struct UpgradeCheck {
 
 /// 检查单个候选是否有新版本；没有可在线升级的新版本时返回 `Ok(None)`。
 ///
-/// 失败原因不包含标题前缀，由 [`plan_upgrades`] 统一拼成逐项错误。
+/// `latest` 已由调用方查到时直接传入，避免重复请求版本列表。失败原因不包含标题前缀，
+/// 由 [`plan_upgrades`] 统一拼成逐项错误。
 pub async fn check_candidate(
-    providers: &Providers,
-    install_dir: &Path,
+    context: &ContentContext<'_>,
     candidate: UpgradeCandidate,
-    game_version: Option<&str>,
-    loader: Option<&str>,
+    latest: Option<VersionSummary>,
 ) -> CandidateCheck {
     let title = candidate.display_title();
-    let outcome = inspect_candidate(
-        providers,
-        install_dir,
-        candidate,
-        game_version,
-        loader,
-        None,
-    )
-    .await
-    .map_err(|err| format_error(&err));
-    CandidateCheck { title, outcome }
-}
-
-/// 用已经查询到的最新兼容版本检查单个候选，避免重复请求版本列表。
-pub async fn check_candidate_with_latest(
-    providers: &Providers,
-    install_dir: &Path,
-    candidate: UpgradeCandidate,
-    latest: VersionSummary,
-) -> CandidateCheck {
-    let title = candidate.display_title();
-    let outcome = inspect_candidate(providers, install_dir, candidate, None, None, Some(latest))
+    let outcome = inspect_candidate(context, candidate, latest)
         .await
         .map_err(|err| format_error(&err));
     CandidateCheck { title, outcome }
 }
 
 async fn inspect_candidate(
-    providers: &Providers,
-    install_dir: &Path,
+    context: &ContentContext<'_>,
     candidate: UpgradeCandidate,
-    game_version: Option<&str>,
-    loader: Option<&str>,
     latest: Option<VersionSummary>,
 ) -> Result<Option<CheckedUpgrade>> {
     let UpgradeCandidate {
@@ -223,27 +195,31 @@ async fn inspect_candidate(
         title: local_title,
     } = candidate;
     let project = identified.project.clone();
-    let Some(provider) = providers.get(project.provider) else {
+    if !context.providers.ids().contains(&project.provider) {
         bail!("未注册内容源 {}", project.provider.display_name());
-    };
+    }
     let latest = match latest {
         Some(latest) => latest,
         None => {
-            let Some(latest) =
-                latest_compatible_version(provider, &project.id, game_version, loader).await?
+            let Some(latest) = context
+                .providers
+                .latest_version(&project, context.game_version, context.loader)
+                .await
+                .with_context(|| format!("获取项目 {} 的版本列表失败", project.id))?
             else {
                 bail!("没有兼容当前版本的可用版本");
             };
             latest
         }
     };
-    if is_same_version(&identified, &latest) {
+    if identified.matches(&latest) {
         return Ok(None);
     }
-    let version = provider.version(&project.id, &latest.id).await?;
+    let version = context.providers.version(&project, &latest.id).await?;
     let summary = match summary {
         Some(summary) if summary.project == project => summary,
-        _ => providers
+        _ => context
+            .providers
             .projects(std::slice::from_ref(&project))
             .await
             .remove(&project)
@@ -257,8 +233,8 @@ async fn inspect_candidate(
     if disabled {
         target_name.push_str(".disabled");
     }
-    let new_path = install_dir.join(target_name);
-    let new_version = version_label(&version.summary, file_name);
+    let new_path = context.install_dir.join(target_name);
+    let new_version = version.summary.label(file_name);
     let root = UpgradeRoot {
         project,
         title: display_title(&local_title, Some(&summary)),
@@ -277,12 +253,9 @@ async fn inspect_candidate(
 
 /// 汇总各候选的检查结果，去重后解析缺失的必需依赖，生成升级计划。
 pub async fn plan_upgrades(
-    providers: &Providers,
-    installed: &InstalledIndex,
-    game_version: Option<&str>,
-    loader: Option<&str>,
-    outcomes: Vec<CandidateCheck>,
+    context: &ContentContext<'_>,
     concurrency: usize,
+    outcomes: Vec<CandidateCheck>,
 ) -> UpgradeCheck {
     let checks = outcomes.len();
     let mut roots: Vec<UpgradeRoot> = Vec::new();
@@ -321,17 +294,8 @@ pub async fn plan_upgrades(
     }
 
     let mut pending = Vec::new();
-    if let Err(err) = add_roots_with_dependencies(
-        providers,
-        installed,
-        game_version,
-        loader,
-        &mut pending,
-        resolved,
-        concurrency,
-    )
-    .await
-    {
+    let mut resolver = Resolver::new(*context, concurrency);
+    if let Err(err) = resolver.add_roots(&mut pending, resolved).await {
         errors.push(format!("解析依赖失败：{}", format_error(&err)));
         return UpgradeCheck {
             plan: UpgradePlan::empty(),
@@ -360,38 +324,6 @@ fn display_title(title: &str, summary: Option<&ProjectSummary>) -> String {
     }
 }
 
-/// 判断已识别版本与平台返回的最新版本是否为同一版本。
-///
-/// 优先比较平台版本 id；版本号都存在时也按版本号比较，兼容平台没有独立版本号的情况。
-pub fn is_same_version(identified: &IdentifiedVersion, latest: &VersionSummary) -> bool {
-    if !identified.id.is_empty() && latest.id == identified.id {
-        return true;
-    }
-    match (&identified.version, &latest.version) {
-        (Some(installed), Some(latest)) => {
-            let installed = installed.trim();
-            let latest = latest.trim();
-            !installed.is_empty() && installed == latest
-        }
-        _ => false,
-    }
-}
-
-/// 版本展示标签：优先版本号，其次标题，最后回退文件名。
-pub fn version_label(version: &VersionSummary, file_name: &str) -> String {
-    if let Some(value) = version
-        .version
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    {
-        value.to_string()
-    } else if !version.display_name.trim().is_empty() {
-        version.display_name.clone()
-    } else {
-        file_name.to_string()
-    }
-}
-
 fn format_error(err: &anyhow::Error) -> String {
     format!("{err:#}")
 }
@@ -417,10 +349,11 @@ mod tests {
 
     use super::*;
     use crate::model::{
-        Category, Channel, ContentType, HashKind, LoaderTag, PackageFile, ProviderId, Relation,
-        RelationKind, SortTag,
+        Channel, ContentType, LoaderTag, PackageFile, ProviderId, Relation, RelationKind,
     };
-    use crate::provider::{HashMatch, Provider, SearchPage, SearchQuery, VersionFilter};
+    use crate::provider::{
+        Identifier, Provider, ProviderOptions, Providers, SearchPage, SearchQuery, VersionFilter,
+    };
 
     struct FakeProvider {
         projects: HashMap<String, ProjectSummary>,
@@ -501,24 +434,18 @@ mod tests {
             None
         }
 
-        async fn categories(&self, _kind: ContentType) -> Result<Vec<Category>> {
-            Ok(Vec::new())
+        async fn options(&self, _kind: ContentType) -> Result<ProviderOptions> {
+            Ok(ProviderOptions::default())
         }
+    }
 
-        async fn loaders(&self, _kind: ContentType) -> Result<Vec<LoaderTag>> {
-            Ok(Vec::new())
-        }
-
-        fn sorts(&self) -> Vec<SortTag> {
-            Vec::new()
-        }
-
-        fn hash_kind(&self) -> HashKind {
-            HashKind::Sha1
-        }
-
-        async fn identify(&self, _hashes: &[String]) -> Result<Vec<HashMatch>> {
-            Ok(Vec::new())
+    #[async_trait]
+    impl Identifier for FakeProvider {
+        async fn identify(
+            &self,
+            _paths: &[PathBuf],
+        ) -> Result<HashMap<PathBuf, IdentifiedVersion>> {
+            Ok(HashMap::new())
         }
     }
 
@@ -588,7 +515,7 @@ mod tests {
                 .or_default()
                 .push(version);
         }
-        Providers::new(vec![(
+        Providers::from_provider_entries(vec![(
             ProviderId::Modrinth,
             Arc::new(FakeProvider {
                 projects: project_map,
@@ -631,16 +558,18 @@ mod tests {
         game_version: Option<&str>,
         loader: Option<&str>,
     ) -> UpgradeCheck {
-        let installed = InstalledIndex::scan(providers, install_dir, kind)
-            .await
-            .expect("扫描已装内容");
+        let context = ContentContext {
+            providers,
+            kind,
+            install_dir,
+            game_version,
+            loader,
+        };
         let mut outcomes = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            outcomes.push(
-                check_candidate(providers, install_dir, candidate, game_version, loader).await,
-            );
+            outcomes.push(check_candidate(&context, candidate, None).await);
         }
-        plan_upgrades(providers, &installed, game_version, loader, outcomes, 8).await
+        plan_upgrades(&context, 8, outcomes).await
     }
 
     #[test]
@@ -673,8 +602,8 @@ mod tests {
         .summary;
         newer.version = None;
 
-        assert!(is_same_version(&identified, &latest));
-        assert!(!is_same_version(&identified, &newer));
+        assert!(identified.matches(&latest));
+        assert!(!identified.matches(&newer));
     }
 
     #[tokio::test]
@@ -690,11 +619,17 @@ mod tests {
         );
         let providers = providers(vec![summary("a")], vec![version.clone()]);
         let install_dir = missing_mods_dir("cached-latest");
-        let check = check_candidate_with_latest(
-            &providers,
-            &install_dir,
+        let context = ContentContext {
+            providers: &providers,
+            kind: ContentType::Mod,
+            install_dir: &install_dir,
+            game_version: None,
+            loader: None,
+        };
+        let check = check_candidate(
+            &context,
             candidate("a", "a", "1.0", false),
-            version.summary,
+            Some(version.summary),
         )
         .await;
 
@@ -994,14 +929,17 @@ mod tests {
             vec![a_summary.clone(), b_summary.clone()],
             vec![a_v.clone(), b_v.clone()],
         );
-        let installed =
-            InstalledIndex::scan(&providers, &missing_mods_dir("slug"), ContentType::Mod)
-                .await
-                .unwrap();
+        let install_dir = missing_mods_dir("slug");
+        let context = ContentContext {
+            providers: &providers,
+            kind: ContentType::Mod,
+            install_dir: &install_dir,
+            game_version: Some("1.21.1"),
+            loader: Some("fabric"),
+        };
         let outcomes = vec![
             check_candidate(
-                &providers,
-                &missing_mods_dir("slug"),
+                &context,
                 UpgradeCandidate {
                     path: PathBuf::from("a.jar"),
                     disabled: false,
@@ -1013,13 +951,11 @@ mod tests {
                     summary: Some(a_summary),
                     title: "a".to_string(),
                 },
-                Some("1.21.1"),
-                Some("fabric"),
+                None,
             )
             .await,
             check_candidate(
-                &providers,
-                &missing_mods_dir("slug"),
+                &context,
                 UpgradeCandidate {
                     path: PathBuf::from("b.jar"),
                     disabled: false,
@@ -1031,20 +967,11 @@ mod tests {
                     summary: Some(b_summary),
                     title: "b".to_string(),
                 },
-                Some("1.21.1"),
-                Some("fabric"),
+                None,
             )
             .await,
         ];
-        let check = plan_upgrades(
-            &providers,
-            &installed,
-            Some("1.21.1"),
-            Some("fabric"),
-            outcomes,
-            8,
-        )
-        .await;
+        let check = plan_upgrades(&context, 8, outcomes).await;
         assert_eq!(check.plan.roots.len(), 1);
         assert_eq!(check.errors.len(), 1);
         assert!(check.errors[0].contains("同一项目存在多个文件"));

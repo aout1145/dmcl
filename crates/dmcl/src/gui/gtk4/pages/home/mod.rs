@@ -3,7 +3,7 @@
 //! 每个主页固定绑定一个根目录，并从程序启动起常驻。关闭标签只影响显示，
 //! 不会结束游戏进程，也不会丢失运行状态；运行状态由本页持有的 [`dmcl_launch::GameMonitor`] 监视。
 //!
-//! 版本目录由 [`crate::gui::gtk4::watch`] 监听，相关变更静默后再重新读取列表，不做固定轮询。
+//! 版本目录由 `dmcl-watch` 监听，相关变更静默后再重新读取列表，不做固定轮询。
 
 mod category_section;
 mod crash_report;
@@ -19,8 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use notify::Event;
-use notify::event::{EventKind, ModifyKind};
+use dmcl_watch::{Event, EventKind, WatchSpec, WatchTarget, Watcher};
 use relm4::adw;
 use relm4::gtk;
 use relm4::gtk::prelude::*;
@@ -34,7 +33,6 @@ use dmcl_task::CancelHandle;
 
 use crate::config::{AccountConfig, KeyringTokenStore, LaunchConfig, read_instance_category};
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
-use crate::gui::gtk4::watch::{DirWatcher, WatchPolicy, nearest_existing};
 use crate::gui::gtk4::widgets::account_login::{LoginMsg, LoginPurpose, MicrosoftLogin};
 use crate::gui::gtk4::widgets::instance_icon::{IconKind, InstanceIcon};
 
@@ -1051,14 +1049,18 @@ struct VersionsWatch {
     versions: PathBuf,
 }
 
-impl WatchPolicy for VersionsWatch {
-    fn dirs(&self) -> BTreeSet<PathBuf> {
-        if !self.versions.exists() {
-            return nearest_existing(&self.versions).into_iter().collect();
+impl WatchSpec for VersionsWatch {
+    fn targets(&self) -> Vec<WatchTarget> {
+        let mut targets = vec![WatchTarget::directory(self.versions.clone())];
+        for version in version_dirs(&self.versions) {
+            let Some(name) = version.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            targets.push(WatchTarget::file(version.join(format!("{name}.json"))));
+            targets.push(WatchTarget::file(version.join("logo.png")));
+            targets.push(WatchTarget::file(version.join(".dmcl").join("dmcl.json")));
         }
-        let mut dirs = watched_version_dirs(&self.versions);
-        dirs.insert(self.versions.clone());
-        dirs
+        targets
     }
 
     fn accepts(&self, event: &Event) -> bool {
@@ -1093,15 +1095,17 @@ fn event_changes_versions(event: &Event, versions: &Path) -> bool {
         return false;
     }
     if touches_instance_config || touches_version_json || touches_logo {
-        return !matches!(event.kind, EventKind::Access(_));
+        return !matches!(event.kind, EventKind::Access);
     }
     matches!(
         event.kind,
         EventKind::Any
             | EventKind::Other
-            | EventKind::Create(_)
-            | EventKind::Remove(_)
-            | EventKind::Modify(ModifyKind::Any | ModifyKind::Name(_) | ModifyKind::Other)
+            | EventKind::Create
+            | EventKind::Remove
+            | EventKind::Modify
+            | EventKind::Rename
+            | EventKind::ModifyOther
     )
 }
 
@@ -1150,7 +1154,7 @@ const WATCH_DELAY: Duration = Duration::from_millis(200);
 async fn watch_versions(root: PathBuf, sender: ComponentSender<HomePage>) {
     let versions = root.join("versions");
     let policy = VersionsWatch { versions };
-    let mut watcher = match DirWatcher::new(WATCH_DELAY, policy) {
+    let mut watcher = match Watcher::new(WATCH_DELAY, policy) {
         Ok(watcher) => watcher,
         Err(err) => {
             let _ = sender
@@ -1162,7 +1166,8 @@ async fn watch_versions(root: PathBuf, sender: ComponentSender<HomePage>) {
 
     loop {
         match watcher.next_change().await {
-            Ok(()) => {
+            Ok(paths) => {
+                dmcl_content::invalidate_content_paths(&paths);
                 if sender.input_sender().send(HomeMsg::Reload).is_err() {
                     break;
                 }
@@ -1175,19 +1180,6 @@ async fn watch_versions(root: PathBuf, sender: ComponentSender<HomePage>) {
             }
         }
     }
-}
-
-/// 需要监听的版本目录及其 `.dmcl` 子目录。
-fn watched_version_dirs(versions: &Path) -> BTreeSet<PathBuf> {
-    let mut dirs = BTreeSet::new();
-    for version in version_dirs(versions) {
-        let config = version.join(".dmcl");
-        if config.is_dir() {
-            dirs.insert(config);
-        }
-        dirs.insert(version);
-    }
-    dirs
 }
 
 /// `versions/` 下的版本目录集合；目录不存在或读不了时为空。
@@ -1264,7 +1256,7 @@ mod tests {
     }
 
     #[test]
-    fn version_watches_include_versions_and_the_dmcl_directory() {
+    fn version_watch_targets_cover_versions_and_instance_files() {
         let root =
             std::env::temp_dir().join(format!("dmcl-home-watch-dirs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1278,13 +1270,16 @@ mod tests {
             versions: versions.clone(),
         };
         assert_eq!(
-            policy.dirs(),
-            BTreeSet::from([
-                versions,
-                configured.clone(),
-                configured.join(".dmcl"),
-                plain
-            ])
+            policy.targets(),
+            vec![
+                WatchTarget::directory(versions),
+                WatchTarget::file(configured.join("configured.json")),
+                WatchTarget::file(configured.join("logo.png")),
+                WatchTarget::file(configured.join(".dmcl/dmcl.json")),
+                WatchTarget::file(plain.join("plain.json")),
+                WatchTarget::file(plain.join("logo.png")),
+                WatchTarget::file(plain.join(".dmcl/dmcl.json")),
+            ]
         );
 
         std::fs::remove_dir_all(&root).unwrap();
@@ -1292,48 +1287,56 @@ mod tests {
 
     #[test]
     fn watcher_only_cares_about_direct_version_entries() {
-        use notify::event::{CreateKind, DataChange, MetadataKind, RenameMode};
-
         let versions = Path::new("/mc/versions");
         let version = versions.join("1.20.1");
+        let event = |kind: EventKind, path: PathBuf| Event {
+            paths: vec![path],
+            kind,
+        };
 
-        let created = Event::new(EventKind::Create(CreateKind::Folder)).add_path(version.clone());
-        assert!(event_changes_versions(&created, versions));
-
-        let renamed = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
-            .add_path(version.clone());
-        assert!(event_changes_versions(&renamed, versions));
+        assert!(event_changes_versions(
+            &event(EventKind::Create, version.clone()),
+            versions
+        ));
+        assert!(event_changes_versions(
+            &event(EventKind::Rename, version.clone()),
+            versions
+        ));
 
         // 实例自己的 dmcl.json 写入（例如分类变化）要刷新分组，即使只是数据修改。
-        let config = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
-            .add_path(version.join(".dmcl/dmcl.json"));
-        assert!(event_changes_versions(&config, versions));
+        assert!(event_changes_versions(
+            &event(EventKind::ModifyData, version.join(".dmcl/dmcl.json"),),
+            versions
+        ));
 
         // 分类写入用的临时文件也接受：rename 事件在不同平台给出的路径不一样。
-        let temp = Event::new(EventKind::Create(CreateKind::File))
-            .add_path(version.join(".dmcl/.dmcl-1234.json.tmp"));
-        assert!(event_changes_versions(&temp, versions));
+        assert!(event_changes_versions(
+            &event(EventKind::Create, version.join(".dmcl/.dmcl-1234.json.tmp"),),
+            versions
+        ));
 
         // `.dmcl` 目录出现 / 消失要同步监听集合。
-        let config_dir =
-            Event::new(EventKind::Create(CreateKind::Folder)).add_path(version.join(".dmcl"));
-        assert!(event_changes_versions(&config_dir, versions));
+        assert!(event_changes_versions(
+            &event(EventKind::Create, version.join(".dmcl")),
+            versions
+        ));
 
         // 自定义图标写入也要刷新磁贴。
-        let logo =
-            Event::new(EventKind::Create(CreateKind::File)).add_path(version.join("logo.png"));
-        assert!(event_changes_versions(&logo, versions));
+        assert!(event_changes_versions(
+            &event(EventKind::Create, version.join("logo.png")),
+            versions
+        ));
 
         // 版本目录内部其它文件的写入不触发列表刷新。
-        let inner = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
-            .add_path(version.join("mods/example.jar"));
-        assert!(!event_changes_versions(&inner, versions));
+        assert!(!event_changes_versions(
+            &event(EventKind::ModifyData, version.join("mods/example.jar")),
+            versions
+        ));
 
         // 目录 metadata 变化也不代表版本列表变化。
-        let metadata = Event::new(EventKind::Modify(ModifyKind::Metadata(
-            MetadataKind::WriteTime,
-        )))
-        .add_path(version);
-        assert!(!event_changes_versions(&metadata, versions));
+        assert!(!event_changes_versions(
+            &event(EventKind::ModifyMetadata, version),
+            versions
+        ));
     }
 }

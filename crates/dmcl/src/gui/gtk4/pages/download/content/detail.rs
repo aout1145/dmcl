@@ -648,21 +648,18 @@ impl FactoryComponent for VersionSection {
                 let project = self.project.clone();
                 let game_version = self.title.clone();
                 relm4::spawn(async move {
-                    let result = match providers.get(project.provider) {
-                        Some(provider) => provider
-                            .versions(
-                                &project.id,
-                                &VersionFilter {
-                                    game_version: Some(game_version),
-                                    loader: None,
-                                    channel: None,
-                                    limit: u32::MAX,
-                                },
-                            )
-                            .await
-                            .map_err(|err| format!("{err:#}")),
-                        None => Err("未注册该下载源".to_string()),
-                    };
+                    let result = providers
+                        .versions(
+                            &project,
+                            &VersionFilter {
+                                game_version: Some(game_version),
+                                loader: None,
+                                channel: None,
+                                limit: u32::MAX,
+                            },
+                        )
+                        .await
+                        .map_err(|err| format!("{err:#}"));
                     let _ = sender.input_sender().send(SectionMsg::Loaded(result));
                 });
             }

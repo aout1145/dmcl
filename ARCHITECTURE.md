@@ -6,12 +6,13 @@
 
 ## 概览
 
-一个 cargo workspace，按职责拆成十四个 crate：**通用任务**（`dmcl-task`）、
+一个 cargo workspace，按职责拆成十五个 crate：**通用任务**（`dmcl-task`）、
 **镜像与取数**（`dmcl-mirror`）、**Minecraft 元数据**（`dmcl-mcmeta`）、
 **版本 patch**（`dmcl-mcpatch`）、**下载**（`dmcl-download`）、**版本文件物化**
 （`dmcl-game`）、**Java 运行时**（`dmcl-java`）、**安装**（`dmcl-install`）、
 **账户**（`dmcl-account`）、**启动**（`dmcl-launch`）、**崩溃分析**
-（`dmcl-crash-analysis`）、**内容管理**（`dmcl-content`），以及**应用层**（`dmcl`）。
+（`dmcl-crash-analysis`）、**内容管理**（`dmcl-content`）、**文件监听**
+（`dmcl-watch`），以及**应用层**（`dmcl`）。
 
 ```text
 dmcl-rs/
@@ -30,6 +31,7 @@ dmcl-rs/
     ├── dmcl-launch/           # Java 选择、命令行生成、启动
     ├── dmcl-crash-analysis/   # 从游戏日志分析异常退出的可能原因
     ├── dmcl-content/          # 内容扫描、在线提供方、已装识别、依赖解析与升级检查
+    ├── dmcl-watch/            # 文件监听封装：文件目标转父目录监听、防抖与目录对齐
     └── dmcl/                  # 应用：config + cli + gui（GTK4）
 ```
 
@@ -54,6 +56,7 @@ dmcl-install ───► dmcl-game / dmcl-java / dmcl-mcmeta / dmcl-mcpatch / d
 dmcl-launch ────► dmcl-account / dmcl-game / dmcl-java / dmcl-mcmeta / dmcl-mcpatch / dmcl-task
 dmcl-crash-analysis ──► 无业务 crate 依赖
 dmcl-content ─────────► dmcl-mirror
+dmcl-watch ───────────► 无业务 crate 依赖
 
 dmcl ───────────► 全部
 ```
@@ -70,6 +73,7 @@ dmcl ───────────► 全部
 - `dmcl-account` 负责账户快照、离线账户与微软登录，不认识启动链、任务系统或配置文件；
 - `dmcl-crash-analysis` 只做日志文本分析，不读文件、不认识启动链，调用方把日志拼好传进来；
 - `dmcl-content` 负责本地内容扫描、在线内容提供方、已装内容识别、依赖解析与升级检查；内容目录和提供方由调用方传入，不读配置、不写盘；
+- `dmcl-watch` 负责跨平台文件监听：把文件目标转换为父目录监听、缺失路径退回最近存在的祖先目录、目录变化后自动对齐监听集合、防抖并过滤事件；不依赖任何业务 crate 或 GUI；
 - `dmcl-install` 与 `dmcl-launch` 是**平级能力**：都通过 `dmcl-game` 使用同一套规划 /
   完整性 / natives，通过 `dmcl-java` 使用同一套 Java 解析；`dmcl-launch` **不依赖**
   `dmcl-install`，只通过 `dmcl-account` 取用账户；
@@ -96,7 +100,8 @@ dmcl ───────────► 全部
 | `dmcl-account`  | `RefreshTokenStore`（凭据存取）、`DeviceCodePresenter`（登录提示展示）                |
 | `dmcl-launch`   | `LaunchChainOptions`（账户登录源、`VersionRef`、`JavaResolver`、JVM 兼容性、文件完整性、内存偏好）、`GameLaunchOptions`、`ProcessOptions`、`GameFilesOptions` |
 | `dmcl-crash-analysis` | 日志文本、`Exit`（退出码 / 信号）                                                 |
-| `dmcl-content`  | `game_dir` / 内容目录、`Providers`（有序内容提供方）、已选版本与可选依赖、实例游戏版本与加载器（升级检查） |
+| `dmcl-content`  | 内容目录、`Providers`、`ProviderId` / `ProjectRef`、`ContentContext` / `Resolver`、已选版本与可选依赖、实例游戏版本与加载器（升级检查） |
+| `dmcl-watch`    | 监听目标与 `WatchSpec`（关注的文件 / 目录、事件过滤、静默期）                         |
 | `dmcl`          | `dmcl.json`（唯一读写配置的地方）                                                     |
 
 这样每个业务 crate 都能被 GUI / TUI / 测试用自定义选项直接调用。
@@ -120,6 +125,7 @@ dmcl ───────────► 全部
 | `dmcl-launch` | Java 选择、命令行生成、启动与监控 | [crates/dmcl-launch/README.md](crates/dmcl-launch/README.md) |
 | `dmcl-crash-analysis` | 从游戏日志判断崩溃原因，给出结论与建议 | [crates/dmcl-crash-analysis/README.md](crates/dmcl-crash-analysis/README.md) |
 | `dmcl-content` | 本地内容扫描、在线提供方、已装识别、依赖解析与升级检查 | [crates/dmcl-content/README.md](crates/dmcl-content/README.md) |
+| `dmcl-watch` | 跨平台文件监听：文件目标转父目录监听、防抖与目录集合对齐 | [crates/dmcl-watch/README.md](crates/dmcl-watch/README.md) |
 | `dmcl` | 配置、CLI 与 GTK4 前端 | [crates/dmcl/README.md](crates/dmcl/README.md) |
 
 GTK4 前端文档按目录拆分，入口是

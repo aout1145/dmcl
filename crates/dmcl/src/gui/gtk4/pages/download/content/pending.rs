@@ -16,11 +16,34 @@ use super::versions::{VersionBrowser, VersionBrowserInit};
 use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
 use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
 
+/// 待下载列表在解析完成前显示的阶段；只有 `Ready` 时允许操作列表。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PendingStage {
+    Ready,
+    LockingInstance,
+    Resolving,
+}
+
+impl PendingStage {
+    pub(crate) fn is_loading(self) -> bool {
+        self != Self::Ready
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "",
+            Self::LockingInstance => "正在获取实例锁…",
+            Self::Resolving => "正在解析依赖…",
+        }
+    }
+}
+
 pub(crate) struct PendingInit {
+    pub(crate) id: u64,
     pub(crate) window: gtk::Window,
     pub(crate) providers: Arc<Providers>,
     pub(crate) pending: Vec<ResolvedContent>,
-    pub(crate) loading: bool,
+    pub(crate) stage: PendingStage,
     pub(crate) source: Source,
     pub(crate) icons: IconCache,
     pub(crate) game_version: Option<String>,
@@ -36,13 +59,13 @@ pub(crate) enum PendingOut {
         version: Box<VersionSummary>,
     },
     Submit,
-    Closed,
+    Closed(u64),
 }
 
 #[derive(Debug)]
 pub(crate) enum PendingMsg {
     SetItems(Vec<ResolvedContent>),
-    SetLoading(bool),
+    SetStage(PendingStage),
     RowAction(PendingRowOut),
     ChooserOut(ChooserOut),
     Submit,
@@ -50,11 +73,12 @@ pub(crate) enum PendingMsg {
 }
 
 pub(crate) struct PendingDialog {
+    id: u64,
     dialog: adw::Dialog,
     window: gtk::Window,
     providers: Arc<Providers>,
     pending: Vec<ResolvedContent>,
-    loading: bool,
+    stage: PendingStage,
     source: Source,
     icons: IconCache,
     game_version: Option<String>,
@@ -104,7 +128,8 @@ impl SimpleComponent for PendingDialog {
 
                             gtk::Label {
                                 add_css_class: "dim-label",
-                                set_label: "正在解析依赖…",
+                                #[watch]
+                                set_label: model.stage.label(),
                             },
                         },
 
@@ -122,7 +147,7 @@ impl SimpleComponent for PendingDialog {
                         },
 
                         #[watch]
-                        set_visible_child_name: if model.loading { "loading" } else { "content" },
+                        set_visible_child_name: if model.stage.is_loading() { "loading" } else { "content" },
                     },
 
                     gtk::Box {
@@ -135,7 +160,8 @@ impl SimpleComponent for PendingDialog {
                         gtk::Button::with_label("下载") {
                             add_css_class: "suggested-action",
                             #[watch]
-                            set_sensitive: !model.loading && !model.pending.is_empty(),
+                            set_sensitive: model.stage == PendingStage::Ready
+                                && !model.pending.is_empty(),
                             connect_clicked[sender] => move |_| {
                                 sender.input(PendingMsg::Submit);
                             },
@@ -152,10 +178,11 @@ impl SimpleComponent for PendingDialog {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let PendingInit {
+            id,
             window,
             providers,
             pending,
-            loading,
+            stage,
             source,
             icons,
             game_version,
@@ -173,11 +200,12 @@ impl SimpleComponent for PendingDialog {
         }
         let dialog_window = window.clone();
         let model = PendingDialog {
+            id,
             dialog: root.clone(),
             window,
             providers,
             pending,
-            loading,
+            stage,
             source,
             icons,
             game_version,
@@ -198,7 +226,7 @@ impl SimpleComponent for PendingDialog {
         match message {
             PendingMsg::SetItems(pending) => {
                 self.pending = pending;
-                self.loading = false;
+                self.stage = PendingStage::Ready;
                 {
                     let mut guard = self.rows.guard();
                     guard.clear();
@@ -211,45 +239,50 @@ impl SimpleComponent for PendingDialog {
                     }
                 }
             }
-            PendingMsg::SetLoading(loading) => {
-                self.loading = loading;
+            PendingMsg::SetStage(stage) => {
+                self.stage = stage;
             }
-            PendingMsg::RowAction(action) => match action {
-                PendingRowOut::Remove(index) => {
-                    let index = index.current_index();
-                    if index < self.pending.len() {
-                        let _ = sender.output(PendingOut::Remove(index));
+            PendingMsg::RowAction(action) => {
+                if self.stage != PendingStage::Ready {
+                    return;
+                }
+                match action {
+                    PendingRowOut::Remove(index) => {
+                        let index = index.current_index();
+                        if index < self.pending.len() {
+                            let _ = sender.output(PendingOut::Remove(index));
+                        }
+                    }
+                    PendingRowOut::Edit(index) => {
+                        let index = index.current_index();
+                        if self.chooser.is_some() || self.editing.is_some() {
+                            return;
+                        }
+                        let Some(item) = self.pending.get(index) else {
+                            return;
+                        };
+                        self.editing = Some(index);
+                        let title = format!("选择 {} 的版本", item.summary.name);
+                        let recommendations_enabled = super::allows_recommendations(
+                            self.kind,
+                            self.game_version.as_deref(),
+                            self.loader.as_deref(),
+                        );
+                        let controller = VersionChooser::builder()
+                            .launch(ChooserInit {
+                                window: self.window.clone(),
+                                title,
+                                providers: Arc::clone(&self.providers),
+                                project: item.summary.project.clone(),
+                                game_version: self.game_version.clone(),
+                                loader: self.loader.clone(),
+                                recommendations_enabled,
+                            })
+                            .forward(sender.input_sender(), PendingMsg::ChooserOut);
+                        self.chooser = Some(controller);
                     }
                 }
-                PendingRowOut::Edit(index) => {
-                    let index = index.current_index();
-                    if self.chooser.is_some() || self.editing.is_some() {
-                        return;
-                    }
-                    let Some(item) = self.pending.get(index) else {
-                        return;
-                    };
-                    self.editing = Some(index);
-                    let title = format!("选择 {} 的版本", item.summary.name);
-                    let recommendations_enabled = super::allows_recommendations(
-                        self.kind,
-                        self.game_version.as_deref(),
-                        self.loader.as_deref(),
-                    );
-                    let controller = VersionChooser::builder()
-                        .launch(ChooserInit {
-                            window: self.window.clone(),
-                            title,
-                            providers: Arc::clone(&self.providers),
-                            project: item.summary.project.clone(),
-                            game_version: self.game_version.clone(),
-                            loader: self.loader.clone(),
-                            recommendations_enabled,
-                        })
-                        .forward(sender.input_sender(), PendingMsg::ChooserOut);
-                    self.chooser = Some(controller);
-                }
-            },
+            }
             PendingMsg::ChooserOut(out) => match out {
                 ChooserOut::Chosen(version) => {
                     if let Some(index) = self.editing.take() {
@@ -262,14 +295,14 @@ impl SimpleComponent for PendingDialog {
                 }
             },
             PendingMsg::Submit => {
-                if self.loading || self.pending.is_empty() {
+                if self.stage != PendingStage::Ready || self.pending.is_empty() {
                     return;
                 }
                 self.dialog.close();
                 let _ = sender.output(PendingOut::Submit);
             }
             PendingMsg::Closed => {
-                let _ = sender.output(PendingOut::Closed);
+                let _ = sender.output(PendingOut::Closed(self.id));
             }
         }
     }

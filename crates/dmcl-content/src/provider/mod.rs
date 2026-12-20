@@ -1,9 +1,9 @@
-//! 内容提供方抽象。
+//! 在线内容提供方：Modrinth 与 CurseForge。
 //!
-//! 平台差异全部收进实现里；调用方只看到跨源统一的模型。
+//! 平台差异全部收进实现里；调用方只通过 [`Providers`] 和跨源统一的模型访问。
 
-pub mod curseforge;
-pub mod modrinth;
+mod curseforge;
+mod modrinth;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -11,15 +11,25 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
+use dmcl_mirror::{Fetched, RequestOptions, Source};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use tokio::task::JoinSet;
 
-pub use curseforge::{CURSEFORGE_API_KEY, CurseForge, effective_api_key};
+pub use curseforge::effective_api_key;
 
-pub use crate::model::Category;
 use crate::model::{
-    Channel, ContentType, HashKind, IdentifiedVersion, Loader, LoaderTag, ProjectRef,
+    Category, Channel, ContentType, IdentifiedVersion, Loader, LoaderTag, ProjectRef,
     ProjectSummary, ProjectVersion, ProviderId, SortTag, VersionSummary,
 };
+
+/// 某个平台某个内容类型的筛选选项。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderOptions {
+    pub categories: Vec<Category>,
+    pub loaders: Vec<LoaderTag>,
+    pub sorts: Vec<SortTag>,
+}
 
 /// 渠道回退选择：优先最新正式版，没有则最新测试版，再没有则最新内测版。
 ///
@@ -76,20 +86,21 @@ impl From<Loader> for LoaderTag {
     }
 }
 
-/// 一个内容提供方。
+/// 单个平台的查询接口；只在 crate 内部使用。
 #[async_trait]
-pub trait Provider: Send + Sync {
+pub(crate) trait Provider: Send + Sync {
     async fn search(&self, query: &SearchQuery) -> Result<SearchPage>;
     async fn projects(&self, ids: &[String]) -> Result<Vec<ProjectSummary>>;
+    /// 平台支持用于筛选的类别、加载器和排序项。
+    async fn options(&self, kind: ContentType) -> Result<ProviderOptions>;
     /// 项目支持的 Minecraft 游戏版本列表，用于详情页先展示折叠分组、展开时再取具体版本。
     async fn game_versions(&self, project: &str) -> Result<Vec<String>>;
     /// 版本摘要列表，用于展示和选择；不包含依赖关系。
     async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<VersionSummary>>;
     /// 当前游戏版本与加载器下的最新兼容版本：先正式版，没有就回退测试版、内测版。
     ///
-    /// 默认实现按渠道最多查询三次；平台实现可在一次请求内完成并覆盖。部分平台实现会
-    /// 在内部暂存选中版本的原始数据，供紧接着对同一项目、同一版本 id 的 [`Self::version`]
-    /// 调用复用；未被消费的条目会被该项目下一次 `latest_version` 替换。
+    /// 默认实现按渠道最多查询三次；平台实现可在一次请求内完成并覆盖。版本查询结果会
+    /// 按请求参数在进程内缓存，供重复的 [`Self::version`] 与版本列表调用复用。
     async fn latest_version(
         &self,
         project: &str,
@@ -118,83 +129,142 @@ pub trait Provider: Send + Sync {
         project: &ProjectSummary,
         version: &VersionSummary,
     ) -> Option<String>;
-    async fn categories(&self, kind: ContentType) -> Result<Vec<Category>>;
-    /// 平台支持用于筛选的加载器（id + 展示名）。
-    async fn loaders(&self, kind: ContentType) -> Result<Vec<LoaderTag>>;
-    /// 平台支持的排序项（id + 中文展示名），按展示顺序排列，第一项为默认排序。
-    fn sorts(&self) -> Vec<SortTag>;
-    /// 识别本地文件时使用的哈希算法。
-    fn hash_kind(&self) -> HashKind;
-    /// 用本地文件哈希反查版本；返回的 `hash` 原样带回。
-    async fn identify(&self, hashes: &[String]) -> Result<Vec<HashMatch>>;
 }
 
-/// 平台按哈希反查到的版本。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HashMatch {
-    pub hash: String,
-    pub version: IdentifiedVersion,
+/// 平台用本地文件反查项目与版本；哈希算法和缓存都由实现自己处理。
+#[async_trait]
+pub(crate) trait Identifier: Send + Sync {
+    async fn identify(&self, paths: &[PathBuf]) -> Result<HashMap<PathBuf, IdentifiedVersion>>;
 }
 
-/// 一个本地文件在某个平台上识别到的版本。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IdentifiedFile {
-    pub path: PathBuf,
-    pub version: IdentifiedVersion,
+#[derive(Clone)]
+struct ProviderEntry {
+    id: ProviderId,
+    provider: Arc<dyn Provider>,
+    identifier: Arc<dyn Identifier>,
 }
 
-/// 持有提供方并记住它对应哪个源。顺序即搜索、识别结果和展示优先级的顺序。
-#[derive(Default, Clone)]
+impl ProviderEntry {
+    fn new<P: Provider + Identifier + 'static>(id: ProviderId, provider: Arc<P>) -> Self {
+        let query: Arc<dyn Provider> = provider.clone();
+        let identifier: Arc<dyn Identifier> = provider;
+        Self {
+            id,
+            provider: query,
+            identifier,
+        }
+    }
+}
+
+/// 持有已注册的在线内容源；顺序即识别结果和展示优先级的顺序。
+#[derive(Clone, Default)]
 pub struct Providers {
-    entries: Vec<(ProviderId, Arc<dyn Provider>)>,
+    entries: Vec<ProviderEntry>,
 }
 
 impl Providers {
-    pub fn new(entries: Vec<(ProviderId, Arc<dyn Provider>)>) -> Self {
+    /// 注册 Modrinth 和可用的 CurseForge；没有可用 key 时只注册 Modrinth。
+    pub fn new(source: Source, curseforge_api_key: Option<&str>) -> Self {
+        let mut entries = vec![ProviderEntry::new(
+            ProviderId::Modrinth,
+            Arc::new(modrinth::Modrinth::new(source.clone())),
+        )];
+        if let Some(api_key) = effective_api_key(curseforge_api_key) {
+            entries.push(ProviderEntry::new(
+                ProviderId::CurseForge,
+                Arc::new(curseforge::CurseForge::new(source, api_key)),
+            ));
+        }
         Self { entries }
     }
 
-    fn provider_entry(&self, provider: ProviderId) -> Option<&Arc<dyn Provider>> {
+    #[cfg(test)]
+    pub(crate) fn from_provider_entries<P: Provider + Identifier + 'static>(
+        entries: Vec<(ProviderId, Arc<P>)>,
+    ) -> Self {
+        Self {
+            entries: entries
+                .into_iter()
+                .map(|(id, provider)| ProviderEntry::new(id, provider))
+                .collect(),
+        }
+    }
+
+    /// 已注册内容源，按注册顺序返回。
+    pub fn ids(&self) -> Vec<ProviderId> {
+        self.entries.iter().map(|entry| entry.id).collect()
+    }
+
+    fn provider(&self, provider: ProviderId) -> Result<&dyn Provider> {
         self.entries
             .iter()
-            .find(|(id, _)| *id == provider)
-            .map(|(_, entry)| entry)
+            .find(|entry| entry.id == provider)
+            .map(|entry| entry.provider.as_ref())
+            .ok_or_else(|| anyhow!("未注册内容源 {}", provider.display_name()))
     }
 
-    pub fn get(&self, provider: ProviderId) -> Option<&dyn Provider> {
-        self.provider_entry(provider)
-            .map(|provider| provider.as_ref())
+    /// 在单个内容源内搜索。
+    pub async fn search(&self, provider: ProviderId, query: &SearchQuery) -> Result<SearchPage> {
+        self.provider(provider)?.search(query).await
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &dyn Provider> {
-        self.entries.iter().map(|(_, provider)| provider.as_ref())
+    /// 取单个内容源在指定内容类型下的筛选选项。
+    pub async fn options(
+        &self,
+        provider: ProviderId,
+        kind: ContentType,
+    ) -> Result<ProviderOptions> {
+        self.provider(provider)?.options(kind).await
     }
 
-    /// 逐个源并发搜索，结果顺序与注册顺序一致；单个源失败不影响其它源。
-    pub async fn search(&self, query: &SearchQuery) -> Vec<(ProviderId, Result<SearchPage>)> {
-        let mut joins = JoinSet::new();
-        for (index, (_id, provider)) in self.entries.iter().cloned().enumerate() {
-            let query = query.clone();
-            joins.spawn(async move { (index, provider.search(&query).await) });
-        }
-        let mut results: Vec<Option<Result<SearchPage>>> = std::iter::repeat_with(|| None)
-            .take(self.entries.len())
-            .collect();
-        while let Some(joined) = joins.join_next().await {
-            if let Ok((index, result)) = joined {
-                results[index] = Some(result);
-            }
-        }
+    /// 项目支持的 Minecraft 游戏版本列表。
+    pub async fn game_versions(&self, project: &ProjectRef) -> Result<Vec<String>> {
+        self.provider(project.provider)?
+            .game_versions(&project.id)
+            .await
+    }
+
+    /// 项目的版本摘要列表。
+    pub async fn versions(
+        &self,
+        project: &ProjectRef,
+        filter: &VersionFilter,
+    ) -> Result<Vec<VersionSummary>> {
+        self.provider(project.provider)?
+            .versions(&project.id, filter)
+            .await
+    }
+
+    /// 当前游戏版本与加载器下的最新兼容版本。
+    pub async fn latest_version(
+        &self,
+        project: &ProjectRef,
+        game_version: Option<&str>,
+        loader: Option<&str>,
+    ) -> Result<Option<VersionSummary>> {
+        self.provider(project.provider)?
+            .latest_version(&project.id, game_version, loader)
+            .await
+    }
+
+    /// 单个完整版本，包含依赖关系。
+    pub async fn version(&self, project: &ProjectRef, version_id: &str) -> Result<ProjectVersion> {
+        self.provider(project.provider)?
+            .version(&project.id, version_id)
+            .await
+    }
+
+    /// 版本的文件详情页地址。
+    pub fn version_page_url(
+        &self,
+        project: &ProjectSummary,
+        version: &VersionSummary,
+    ) -> Option<String> {
         self.entries
             .iter()
-            .zip(results)
-            .map(|((id, _), result)| {
-                (
-                    *id,
-                    result.unwrap_or_else(|| Err(anyhow!("内容源搜索任务异常终止"))),
-                )
-            })
-            .collect()
+            .find(|entry| entry.id == project.project.provider)?
+            .provider
+            .version_page_url(project, version)
     }
 
     /// 按提供方并发批量取项目摘要；单个源或单次请求失败时跳过该源。
@@ -211,9 +281,15 @@ impl Providers {
         for (provider_id, mut ids) in by_provider {
             ids.sort();
             ids.dedup();
-            let Some(provider) = self.provider_entry(provider_id).cloned() else {
+            let Some(entry) = self
+                .entries
+                .iter()
+                .find(|entry| entry.id == provider_id)
+                .cloned()
+            else {
                 continue;
             };
+            let provider = Arc::clone(&entry.provider);
             joins.spawn(async move { provider.projects(&ids).await });
         }
         let mut out = HashMap::new();
@@ -231,77 +307,153 @@ impl Providers {
         out
     }
 
-    /// 用本地文件识别版本：`files` 是扫描阶段已经算好 SHA1 的路径，按每个提供方要求的
-    /// 哈希算法补齐（SHA1 直接复用，Murmur2 现算），按注册顺序返回全部命中。
+    /// 只查询传入的内容源；按注册顺序合并每个路径的命中，单个源失败不影响其他源。
     ///
-    /// 同一种哈希只算一次，供多个提供方复用；某个源失败不影响其它源。
-    pub async fn identify(&self, files: &[(PathBuf, String)]) -> Vec<IdentifiedFile> {
-        if files.is_empty() {
-            return Vec::new();
+    /// 未注册的 `ProviderId` 直接忽略，传入空列表返回空结果。
+    pub async fn identify(
+        &self,
+        providers: &[ProviderId],
+        paths: &[PathBuf],
+    ) -> HashMap<PathBuf, Vec<IdentifiedVersion>> {
+        if providers.is_empty() || paths.is_empty() {
+            return HashMap::new();
         }
 
-        let mut computed: HashMap<HashKind, HashMap<String, Vec<PathBuf>>> = HashMap::new();
         let mut joins = JoinSet::new();
-        for (index, (_id, provider)) in self.entries.iter().cloned().enumerate() {
-            let kind = provider.hash_kind();
-            if let std::collections::hash_map::Entry::Vacant(entry) = computed.entry(kind) {
-                let hashes = match kind {
-                    HashKind::Sha1 => sha1_map(files),
-                    HashKind::Murmur2 => {
-                        let paths: Vec<PathBuf> = files
-                            .iter()
-                            .filter(|(_, sha1)| !sha1.is_empty())
-                            .map(|(path, _)| path.clone())
-                            .collect();
-                        curseforge::fingerprint_hashes(paths).await
-                    }
-                };
-                entry.insert(hashes);
+        for (index, entry) in self.entries.iter().enumerate() {
+            if !providers.contains(&entry.id) {
+                continue;
             }
-            let by_hash = computed.get(&kind).expect("哈希表已计算");
-            let hashes: Vec<String> = by_hash.keys().cloned().collect();
-            joins.spawn(async move {
-                let found = provider.identify(&hashes).await;
-                (index, kind, found)
-            });
+            let identifier = Arc::clone(&entry.identifier);
+            let paths = paths.to_vec();
+            joins.spawn(async move { (index, identifier.identify(&paths).await) });
         }
 
-        let mut results: Vec<Option<(HashKind, Vec<HashMatch>)>> = std::iter::repeat_with(|| None)
-            .take(self.entries.len())
-            .collect();
+        let mut results: Vec<Option<HashMap<PathBuf, IdentifiedVersion>>> =
+            std::iter::repeat_with(|| None)
+                .take(self.entries.len())
+                .collect();
         while let Some(joined) = joins.join_next().await {
             match joined {
-                Ok((index, kind, Ok(found))) => results[index] = Some((kind, found)),
-                Ok((_, _, Err(_))) => {}
+                Ok((index, Ok(found))) => results[index] = Some(found),
+                Ok((_, Err(_))) => {}
                 Err(err) => eprintln!("识别本地内容的后台任务异常终止：{err}"),
             }
         }
 
-        let mut out = Vec::new();
-        for result in results.into_iter().flatten() {
-            let (kind, found) = result;
-            let by_hash = computed.get(&kind).expect("哈希表已计算");
-            for hit in found {
-                if let Some(paths) = by_hash.get(&hit.hash) {
-                    for path in paths {
-                        out.push(IdentifiedFile {
-                            path: path.clone(),
-                            version: hit.version.clone(),
-                        });
-                    }
-                }
+        let mut out: HashMap<PathBuf, Vec<IdentifiedVersion>> = HashMap::new();
+        for found in results.into_iter().flatten() {
+            for (path, version) in found {
+                out.entry(path).or_default().push(version);
             }
         }
         out
     }
 }
 
-/// SHA1 → 路径列表；内容相同的多个文件都会保留。
-fn sha1_map(files: &[(PathBuf, String)]) -> HashMap<String, Vec<PathBuf>> {
-    let mut out: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    for (path, sha1) in files {
-        if !sha1.is_empty() {
-            out.entry(sha1.clone()).or_default().push(path.clone());
+/// 按实际请求的方法、URL、请求头和请求体生成缓存键。
+pub(crate) fn request_key(url: &str, request: &RequestOptions) -> String {
+    let mut key = if request.body.is_some() {
+        format!("POST {url}")
+    } else {
+        format!("GET {url}")
+    };
+    let mut headers: Vec<_> = request
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_bytes()))
+        .collect();
+    headers.sort_unstable();
+    for (name, value) in headers {
+        key.push_str(&format!("\n{name}: {}", String::from_utf8_lossy(value)));
+    }
+    if let Some(body) = &request.body {
+        key.push_str("\n\n");
+        key.push_str(&String::from_utf8_lossy(body));
+    }
+    key
+}
+
+/// 响应缓存键：除请求内容外还包含当前源的候选地址，切换镜像或源配置后不复用旧响应。
+fn cache_key(source: &Source, url: &str, request: &RequestOptions) -> String {
+    let mut key = request_key(url, request);
+    for candidate in source.candidates(url) {
+        key.push_str("\nsource ");
+        key.push_str(&candidate);
+    }
+    key
+}
+
+/// 按完整请求参数缓存并返回原始响应；只缓存成功响应，同一键的并发请求合并。
+pub(crate) async fn fetch_cached(
+    source: &Source,
+    url: &str,
+    request: &RequestOptions,
+) -> Result<Arc<Fetched>> {
+    let key = cache_key(source, url, request);
+    crate::cache::content_cache()
+        .responses()
+        .get_or_load(key, || async {
+            source.fetch(url, request).await.map(Arc::new)
+        })
+        .await
+}
+
+/// 缓存请求并解析 JSON。
+pub(crate) async fn fetch_json<T: DeserializeOwned>(
+    source: &Source,
+    url: &str,
+    request: &RequestOptions,
+) -> Result<T> {
+    fetch_cached(source, url, request).await?.json()
+}
+
+/// 把已经拿到的 JSON 数据写回响应缓存，供紧接着的详情请求复用。
+pub(crate) fn remember_response<T: Serialize>(
+    source: &Source,
+    url: &str,
+    request: &RequestOptions,
+    value: &T,
+) -> Result<()> {
+    let text = serde_json::to_string(value)?;
+    let fetched = Fetched {
+        headers: Default::default(),
+        text,
+    };
+    crate::cache::content_cache()
+        .responses()
+        .insert(cache_key(source, url, request), Arc::new(fetched));
+    Ok(())
+}
+
+/// 查询参数里的值做百分号编码。
+pub(crate) fn encode_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// 项目 id 列表编码成 JSON 数组，用于批量查询。
+pub(crate) fn json_array(values: &[String]) -> String {
+    serde_json::to_string(values).expect("字符串数组总能序列化")
+}
+
+pub(crate) fn non_empty_version(value: String) -> Option<String> {
+    (!value.trim().is_empty()).then_some(value)
+}
+
+/// 保持原顺序去重。
+pub(crate) fn dedup<T: Eq>(values: Vec<T>) -> Vec<T> {
+    let mut out = Vec::with_capacity(values.len());
+    for value in values {
+        if !out.contains(&value) {
+            out.push(value);
         }
     }
     out
@@ -342,57 +494,93 @@ pub struct VersionFilter {
     pub limit: u32,
 }
 
-/// 查询参数里的值做百分号编码。
-pub(crate) fn encode_component(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
-/// 项目 id 列表编码成 JSON 数组，用于批量查询。
-pub(crate) fn json_array(values: &[String]) -> String {
-    serde_json::to_string(values).expect("字符串数组总能序列化")
-}
-
-pub(crate) fn non_empty_version(value: String) -> Option<String> {
-    (!value.trim().is_empty()).then_some(value)
-}
-
-/// 保持原顺序去重。
-pub(crate) fn dedup<T: Eq>(values: Vec<T>) -> Vec<T> {
-    let mut out = Vec::with_capacity(values.len());
-    for value in values {
-        if !out.contains(&value) {
-            out.push(value);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{IdentifiedVersion, ProjectRef};
+    use dmcl_mirror::{FetchOptions, MirrorPolicy, MirrorSet, UrlGroup};
+
+    #[test]
+    fn request_key_covers_method_headers_and_body() {
+        let plain = RequestOptions::default();
+        assert_eq!(
+            request_key("https://example.test/api", &plain),
+            "GET https://example.test/api"
+        );
+
+        let first = RequestOptions::default()
+            .with_header("x-api-key", "first")
+            .unwrap();
+        let second = RequestOptions::default()
+            .with_header("x-api-key", "second")
+            .unwrap();
+        assert_ne!(request_key("u", &first), request_key("u", &plain));
+        assert_ne!(request_key("u", &first), request_key("u", &second));
+
+        let ordered_a = RequestOptions::default()
+            .with_header("a", "1")
+            .unwrap()
+            .with_header("b", "2")
+            .unwrap();
+        let ordered_b = RequestOptions::default()
+            .with_header("b", "2")
+            .unwrap()
+            .with_header("a", "1")
+            .unwrap();
+        assert_eq!(request_key("u", &ordered_a), request_key("u", &ordered_b));
+
+        let body_a = RequestOptions::post_json(&serde_json::json!({ "ids": ["a"] })).unwrap();
+        let body_b = RequestOptions::post_json(&serde_json::json!({ "ids": ["b"] })).unwrap();
+        assert_ne!(request_key("u", &body_a), request_key("u", &body_b));
+        assert_ne!(request_key("u", &body_a), request_key("u", &plain));
+    }
+
+    #[test]
+    fn cache_key_covers_source_candidates() {
+        let url = "https://api.example.test/v2/project";
+        let request = RequestOptions::default();
+        let official = Source::new(
+            FetchOptions::default(),
+            MirrorSet::new(Vec::new()),
+            MirrorPolicy::OfficialFirst,
+        );
+        let mirrored_set = || {
+            MirrorSet::new(vec![UrlGroup::new(
+                ["https://api.example.test"].map(String::from),
+                ["https://mirror.example.test"].map(String::from),
+            )])
+        };
+        let mirrored = Source::new(
+            FetchOptions::default(),
+            mirrored_set(),
+            MirrorPolicy::OfficialFirst,
+        );
+        assert_ne!(
+            cache_key(&official, url, &request),
+            cache_key(&mirrored, url, &request)
+        );
+        let mirror_first = Source::new(
+            FetchOptions::default(),
+            mirrored_set(),
+            MirrorPolicy::MirrorFirst,
+        );
+        assert_ne!(
+            cache_key(&mirrored, url, &request),
+            cache_key(&mirror_first, url, &request)
+        );
+    }
 
     struct Fake {
         provider: ProviderId,
-        hash_kind: HashKind,
         project: &'static str,
         fail_search: bool,
         fail_projects: bool,
     }
 
     impl Fake {
-        fn new(provider: ProviderId, hash_kind: HashKind, project: &'static str) -> Self {
+        fn new(provider: ProviderId, project: &'static str) -> Self {
             Self {
                 provider,
-                hash_kind,
                 project,
                 fail_search: false,
                 fail_projects: false,
@@ -437,6 +625,10 @@ mod tests {
                 .collect())
         }
 
+        async fn options(&self, _kind: ContentType) -> Result<ProviderOptions> {
+            Ok(ProviderOptions::default())
+        }
+
         async fn game_versions(&self, _project: &str) -> Result<Vec<String>> {
             unimplemented!()
         }
@@ -460,33 +652,22 @@ mod tests {
         ) -> Option<String> {
             None
         }
+    }
 
-        async fn categories(&self, _kind: ContentType) -> Result<Vec<Category>> {
-            unimplemented!()
-        }
-
-        async fn loaders(&self, _kind: ContentType) -> Result<Vec<LoaderTag>> {
-            unimplemented!()
-        }
-
-        fn sorts(&self) -> Vec<SortTag> {
-            Vec::new()
-        }
-
-        fn hash_kind(&self) -> HashKind {
-            self.hash_kind
-        }
-
-        async fn identify(&self, hashes: &[String]) -> Result<Vec<HashMatch>> {
-            Ok(hashes
+    #[async_trait]
+    impl Identifier for Fake {
+        async fn identify(&self, paths: &[PathBuf]) -> Result<HashMap<PathBuf, IdentifiedVersion>> {
+            Ok(paths
                 .iter()
-                .map(|hash| HashMatch {
-                    hash: hash.clone(),
-                    version: IdentifiedVersion {
-                        project: ProjectRef::new(self.provider, self.project),
-                        id: "v".to_string(),
-                        version: Some("1".to_string()),
-                    },
+                .map(|path| {
+                    (
+                        path.clone(),
+                        IdentifiedVersion {
+                            project: ProjectRef::new(self.provider, self.project),
+                            id: "v".to_string(),
+                            version: Some("1".to_string()),
+                        },
+                    )
                 })
                 .collect())
         }
@@ -544,51 +725,83 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn identify_keeps_every_provider_hit() {
+    async fn identify_keeps_every_provider_hit_in_registration_order() {
         let path =
             std::env::temp_dir().join(format!("dmcl-content-identify-{}", std::process::id()));
         std::fs::write(&path, b"mod bytes").unwrap();
 
-        let providers = Providers::new(vec![
+        let providers = Providers::from_provider_entries(vec![
             (
                 ProviderId::Modrinth,
-                Arc::new(Fake::new(ProviderId::Modrinth, HashKind::Sha1, "md")),
+                Arc::new(Fake::new(ProviderId::Modrinth, "md")),
             ),
             (
                 ProviderId::CurseForge,
-                Arc::new(Fake::new(ProviderId::CurseForge, HashKind::Sha1, "cf")),
+                Arc::new(Fake::new(ProviderId::CurseForge, "cf")),
             ),
             (
                 ProviderId::CurseForge,
-                Arc::new(Fake::new(ProviderId::CurseForge, HashKind::Murmur2, "cf2")),
+                Arc::new(Fake::new(ProviderId::CurseForge, "cf2")),
             ),
         ]);
 
-        let files = [(path.clone(), "supplied-sha1".to_string())];
-        let found = providers.identify(&files).await;
-        let projects: Vec<&str> = found
+        let found = providers
+            .identify(
+                &[
+                    ProviderId::Modrinth,
+                    ProviderId::CurseForge,
+                    ProviderId::CurseForge,
+                ],
+                std::slice::from_ref(&path),
+            )
+            .await;
+        let projects: Vec<&str> = found[&path]
             .iter()
-            .map(|file| file.version.project.id.as_str())
+            .map(|version| version.project.id.as_str())
             .collect();
         assert_eq!(projects, ["md", "cf", "cf2"]);
-        assert!(found.iter().all(|file| file.path == path));
 
         let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]
-    async fn search_keeps_registration_order_and_isolates_failures() {
-        let providers = Providers::new(vec![
+    async fn identify_only_queries_selected_providers() {
+        let path =
+            std::env::temp_dir().join(format!("dmcl-content-identify-for-{}", std::process::id()));
+        std::fs::write(&path, b"mod bytes").unwrap();
+        let providers = Providers::from_provider_entries(vec![
+            (
+                ProviderId::Modrinth,
+                Arc::new(Fake::new(ProviderId::Modrinth, "md")),
+            ),
+            (
+                ProviderId::CurseForge,
+                Arc::new(Fake::new(ProviderId::CurseForge, "cf")),
+            ),
+        ]);
+
+        let found = providers
+            .identify(&[ProviderId::Modrinth], std::slice::from_ref(&path))
+            .await;
+        assert_eq!(found[&path].len(), 1);
+        assert_eq!(found[&path][0].project.id, "md");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn search_reports_failure_per_provider() {
+        let providers = Providers::from_provider_entries(vec![
             (
                 ProviderId::CurseForge,
                 Arc::new(Fake {
                     fail_search: true,
-                    ..Fake::new(ProviderId::CurseForge, HashKind::Murmur2, "cf")
+                    ..Fake::new(ProviderId::CurseForge, "cf")
                 }),
             ),
             (
                 ProviderId::Modrinth,
-                Arc::new(Fake::new(ProviderId::Modrinth, HashKind::Sha1, "md")),
+                Arc::new(Fake::new(ProviderId::Modrinth, "md")),
             ),
         ]);
         let query = SearchQuery {
@@ -601,27 +814,36 @@ mod tests {
             offset: 0,
             limit: 10,
         };
-        let results = providers.search(&query).await;
-        let ids: Vec<ProviderId> = results.iter().map(|(id, _)| *id).collect();
-        assert_eq!(ids, [ProviderId::CurseForge, ProviderId::Modrinth]);
-        assert!(results[0].1.is_err());
-        let page = results[1].1.as_ref().unwrap();
+        assert_eq!(
+            providers.ids(),
+            [ProviderId::CurseForge, ProviderId::Modrinth]
+        );
+        assert!(
+            providers
+                .search(ProviderId::CurseForge, &query)
+                .await
+                .is_err()
+        );
+        let page = providers
+            .search(ProviderId::Modrinth, &query)
+            .await
+            .unwrap();
         assert_eq!(page.items[0].project.id, "md");
     }
 
     #[tokio::test]
     async fn projects_merges_sources_and_skips_failed_source() {
-        let providers = Providers::new(vec![
+        let providers = Providers::from_provider_entries(vec![
             (
                 ProviderId::CurseForge,
                 Arc::new(Fake {
                     fail_projects: true,
-                    ..Fake::new(ProviderId::CurseForge, HashKind::Murmur2, "cf")
+                    ..Fake::new(ProviderId::CurseForge, "cf")
                 }),
             ),
             (
                 ProviderId::Modrinth,
-                Arc::new(Fake::new(ProviderId::Modrinth, HashKind::Sha1, "md")),
+                Arc::new(Fake::new(ProviderId::Modrinth, "md")),
             ),
         ]);
         let refs = vec![

@@ -2,28 +2,27 @@
 //!
 //! 模组、资源包、光影共用这一个页面，由 [`ContentType`] 决定目录、文件后缀和文案。
 //! 载入时扫描本地文件、按哈希识别版本并批量取项目摘要，列表出现时名称、描述和版本已经
-//! 就绪；图标在行进入视口附近后分块下载。内容目录由 [`crate::gui::gtk4::watch`]
+//! 就绪；图标在行进入视口附近后分块下载。内容目录由 `dmcl_watch`
 //! 监听，增删文件后自动重扫；分类显示时才扫描，jar 解析、图标解码和在线请求都在后台进行，
 //! 避免阻塞主线程。每行右侧提供禁用 / 启用开关，点击行打开详情对话框，展示图标、名称、版本、
 //! 各平台项目页链接与升级入口（无法在线识别的内容不显示升级）；顶部可一次检查并升级全部
 //! 可升级内容。关闭版本隔离时只管理共享的根目录，页面顶部提示未开启，开启后可使用完整功能。
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dmcl_content::provider::curseforge::effective_api_key;
 use dmcl_content::{
-    ContentType, IdentifiedVersion, InstalledContent, InstalledIndex, LocalContent, ProjectRef,
-    ProjectSummary, ProviderId, Providers, UpgradeCandidate, UpgradeCheck, UpgradePlan, local,
+    ContentType, IdentifiedVersion, InstalledContent, LocalContent, ProjectRef, ProjectSummary,
+    ProviderId, Providers, UpgradeCandidate, UpgradeCheck, UpgradePlan, effective_api_key,
+    invalidate_content_paths,
 };
 use dmcl_game::VersionRef;
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mirror::Source;
-use notify::Event;
-use notify::event::{EventKind, ModifyKind};
+use dmcl_watch::{Event, WatchSpec, WatchTarget, Watcher};
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
@@ -34,8 +33,8 @@ use crate::config::Config;
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::download::content::{
     content_icon_name, content_install_label, content_kind_label, content_providers, download_task,
+    event_changes_content,
 };
-use crate::gui::gtk4::watch::{DirWatcher, WatchPolicy, nearest_existing};
 use crate::gui::gtk4::widgets::content_list::{
     ContentAction, ContentList, ContentListEntry, ContentListInit, ContentListItem, ContentListMsg,
     ContentListOut,
@@ -58,7 +57,7 @@ pub(crate) struct ContentInit {
     pub page_toast: PageToast,
 }
 
-/// 一类内容的展示与文件规则，由调用方传入。
+/// 一类内容的展示文案，由调用方传入；文件过滤规则由 `kind` 决定。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ContentSpec {
     pub kind: ContentType,
@@ -67,20 +66,13 @@ pub(crate) struct ContentSpec {
     /// 分组标题下的说明文字。
     pub description: &'static str,
     pub empty_title: &'static str,
-    /// 认作该类内容的扩展名（不含点）。
-    pub extensions: &'static [&'static str],
-    /// 目录本身也可以是一类内容（资源包 / 光影可以是未打包目录）。
-    pub directories: bool,
 }
 
 /// 内容管理页发给实例设置页的动作。
 #[derive(Debug)]
 pub(crate) enum ContentOut {
-    /// 打开该类内容的下载页；`game_dir` 是当前生效的游戏目录。
-    Download {
-        game_dir: PathBuf,
-        kind: ContentType,
-    },
+    /// 打开该类内容的下载页。
+    Download { kind: ContentType },
 }
 
 /// 「内容管理」分类收到的消息。
@@ -113,7 +105,7 @@ pub(crate) enum ContentMsg {
     /// 详情对话框的静默更新检查完成，结果供点击升级时复用。
     DetailUpdate {
         path: PathBuf,
-        update: AvailableUpdate,
+        update: Box<AvailableUpdate>,
     },
     /// 禁用 / 启用文件重命名完成。
     Toggled {
@@ -147,8 +139,6 @@ pub(crate) enum ContentMsg {
 pub(crate) struct Rows {
     items: Vec<ContentListEntry>,
     infos: Vec<RowInfo>,
-    installed: InstalledIndex,
-    cache: ContentCache,
 }
 
 /// 一行的本地文件信息，供详情展示、禁用 / 启用与升级使用。
@@ -185,84 +175,6 @@ struct DetailState {
     _update_check: Option<TaskGuard>,
 }
 
-/// 跨重扫保留的在线结果：内容识别按 SHA1 缓存，项目摘要按项目缓存。
-#[derive(Debug, Clone, Default)]
-struct ContentCache {
-    identifications: HashMap<String, Vec<IdentifiedVersion>>,
-    summaries: HashMap<ProjectRef, ProjectSummary>,
-}
-
-impl ContentCache {
-    /// 只给缓存里没有的新哈希请求在线识别；同一哈希的多个文件只请求一次。
-    fn pending_identifications(&self, contents: &[LocalContent]) -> Vec<(PathBuf, String)> {
-        let mut pending: Vec<(PathBuf, String)> = Vec::new();
-        let mut seen = HashSet::new();
-        for content in contents {
-            if content.sha1.is_empty()
-                || self.identifications.contains_key(&content.sha1)
-                || !seen.insert(content.sha1.clone())
-            {
-                continue;
-            }
-            pending.push((content.path.clone(), content.sha1.clone()));
-        }
-        pending
-    }
-
-    async fn identify(&mut self, providers: &Providers, pending: Vec<(PathBuf, String)>) {
-        if pending.is_empty() {
-            return;
-        }
-        let mut by_path: HashMap<PathBuf, Vec<IdentifiedVersion>> = HashMap::new();
-        for file in providers.identify(&pending).await {
-            by_path.entry(file.path).or_default().push(file.version);
-        }
-        for (path, sha1) in pending {
-            let identified = by_path.remove(&path).unwrap_or_default();
-            self.identifications.insert(sha1, identified);
-        }
-    }
-
-    /// 只请求缓存里还没有的项目摘要。
-    fn missing_projects(&self, installed: &[InstalledContent]) -> Vec<ProjectRef> {
-        let mut missing = Vec::new();
-        for item in installed {
-            for version in &item.identified {
-                if !self.summaries.contains_key(&version.project)
-                    && !missing.contains(&version.project)
-                {
-                    missing.push(version.project.clone());
-                }
-            }
-        }
-        missing
-    }
-
-    async fn fetch_summaries(&mut self, providers: &Providers, installed: &[InstalledContent]) {
-        let missing = self.missing_projects(installed);
-        if missing.is_empty() {
-            return;
-        }
-        self.summaries.extend(providers.projects(&missing).await);
-    }
-
-    fn installed_summaries(
-        &self,
-        installed: &[InstalledContent],
-    ) -> HashMap<ProjectRef, ProjectSummary> {
-        let mut out = HashMap::new();
-        for item in installed {
-            for version in &item.identified {
-                if let Some(summary) = self.summaries.get(&version.project) {
-                    out.entry(version.project.clone())
-                        .or_insert_with(|| summary.clone());
-                }
-            }
-        }
-        out
-    }
-}
-
 /// 一次检查更新覆盖的范围。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UpgradeScope {
@@ -293,10 +205,6 @@ pub(crate) struct ContentPage {
     upgrade_all_button: gtk::Button,
     refresh_indicator: gtk::Box,
     rows: Vec<RowInfo>,
-    /// 最近一次扫描得到的已装内容索引，升级规划复用它避免重新扫描。
-    installed: InstalledIndex,
-    /// 上次扫描得到的在线识别与项目摘要，重扫时只补新增内容。
-    cache: ContentCache,
     has_items: bool,
     /// 页面当前是否显示；隐藏时忽略后台触发的重扫。
     visible: bool,
@@ -420,7 +328,7 @@ impl SimpleComponent for ContentPage {
             let config = config.read();
             let source = config.download_source();
             let curseforge_api_key = config.download.curseforge_api_key().map(str::to_owned);
-            let (providers, _) = content_providers(&source, curseforge_api_key.as_deref());
+            let providers = content_providers(&source, curseforge_api_key.as_deref());
             (source, providers)
         };
 
@@ -517,8 +425,6 @@ impl SimpleComponent for ContentPage {
             upgrade_all_button,
             refresh_indicator,
             rows: Vec::new(),
-            installed: InstalledIndex::default(),
-            cache: ContentCache::default(),
             has_items: false,
             visible: false,
             loading: true,
@@ -557,7 +463,6 @@ impl SimpleComponent for ContentPage {
         match message {
             ContentMsg::Download => {
                 let _ = sender.output(ContentOut::Download {
-                    game_dir: self.game_dir.clone(),
                     kind: self.spec.kind,
                 });
             }
@@ -648,7 +553,7 @@ impl SimpleComponent for ContentPage {
                 if let Some(detail) = self.detail_dialog.as_mut()
                     && detail.path == path
                 {
-                    detail.update = Some(update);
+                    detail.update = Some(*update);
                 }
             }
             ContentMsg::Toggled {
@@ -747,13 +652,13 @@ impl ContentPage {
         let game_dir = self.game_dir.clone();
         let spec = self.spec;
         let providers = Arc::clone(&self.providers);
-        let mut cache = self.cache.clone();
         let sender = sender.clone();
 
         let task = relm4::spawn(async move {
             // 哈希识别和项目摘要在载入阶段一次取完；列表出现时名称、描述和版本已是最终值，
-            // 只有图标随后按可视范围补。重扫时缓存命中旧文件，只请求新增或变更的内容。
-            let contents = match local::scan(&game_dir, spec.kind).await {
+            // 只有图标随后按可视范围补。重复请求由 `dmcl-content` 的响应缓存复用。
+            let content_dir = game_dir.join(spec.kind.dir());
+            let contents = match LocalContent::scan(&content_dir, spec.kind).await {
                 Ok(contents) => contents,
                 Err(err) => {
                     let _ = sender.input_sender().send(ContentMsg::Loaded {
@@ -763,19 +668,19 @@ impl ContentPage {
                     return;
                 }
             };
-            let pending = cache.pending_identifications(&contents);
-            cache.identify(&providers, pending).await;
+            let paths: Vec<PathBuf> = contents
+                .iter()
+                .filter(|content| !content.sha1.is_empty())
+                .map(|content| content.path.clone())
+                .collect();
+            let mut identified = providers.identify(&providers.ids(), &paths).await;
             let installed: Vec<InstalledContent> = contents
                 .into_iter()
                 .map(|content| {
                     let identified = if content.sha1.is_empty() {
                         Vec::new()
                     } else {
-                        cache
-                            .identifications
-                            .get(&content.sha1)
-                            .cloned()
-                            .unwrap_or_default()
+                        identified.remove(&content.path).unwrap_or_default()
                     };
                     InstalledContent {
                         content,
@@ -783,9 +688,15 @@ impl ContentPage {
                     }
                 })
                 .collect();
-            cache.fetch_summaries(&providers, &installed).await;
-            let summaries = cache.installed_summaries(&installed);
-            let installed_index = InstalledIndex::from_scanned(&installed, &summaries);
+            let mut missing_projects = Vec::new();
+            for item in &installed {
+                for version in &item.identified {
+                    if !missing_projects.contains(&version.project) {
+                        missing_projects.push(version.project.clone());
+                    }
+                }
+            }
+            let summaries = providers.projects(&missing_projects).await;
 
             let mut entries = Vec::with_capacity(installed.len());
             let mut infos = Vec::with_capacity(installed.len());
@@ -813,12 +724,9 @@ impl ContentPage {
                 entries.push(entry);
             }
 
-            let result = decode_entries(entries).await.map(|items| Rows {
-                items,
-                infos,
-                installed: installed_index,
-                cache,
-            });
+            let result = decode_entries(entries)
+                .await
+                .map(|items| Rows { items, infos });
             let _ = sender
                 .input_sender()
                 .send(ContentMsg::Loaded { generation, result });
@@ -827,16 +735,9 @@ impl ContentPage {
     }
 
     fn apply_rows(&mut self, rows: Rows) {
-        let Rows {
-            items,
-            infos,
-            installed,
-            cache,
-        } = rows;
+        let Rows { items, infos } = rows;
         self.has_items = !items.is_empty();
         self.rows = infos;
-        self.installed = installed;
-        self.cache = cache;
         let _ = self.list.sender().send(ContentListMsg::SetItems(items));
     }
 
@@ -957,7 +858,7 @@ impl ContentPage {
                     let text = format!("{} → {}", update.current_version, update.new_version);
                     let _ = page_input.send(ContentMsg::DetailUpdate {
                         path: check_path,
-                        update,
+                        update: Box::new(update),
                     });
                     let _ = detail_input.send(ContentDetailMsg::UpdateFound(text));
                 }
@@ -1096,12 +997,10 @@ impl ContentPage {
         let kind = self.spec.kind;
         let install_dir = self.game_dir.join(kind.dir());
         let concurrency = self.config.read().download.max_connections.max(1);
-        let installed = self.installed.clone();
         let graph = match upgrade::check_upgrades_task(upgrade::CheckUpgradesInit {
             providers: Arc::clone(&self.providers),
             kind,
             install_dir,
-            installed,
             candidates,
             reference: VersionRef::new(self.root_path.clone(), self.name.clone()),
             task_name: task_name.clone(),
@@ -1215,7 +1114,12 @@ impl ContentPage {
         let game = self.config.read().game_files_options(self.source.clone());
         let count = plan.roots.len();
         let task_name = format!("升级 {count} 个{}", content_kind_label(self.spec.kind));
-        let graph = match download_task(game, items, task_name.clone()) {
+        let graph = match download_task(
+            game,
+            items,
+            VersionRef::new(self.root_path.clone(), self.name.clone()),
+            task_name.clone(),
+        ) {
             Ok(graph) => graph,
             Err(err) => {
                 self.shell
@@ -1639,13 +1543,13 @@ struct ContentWatch {
     spec: ContentSpec,
 }
 
-impl WatchPolicy for ContentWatch {
-    fn dirs(&self) -> BTreeSet<PathBuf> {
-        nearest_existing(&self.dir).into_iter().collect()
+impl WatchSpec for ContentWatch {
+    fn targets(&self) -> Vec<WatchTarget> {
+        vec![WatchTarget::directory(self.dir.clone())]
     }
 
     fn accepts(&self, event: &Event) -> bool {
-        event_changes_content(event, &self.dir, self.spec)
+        event_changes_content(event, &self.dir, self.spec.kind)
     }
 }
 
@@ -1659,67 +1563,21 @@ async fn watch_content(
         dir: content_dir,
         spec,
     };
-    let mut watcher = match DirWatcher::new(RELOAD_DELAY, policy) {
+    let mut watcher = match Watcher::new(RELOAD_DELAY, policy) {
         Ok(watcher) => watcher,
         Err(_) => return,
     };
 
     loop {
         match watcher.next_change().await {
-            Ok(()) => {
+            Ok(paths) => {
+                invalidate_content_paths(&paths);
                 if sender.input_sender().send(ContentMsg::Reload).is_err() {
                     break;
                 }
             }
             Err(_) => return,
         }
-    }
-}
-
-/// 只关心内容目录本身及其直接子项里的内容文件：增删、重命名或整体重写。
-/// 下载过程中的 `.part` 等临时文件不会触发重扫。
-fn event_changes_content(event: &Event, content_dir: &Path, spec: ContentSpec) -> bool {
-    let touches_content = event.paths.iter().any(|path| {
-        path == content_dir
-            || (path.parent() == Some(content_dir)
-                && path
-                    .file_name()
-                    .is_some_and(|name| is_content_entry_name(&name.to_string_lossy(), spec)))
-    });
-    if !touches_content {
-        return false;
-    }
-    matches!(
-        event.kind,
-        EventKind::Any
-            | EventKind::Other
-            | EventKind::Create(_)
-            | EventKind::Remove(_)
-            | EventKind::Modify(
-                ModifyKind::Any | ModifyKind::Name(_) | ModifyKind::Data(_) | ModifyKind::Other
-            )
-    )
-}
-
-/// 扩展名和停用后缀与 `dmcl-content` 的扫描规则一致。
-fn is_content_file_name(name: &str, spec: ContentSpec) -> bool {
-    let name = name.strip_suffix(".disabled").unwrap_or(name);
-    Path::new(name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            spec.extensions
-                .iter()
-                .any(|wanted| extension.eq_ignore_ascii_case(wanted))
-        })
-}
-
-/// 目录包在删除事件里已经看不到目录本身，无法只靠扩展名区分，因此这类内容只排除临时文件。
-fn is_content_entry_name(name: &str, spec: ContentSpec) -> bool {
-    if spec.directories {
-        !name.starts_with('.') && !name.ends_with(".part") && !name.ends_with(".tmp")
-    } else {
-        is_content_file_name(name, spec)
     }
 }
 
@@ -1757,17 +1615,6 @@ mod tests {
 
     fn content(entries: Vec<LocalEntry>) -> LocalContent {
         content_at("/mods/example.jar", entries)
-    }
-
-    fn spec() -> ContentSpec {
-        ContentSpec {
-            kind: ContentType::Mod,
-            title: "已安装的模组",
-            description: "管理实例已安装的模组。",
-            empty_title: "没有安装模组",
-            extensions: &["jar"],
-            directories: false,
-        }
     }
 
     fn local_entry(content: &LocalContent) -> ContentEntry {
@@ -1887,12 +1734,6 @@ mod tests {
         assert_eq!(entry.description, "在线描述");
     }
 
-    fn content_with_hash(path: &str, sha1: &str) -> LocalContent {
-        let mut content = content_at(path, Vec::new());
-        content.sha1 = sha1.to_string();
-        content
-    }
-
     fn identified(project: &ProjectRef, version: &str) -> IdentifiedVersion {
         IdentifiedVersion {
             project: project.clone(),
@@ -1980,109 +1821,5 @@ mod tests {
                 url: "https://www.curseforge.com/minecraft/mc-mods/project".to_string(),
             }]
         );
-    }
-
-    #[test]
-    fn cache_only_identifies_new_hashes() {
-        let mut cache = ContentCache::default();
-        cache.identifications.insert("aa".to_string(), Vec::new());
-        let contents = vec![
-            content_with_hash("/mods/a.jar", "aa"),
-            content_with_hash("/mods/b.jar", "bb"),
-            content_with_hash("/mods/c.jar", "bb"),
-            content_with_hash("/mods/dir.zip", ""),
-        ];
-
-        assert_eq!(
-            cache.pending_identifications(&contents),
-            vec![(PathBuf::from("/mods/b.jar"), "bb".to_string())]
-        );
-    }
-
-    #[test]
-    fn cache_only_fetches_missing_project_summaries() {
-        let cached = ProjectRef::new(ProviderId::Modrinth, "cached");
-        let new = ProjectRef::new(ProviderId::CurseForge, "42");
-        let mut cache = ContentCache::default();
-        cache.summaries.insert(
-            cached.clone(),
-            ProjectSummary {
-                project: cached.clone(),
-                slug: "cached".to_string(),
-                page_url: String::new(),
-                name: "Cached".to_string(),
-                description: String::new(),
-                categories: Vec::new(),
-                loaders: Vec::new(),
-                icon_url: None,
-                kind: ContentType::Mod,
-                downloads: 1,
-            },
-        );
-        let installed = vec![
-            InstalledContent {
-                content: content_with_hash("/mods/a.jar", "aa"),
-                identified: vec![identified(&cached, "1.0.0")],
-            },
-            InstalledContent {
-                content: content_with_hash("/mods/b.jar", "bb"),
-                identified: vec![identified(&new, "2.0.0")],
-            },
-            InstalledContent {
-                content: content_with_hash("/mods/c.jar", "cc"),
-                identified: vec![identified(&new, "2.0.0")],
-            },
-        ];
-
-        assert_eq!(cache.missing_projects(&installed), vec![new]);
-        let summaries = cache.installed_summaries(&installed);
-        assert_eq!(summaries.len(), 1);
-        assert!(summaries.contains_key(&cached));
-    }
-
-    #[test]
-    fn watcher_only_cares_about_content_entries() {
-        use notify::EventKind;
-        use notify::event::CreateKind;
-
-        let mods = Path::new("/game/mods");
-        let created = Event::new(EventKind::Create(CreateKind::File))
-            .add_path(PathBuf::from("/game/mods/example.jar"));
-        let nested = Event::new(EventKind::Create(CreateKind::File))
-            .add_path(PathBuf::from("/game/mods/extra/example.jar"));
-        let accessed = Event::new(EventKind::Access(notify::event::AccessKind::Read))
-            .add_path(PathBuf::from("/game/mods/example.jar"));
-        let unrelated = Event::new(EventKind::Create(CreateKind::File))
-            .add_path(PathBuf::from("/game/logs/latest.log"));
-        let partial = Event::new(EventKind::Create(CreateKind::File))
-            .add_path(PathBuf::from("/game/mods/example.jar.part"));
-        let content_dir =
-            Event::new(EventKind::Create(CreateKind::Folder)).add_path(PathBuf::from("/game/mods"));
-
-        assert!(event_changes_content(&created, mods, spec()));
-        assert!(event_changes_content(&content_dir, mods, spec()));
-        assert!(!event_changes_content(&nested, mods, spec()));
-        assert!(!event_changes_content(&accessed, mods, spec()));
-        assert!(!event_changes_content(&unrelated, mods, spec()));
-        assert!(!event_changes_content(&partial, mods, spec()));
-
-        let packs = Path::new("/game/resourcepacks");
-        let pack = Event::new(EventKind::Create(CreateKind::File))
-            .add_path(PathBuf::from("/game/resourcepacks/pack.zip"));
-        let pack_spec = ContentSpec {
-            kind: ContentType::ResourcePack,
-            title: "已安装的资源包",
-            description: "管理实例已安装的资源包。",
-            empty_title: "没有安装资源包",
-            extensions: &["zip"],
-            directories: true,
-        };
-        let pack_dir = Event::new(EventKind::Create(CreateKind::Folder))
-            .add_path(PathBuf::from("/game/resourcepacks/My.Pack"));
-        let partial_pack = Event::new(EventKind::Create(CreateKind::File))
-            .add_path(PathBuf::from("/game/resourcepacks/pack.zip.part"));
-        assert!(event_changes_content(&pack, packs, pack_spec));
-        assert!(event_changes_content(&pack_dir, packs, pack_spec));
-        assert!(!event_changes_content(&partial_pack, packs, pack_spec));
     }
 }

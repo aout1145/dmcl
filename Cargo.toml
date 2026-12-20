@@ -11,6 +11,7 @@
 #   dmcl-launch    java selection, command line generation, game monitor
 #   dmcl-crash-analysis  crash cause analysis from game logs (no MC knowledge)
 #   dmcl-content   content scan, providers, dependency resolution, install plans
+#   dmcl-watch     cross-platform filesystem watching wrapper
 #   dmcl           the application: config + cli + gui (GTK4, feature-gated)
 #
 # Nothing but `dmcl` itself knows about the config file: every other crate is
@@ -32,6 +33,7 @@ members = [
     "crates/dmcl-launch",
     "crates/dmcl-crash-analysis",
     "crates/dmcl-content",
+    "crates/dmcl-watch",
 ]
 
 [workspace.lints.clippy]
@@ -63,6 +65,7 @@ dmcl-account = { path = "crates/dmcl-account", version = "0.0.1" }
 dmcl-launch = { path = "crates/dmcl-launch", version = "0.0.1" }
 dmcl-crash-analysis = { path = "crates/dmcl-crash-analysis", version = "0.0.1" }
 dmcl-content = { path = "crates/dmcl-content", version = "0.0.1" }
+dmcl-watch = { path = "crates/dmcl-watch", version = "0.0.1" }
 
 # external
 tokio = { version = "1", features = ["full"] }

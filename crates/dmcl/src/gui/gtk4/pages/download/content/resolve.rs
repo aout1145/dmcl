@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use dmcl_content::{
-    Channel, ContentType, ProjectSummary, ProjectVersion, ProviderId, Providers, Relation,
-    ResolvedContent, VersionSummary, add_with_dependencies, is_compatible,
+    Channel, ContentContext, ContentType, ProjectSummary, ProjectVersion, ProviderId, Providers,
+    Relation, ResolvedContent, Resolver, VersionSummary, invalidate_content_paths,
 };
 use dmcl_download::{Checksum, DownloadItem};
-use dmcl_game::GameFilesOptions;
+use dmcl_game::{GameFilesOptions, InstanceLock, VersionRef, lock_instance_task};
 use dmcl_task::{TaskGraph, TaskGraphBuilder, task_fn};
 
 /// 把待下载项转成下载层条目；目标文件必须落在 `install_dir` 下。
@@ -30,7 +30,7 @@ pub(crate) fn download_items(
         let name = safe_file_name(&file.filename)
             .with_context(|| format!("{} 的文件名不合法", item.summary.name))?;
         let save_to = install_dir.join(name);
-        if !paths.insert(save_to.clone()) {
+        if !paths.insert(path_key(&save_to)) {
             bail!(
                 "待下载列表里有多个文件会保存到同一路径：{}",
                 save_to.display()
@@ -82,6 +82,19 @@ pub(crate) fn download_item(
     Ok(download)
 }
 
+/// 目标路径查重键：Windows / macOS 文件系统大小写通常不敏感。
+fn path_key(path: &Path) -> String {
+    let key = path.to_string_lossy().into_owned();
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        key.to_lowercase()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        key
+    }
+}
+
 fn safe_file_name(filename: &str) -> Result<&str> {
     let path = Path::new(filename);
     let mut components = path.components();
@@ -93,28 +106,68 @@ fn safe_file_name(filename: &str) -> Result<&str> {
     }
 }
 
+/// 下载任务离开作用域时失效全部目标路径，覆盖成功、失败与取消。
+struct InvalidatePaths(Vec<PathBuf>);
+
+impl InvalidatePaths {
+    fn from_items(items: &[DownloadItem]) -> Self {
+        Self(items.iter().map(|item| item.save_to.clone()).collect())
+    }
+}
+
+impl Drop for InvalidatePaths {
+    fn drop(&mut self) {
+        invalidate_content_paths(&self.0);
+    }
+}
+
+async fn wait_downloads(
+    handles: Vec<dmcl_task::DynamicHandle<()>>,
+    _paths: InvalidatePaths,
+) -> Result<()> {
+    let mut failure = None;
+    for handle in handles {
+        if let Err(err) = handle.wait().await {
+            failure.get_or_insert(err);
+        }
+    }
+    if let Some(err) = failure {
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn lock_instance_step(
+    builder: &mut TaskGraphBuilder,
+    reference: VersionRef,
+) -> dmcl_task::Handle<InstanceLock> {
+    let step = builder.step("锁定实例");
+    builder.add(step, "锁定实例", (), lock_instance_task(reference))
+}
+
 /// 构造内容下载任务图。
 pub(crate) fn download_task(
     game: GameFilesOptions,
     items: Vec<DownloadItem>,
+    reference: VersionRef,
     name: String,
 ) -> Result<TaskGraph<()>> {
     let mut builder = TaskGraphBuilder::new(name);
+    let lock = lock_instance_step(&mut builder, reference);
     let step = builder.step("下载内容");
     let downloads = game.download_context(builder.progress());
     let done = builder.add(
         step,
         "下载内容文件",
-        (),
-        task_fn(move |_unit: (), ctx| {
+        lock,
+        task_fn(move |lock: Arc<InstanceLock>, ctx| {
             let downloads = downloads.clone();
             let items = items.clone();
             async move {
+                let _lock = lock;
+                let paths = InvalidatePaths::from_items(&items);
                 let handles = downloads.prepare(&ctx, ctx.step(), items).await?;
-                for handle in handles {
-                    handle.wait().await?;
-                }
-                Ok(())
+                wait_downloads(handles, paths).await
             }
         }),
     );
@@ -128,6 +181,7 @@ pub(crate) struct ResolveDownloadInit {
     pub providers: Arc<Providers>,
     pub kind: ContentType,
     pub install_dir: PathBuf,
+    pub reference: VersionRef,
     pub game_version: Option<String>,
     pub loader: Option<String>,
     pub summary: ProjectSummary,
@@ -140,12 +194,18 @@ pub(crate) struct ResolveDownloadInit {
     pub name: String,
 }
 
+struct ResolvedDownload {
+    selected: Vec<ResolvedContent>,
+    _lock: Arc<InstanceLock>,
+}
+
 /// 构造包含依赖解析与文件下载的完整任务图。
 pub(crate) fn resolve_download_task(init: ResolveDownloadInit) -> Result<TaskGraph<()>> {
     let ResolveDownloadInit {
         providers,
         kind,
         install_dir,
+        reference,
         game_version,
         loader,
         summary,
@@ -158,14 +218,15 @@ pub(crate) fn resolve_download_task(init: ResolveDownloadInit) -> Result<TaskGra
         name,
     } = init;
     let mut builder = TaskGraphBuilder::new(name);
+    let lock = lock_instance_step(&mut builder, reference);
     let resolve_step = builder.step("解析依赖");
     let download_step = builder.step("下载内容");
     let resolve_install_dir = install_dir.clone();
     let resolved = builder.add(
         resolve_step,
         "解析依赖",
-        (),
-        task_fn(move |_unit: (), ctx| {
+        lock,
+        task_fn(move |lock: Arc<InstanceLock>, ctx| {
             let install_dir = resolve_install_dir.clone();
             let providers = Arc::clone(&providers);
             let game_version = game_version.clone();
@@ -176,22 +237,21 @@ pub(crate) fn resolve_download_task(init: ResolveDownloadInit) -> Result<TaskGra
             async move {
                 ctx.check_cancelled()?;
                 let mut selected = Vec::new();
-                let _ = add_with_dependencies(
-                    &providers,
+                let context = ContentContext {
+                    providers: &providers,
                     kind,
-                    &install_dir,
-                    None,
-                    game_version.as_deref(),
-                    loader.as_deref(),
-                    &mut selected,
-                    summary,
-                    version,
-                    &optional,
-                    concurrency,
-                )
-                .await?;
+                    install_dir: &install_dir,
+                    game_version: game_version.as_deref(),
+                    loader: loader.as_deref(),
+                };
+                Resolver::new(context, concurrency)
+                    .add(&mut selected, summary, version, &optional)
+                    .await?;
                 ctx.check_cancelled()?;
-                Ok(selected)
+                Ok(ResolvedDownload {
+                    selected,
+                    _lock: lock,
+                })
             }
         }),
     );
@@ -200,23 +260,22 @@ pub(crate) fn resolve_download_task(init: ResolveDownloadInit) -> Result<TaskGra
         download_step,
         "下载内容文件",
         resolved,
-        task_fn(move |resolved: Arc<Vec<ResolvedContent>>, ctx| {
+        task_fn(move |resolved: Arc<ResolvedDownload>, ctx| {
             let downloads = downloads.clone();
             let install_dir = install_dir.clone();
             let source = source.clone();
             let curseforge_api_key = curseforge_api_key.clone();
             async move {
+                let _lock = Arc::clone(&resolved._lock);
                 let items = download_items(
-                    resolved.as_slice(),
+                    resolved.selected.as_slice(),
                     &install_dir,
                     &source,
                     curseforge_api_key.as_deref(),
                 )?;
+                let paths = InvalidatePaths::from_items(&items);
                 let handles = downloads.prepare(&ctx, ctx.step(), items).await?;
-                for handle in handles {
-                    handle.wait().await?;
-                }
-                Ok(())
+                wait_downloads(handles, paths).await
             }
         }),
     );
@@ -297,7 +356,7 @@ pub(crate) fn recommend<'a>(
 ) -> Vec<&'a VersionSummary> {
     let compatible: Vec<&VersionSummary> = versions
         .iter()
-        .filter(|version| is_compatible(version, game_version, loader))
+        .filter(|version| version.is_compatible(game_version, loader))
         .collect();
     let latest = |channel: Channel| {
         compatible
@@ -323,7 +382,7 @@ pub(crate) fn recommend<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dmcl_content::model::ProjectRef;
+    use dmcl_content::ProjectRef;
     use dmcl_content::{ContentType, LoaderTag, PackageFile, ProjectSummary, ProviderId};
     use time::OffsetDateTime;
 

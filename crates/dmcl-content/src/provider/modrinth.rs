@@ -3,23 +3,24 @@
 //! 只暴露统一的 [`Provider`] 语义；分页、facet 语法、版本级依赖的归一都在这里完成。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use dmcl_mirror::{RequestOptions, Source};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::{
-    Category, HashMatch, LatestChannelPicker, Provider, SearchPage, SearchQuery, VersionFilter,
-    dedup, encode_component, json_array, non_empty_version,
+    Category, Identifier, LatestChannelPicker, Provider, ProviderOptions, SearchPage, SearchQuery,
+    VersionFilter, dedup, encode_component, fetch_cached, fetch_json, json_array,
+    non_empty_version, remember_response,
 };
 use crate::model::{
-    Channel, ContentType, HashKind, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef,
-    ProjectSummary, ProjectVersion, ProviderId, Relation, RelationKind, SortTag, VersionSummary,
+    Channel, ContentType, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef, ProjectSummary,
+    ProjectVersion, ProviderId, Relation, RelationKind, SortTag, VersionSummary,
 };
 
 const BASE: &str = "https://api.modrinth.com/v2";
@@ -33,19 +34,13 @@ const SORTS: [(&str, &str); 4] = [
     ("newest", "最新发布"),
 ];
 
-pub struct Modrinth {
+pub(crate) struct Modrinth {
     source: Source,
-    /// `latest_version` 为每个项目保留最近选中的 `(版本 id, 原始版本)`；紧随其后的
-    /// `version` 直接复用，避免再次请求详情，同时不会无限累积旧版本。
-    latest_versions: Mutex<HashMap<String, (String, WireVersion)>>,
 }
 
 impl Modrinth {
-    pub fn new(source: Source) -> Self {
-        Self {
-            source,
-            latest_versions: Mutex::new(HashMap::new()),
-        }
+    pub(crate) fn new(source: Source) -> Self {
+        Self { source }
     }
 
     async fn fetch_versions(
@@ -67,8 +62,9 @@ impl Modrinth {
             url.push('?');
             url.push_str(&params.join("&"));
         }
-        let mut versions: Vec<WireVersion> = self.source.fetch_json(&url).await?;
-        // 平台通常按发布时间从新到旧返回，但不做保证；本地再排一次，和 CurseForge 一致。
+        let mut versions: Vec<WireVersion> =
+            fetch_json(&self.source, &url, &RequestOptions::default()).await?;
+        // 平台通常按发布时间从新到旧返回，但不保证；本地再排一次，和 CurseForge 一致。
         versions.sort_by(|left, right| {
             right
                 .date_published
@@ -78,18 +74,33 @@ impl Modrinth {
         Ok(versions)
     }
 
-    fn take_cached_version(&self, project: &str, version_id: &str) -> Option<WireVersion> {
-        let mut cache = self
-            .latest_versions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let matches = cache
-            .get(project)
-            .is_some_and(|(cached_id, _)| cached_id == version_id);
-        if !matches {
-            return None;
-        }
-        cache.remove(project).map(|(_, wire)| wire)
+    async fn fetch_categories(&self, kind: ContentType) -> Result<Vec<Category>> {
+        let url = format!("{BASE}/tag/category");
+        let tags: Vec<WireCategory> =
+            fetch_json(&self.source, &url, &RequestOptions::default()).await?;
+        Ok(tags
+            .iter()
+            .filter(|tag| tag.project_type == project_type(kind))
+            .map(|tag| {
+                let name = category_name(&tag.name).unwrap_or(&tag.name).to_string();
+                Category::new(tag.name.clone(), name)
+            })
+            .collect())
+    }
+
+    async fn fetch_loaders(&self, kind: ContentType) -> Result<Vec<LoaderTag>> {
+        let url = format!("{BASE}/tag/loader");
+        let tags: Vec<WireLoader> =
+            fetch_json(&self.source, &url, &RequestOptions::default()).await?;
+        Ok(tags
+            .iter()
+            .filter(|tag| {
+                tag.supported_project_types
+                    .iter()
+                    .any(|value| value == project_type(kind))
+            })
+            .map(|tag| loader_tag(&tag.name))
+            .collect())
     }
 
     /// 用 `/v2/versions?ids=` 批量补出只有版本 id 的依赖所属项目。
@@ -102,14 +113,15 @@ impl Modrinth {
             "{BASE}/versions?ids={}",
             encode_component(&json_array(&ids))
         );
-        let versions: Vec<WireVersion> = self.source.fetch_json(&url).await?;
+        let versions: Vec<WireVersion> =
+            fetch_json(&self.source, &url, &RequestOptions::default()).await?;
         Ok(versions
-            .into_iter()
-            .map(|version| (version.id, version.project_id))
+            .iter()
+            .map(|version| (version.id.clone(), version.project_id.clone()))
             .collect())
     }
 
-    async fn relations(&self, dependencies: Vec<WireDependency>) -> Result<Vec<Relation>> {
+    async fn relations(&self, dependencies: &[WireDependency]) -> Result<Vec<Relation>> {
         let missing: BTreeSet<String> = dependencies
             .iter()
             .filter(|dependency| dependency.project_id.is_none())
@@ -118,25 +130,25 @@ impl Modrinth {
         let lookup = self.versions_by_id(&missing).await?;
 
         Ok(dependencies
-            .into_iter()
+            .iter()
             .filter_map(|dependency| {
                 let kind = relation_kind(&dependency.dependency_type)?;
                 let project_id = dependency
                     .project_id
-                    .or_else(|| lookup.get(dependency.version_id.as_ref()?).cloned())?;
+                    .clone()
+                    .or_else(|| Some(lookup.get(dependency.version_id.as_ref()?)?.clone()))?;
                 Some(Relation {
                     project: ProjectRef::new(ProviderId::Modrinth, project_id),
-                    version: dependency.version_id,
+                    version: dependency.version_id.clone(),
                     kind,
                 })
             })
             .collect())
     }
 
-    async fn convert_version(&self, mut wire: WireVersion) -> Result<ProjectVersion> {
-        let dependencies = std::mem::take(&mut wire.dependencies);
-        let relations = self.relations(dependencies).await?;
-        Ok(to_summary(&wire)?.with_relations(relations))
+    async fn convert_version(&self, wire: &WireVersion) -> Result<ProjectVersion> {
+        let relations = self.relations(&wire.dependencies).await?;
+        Ok(to_summary(wire)?.with_relations(relations))
     }
 }
 
@@ -211,11 +223,11 @@ fn loader_tag(id: &str) -> LoaderTag {
 }
 
 /// 识别只需要项目归属、版本 id 与版本号，不解析依赖、发布时间和文件列表。
-fn identified(wire: WireVersion) -> IdentifiedVersion {
+fn identified(wire: &WireVersion) -> IdentifiedVersion {
     IdentifiedVersion {
-        project: ProjectRef::new(ProviderId::Modrinth, wire.project_id),
-        id: wire.id,
-        version: non_empty_version(wire.version_number),
+        project: ProjectRef::new(ProviderId::Modrinth, wire.project_id.clone()),
+        id: wire.id.clone(),
+        version: non_empty_version(wire.version_number.clone()),
     }
 }
 
@@ -242,20 +254,15 @@ impl Provider for Modrinth {
             query.offset,
             query.limit.clamp(1, MAX_LIMIT),
         );
-        let fetched = self.source.fetch(&url, &RequestOptions::default()).await?;
+        let fetched = fetch_cached(&self.source, &url, &RequestOptions::default()).await?;
         let total = fetched
             .headers
             .get("x-total-hits")
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse().ok());
         let page: WireSearch = fetched.json()?;
-
         Ok(SearchPage {
-            items: page
-                .hits
-                .into_iter()
-                .filter_map(WireHit::into_summary)
-                .collect(),
+            items: page.hits.iter().filter_map(WireHit::to_summary).collect(),
             total,
         })
     }
@@ -264,17 +271,25 @@ impl Provider for Modrinth {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let url = format!("{BASE}/projects?ids={}", encode_component(&json_array(ids)));
-        let projects: Vec<WireProject> = self.source.fetch_json(&url).await?;
+        let mut ids = ids.to_vec();
+        ids.sort();
+        ids.dedup();
+        let url = format!(
+            "{BASE}/projects?ids={}",
+            encode_component(&json_array(&ids))
+        );
+        let projects: Vec<WireProject> =
+            fetch_json(&self.source, &url, &RequestOptions::default()).await?;
         Ok(projects
-            .into_iter()
-            .filter_map(WireProject::into_summary)
+            .iter()
+            .filter_map(WireProject::to_summary)
             .collect())
     }
 
     async fn game_versions(&self, project: &str) -> Result<Vec<String>> {
         let url = format!("{BASE}/project/{}", encode_component(project));
-        let project: WireProject = self.source.fetch_json(&url).await?;
+        let project: WireProject =
+            fetch_json(&self.source, &url, &RequestOptions::default()).await?;
         Ok(dedup(project.game_versions))
     }
 
@@ -282,7 +297,7 @@ impl Provider for Modrinth {
         let versions = self.fetch_versions(project, filter).await?;
         let limit = filter.limit.max(1) as usize;
         let mut out = Vec::with_capacity(versions.len().min(limit));
-        for version in &versions {
+        for version in versions.iter() {
             if filter
                 .channel
                 .is_some_and(|allowed| channel(&version.version_type) > allowed)
@@ -309,36 +324,38 @@ impl Provider for Modrinth {
             channel: None,
             limit: u32::MAX,
         };
+        let versions = self.fetch_versions(project, &filter).await?;
         let mut picker = LatestChannelPicker::default();
-        for version in self.fetch_versions(project, &filter).await? {
-            let summary = to_summary(&version)?;
-            picker.push(summary, version);
+        for (index, version) in versions.iter().enumerate() {
+            picker.push(to_summary(version)?, index);
         }
-        let Some((summary, wire)) = picker.finish() else {
+        let Some((summary, index)) = picker.finish() else {
             return Ok(None);
         };
-        self.latest_versions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(project.to_string(), (summary.id.clone(), wire));
+        let detail_url = format!(
+            "{BASE}/project/{}/version/{}",
+            encode_component(project),
+            encode_component(&summary.id)
+        );
+        remember_response(
+            &self.source,
+            &detail_url,
+            &RequestOptions::default(),
+            &versions[index],
+        )?;
         Ok(Some(summary))
     }
 
     async fn version(&self, project: &str, version_id: &str) -> Result<ProjectVersion> {
-        if let Some(wire) = self.take_cached_version(project, version_id) {
-            return self.convert_version(wire).await;
-        }
         let url = format!(
             "{BASE}/project/{}/version/{}",
             encode_component(project),
             encode_component(version_id)
         );
-        let version: WireVersion = self
-            .source
-            .fetch_json(&url)
+        let version: WireVersion = fetch_json(&self.source, &url, &RequestOptions::default())
             .await
             .with_context(|| format!("{project} 没有版本 {version_id}"))?;
-        self.convert_version(version).await
+        self.convert_version(&version).await
     }
 
     fn version_page_url(
@@ -360,66 +377,42 @@ impl Provider for Modrinth {
         ))
     }
 
-    async fn categories(&self, kind: ContentType) -> Result<Vec<Category>> {
-        let tags: Vec<WireCategory> = self
-            .source
-            .fetch_json(&format!("{BASE}/tag/category"))
-            .await?;
-        Ok(tags
-            .into_iter()
-            .filter(|tag| tag.project_type == project_type(kind))
-            .map(|tag| {
-                let name = category_name(&tag.name).unwrap_or(&tag.name).to_string();
-                Category::new(tag.name, name)
-            })
-            .collect())
+    async fn options(&self, kind: ContentType) -> Result<ProviderOptions> {
+        let (categories, loaders) =
+            tokio::join!(self.fetch_categories(kind), self.fetch_loaders(kind));
+        let categories = categories?;
+        Ok(ProviderOptions {
+            categories,
+            loaders: loaders.unwrap_or_default(),
+            sorts: SORTS
+                .iter()
+                .map(|(id, name)| SortTag::new(*id, *name))
+                .collect(),
+        })
     }
+}
 
-    async fn loaders(&self, kind: ContentType) -> Result<Vec<LoaderTag>> {
-        let tags: Vec<WireLoader> = self
-            .source
-            .fetch_json(&format!("{BASE}/tag/loader"))
-            .await?;
-        Ok(tags
-            .into_iter()
-            .filter(|tag| {
-                tag.supported_project_types
-                    .iter()
-                    .any(|value| value == project_type(kind))
-            })
-            .map(|tag| loader_tag(&tag.name))
-            .collect())
-    }
-
-    fn sorts(&self) -> Vec<SortTag> {
-        SORTS
-            .iter()
-            .map(|(id, name)| SortTag::new(*id, *name))
-            .collect()
-    }
-
-    fn hash_kind(&self) -> HashKind {
-        HashKind::Sha1
-    }
-
-    async fn identify(&self, hashes: &[String]) -> Result<Vec<HashMatch>> {
-        if hashes.is_empty() {
-            return Ok(Vec::new());
+#[async_trait]
+impl Identifier for Modrinth {
+    async fn identify(&self, paths: &[PathBuf]) -> Result<HashMap<PathBuf, IdentifiedVersion>> {
+        let hashed = crate::local::sha1_groups(paths).await;
+        if hashed.is_empty() {
+            return Ok(HashMap::new());
         }
+        let mut hashes: Vec<String> = hashed.keys().cloned().collect();
+        hashes.sort();
         let body = json!({ "hashes": hashes, "algorithm": "sha1" });
+        let url = format!("{BASE}/version_files");
         let request = RequestOptions::post_json(&body)?;
-        let fetched = self
-            .source
-            .fetch(&format!("{BASE}/version_files"), &request)
-            .await?;
-        let found: BTreeMap<String, WireVersion> = fetched.json()?;
-
-        let mut out = Vec::with_capacity(found.len());
-        for (hash, version) in found {
-            out.push(HashMatch {
-                hash,
-                version: identified(version),
-            });
+        let found: BTreeMap<String, WireVersion> = fetch_json(&self.source, &url, &request).await?;
+        let mut out = HashMap::new();
+        for (hash, version) in &found {
+            if let Some(paths) = hashed.get(hash) {
+                let version = identified(version);
+                for path in paths {
+                    out.insert(path.clone(), version.clone());
+                }
+            }
         }
         Ok(out)
     }
@@ -448,7 +441,7 @@ fn page_url(kind: ContentType, slug: &str) -> String {
 
 fn sort_index(sort: &str) -> Result<&'static str> {
     match sort {
-        "relevance" => Ok("relevance"),
+        "" | "relevance" => Ok("relevance"),
         "downloads" => Ok("downloads"),
         "updated" => Ok("updated"),
         "newest" => Ok("newest"),
@@ -567,19 +560,19 @@ struct WireHit {
 }
 
 impl WireHit {
-    fn into_summary(self) -> Option<ProjectSummary> {
+    fn to_summary(&self) -> Option<ProjectSummary> {
         let kind = content_type(&self.project_type)?;
         let page_url = page_url(kind, &self.slug);
-        let (categories, loaders) = split_tags(self.categories);
+        let (categories, loaders) = split_tags(&self.categories);
         Some(ProjectSummary {
-            project: ProjectRef::new(ProviderId::Modrinth, self.project_id),
-            slug: self.slug,
+            project: ProjectRef::new(ProviderId::Modrinth, self.project_id.clone()),
+            slug: self.slug.clone(),
             page_url,
-            name: self.title,
-            description: self.description,
+            name: self.title.clone(),
+            description: self.description.clone(),
             categories,
             loaders,
-            icon_url: self.icon_url,
+            icon_url: self.icon_url.clone(),
             kind,
             downloads: self.downloads,
         })
@@ -607,28 +600,28 @@ struct WireProject {
 }
 
 impl WireProject {
-    fn into_summary(self) -> Option<ProjectSummary> {
+    fn to_summary(&self) -> Option<ProjectSummary> {
         let kind = content_type(&self.project_type)?;
         let page_url = page_url(kind, &self.slug);
         let categories = dedup(
             self.categories
-                .into_iter()
+                .iter()
                 .map(|tag| {
-                    let name = category_name(&tag).unwrap_or(&tag).to_string();
-                    Category::new(tag, name)
+                    let name = category_name(tag).unwrap_or(tag).to_string();
+                    Category::new(tag.clone(), name)
                 })
                 .collect(),
         );
         let loaders = dedup(self.loaders.iter().map(|tag| loader_tag(tag)).collect());
         Some(ProjectSummary {
-            project: ProjectRef::new(ProviderId::Modrinth, self.id),
-            slug: self.slug,
+            project: ProjectRef::new(ProviderId::Modrinth, self.id.clone()),
+            slug: self.slug.clone(),
             page_url,
-            name: self.title,
-            description: self.description,
+            name: self.title.clone(),
+            description: self.description.clone(),
             categories,
             loaders,
-            icon_url: self.icon_url,
+            icon_url: self.icon_url.clone(),
             kind,
             downloads: self.downloads,
         })
@@ -638,19 +631,19 @@ impl WireProject {
 /// 搜索命中里的 `categories` 同时混有类别和平台加载器 id。
 ///
 /// 已知类别映射成展示名；其余标签按加载器 id 原样保留，未知的新加载器也不会丢失。
-fn split_tags(tags: Vec<String>) -> (Vec<Category>, Vec<LoaderTag>) {
+fn split_tags(tags: &[String]) -> (Vec<Category>, Vec<LoaderTag>) {
     let mut categories = Vec::new();
     let mut loaders = Vec::new();
     for tag in tags {
-        match category_name(&tag) {
-            Some(name) => categories.push(Category::new(tag, name)),
-            None => loaders.push(loader_tag(&tag)),
+        match category_name(tag) {
+            Some(name) => categories.push(Category::new(tag.clone(), name)),
+            None => loaders.push(loader_tag(tag)),
         }
     }
     (dedup(categories), dedup(loaders))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Clone)]
 struct WireVersion {
     id: String,
     project_id: String,
@@ -671,7 +664,7 @@ struct WireVersion {
     files: Vec<WireFile>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Clone)]
 struct WireDependency {
     #[serde(default)]
     version_id: Option<String>,
@@ -681,7 +674,7 @@ struct WireDependency {
     dependency_type: String,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 struct WireFile {
     #[serde(default)]
     hashes: WireHashes,
@@ -693,7 +686,7 @@ struct WireFile {
     size: u64,
 }
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Serialize, Clone, Default)]
 struct WireHashes {
     #[serde(default)]
     sha1: Option<String>,
@@ -765,32 +758,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cached_latest_version_is_reused_once_and_replaced_per_project() {
-        let provider = provider();
-        for (project, version_id) in [("project", "old"), ("project", "new")] {
-            let mut wire = wire_version(Vec::new());
-            wire.id = version_id.to_string();
-            provider
-                .latest_versions
-                .lock()
-                .unwrap()
-                .insert(project.to_string(), (version_id.to_string(), wire));
-        }
-        assert_eq!(provider.latest_versions.lock().unwrap().len(), 1);
-        assert!(provider.take_cached_version("project", "old").is_none());
-        assert!(provider.take_cached_version("other", "new").is_none());
-        assert_eq!(
-            provider.take_cached_version("project", "new").unwrap().id,
-            "new"
-        );
-        assert!(provider.take_cached_version("project", "new").is_none());
-    }
-
     #[tokio::test]
     async fn project_level_dependencies_need_no_extra_request() {
         let version = provider()
-            .convert_version(wire_version(vec![WireDependency {
+            .convert_version(&wire_version(vec![WireDependency {
                 version_id: Some("dep-version".to_string()),
                 project_id: Some("dep".to_string()),
                 dependency_type: "required".to_string(),
@@ -811,7 +782,7 @@ mod tests {
     #[tokio::test]
     async fn embedded_and_unknown_dependency_types_are_mapped() {
         let version = provider()
-            .convert_version(wire_version(vec![
+            .convert_version(&wire_version(vec![
                 WireDependency {
                     version_id: None,
                     project_id: Some("bundled".to_string()),
@@ -845,7 +816,7 @@ mod tests {
         }]);
         wire.date_published = None;
 
-        let identified = identified(wire);
+        let identified = identified(&wire);
 
         assert_eq!(identified.project.id, "project");
         assert_eq!(identified.version.as_deref(), Some("1.0.0"));
@@ -868,7 +839,7 @@ mod tests {
             icon_url: None,
             downloads: 1,
         }
-        .into_summary()
+        .to_summary()
         .unwrap();
 
         assert_eq!(summary.categories, [Category::new("optimization", "优化")]);
@@ -877,7 +848,7 @@ mod tests {
 
     #[test]
     fn unknown_loader_tags_are_preserved_as_strings() {
-        let (categories, loaders) = split_tags(vec![
+        let (categories, loaders) = split_tags(&[
             "16x".to_string(),
             "optimization".to_string(),
             "babric".to_string(),
@@ -909,7 +880,7 @@ mod tests {
             icon_url: None,
             downloads: 1,
         }
-        .into_summary()
+        .to_summary()
         .unwrap();
 
         assert_eq!(summary.categories, [Category::new("optimization", "优化")]);

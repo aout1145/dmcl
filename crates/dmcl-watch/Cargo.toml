@@ -1,0 +1,16 @@
+[package]
+name = "dmcl-watch"
+description = "Cross-platform filesystem watching wrapper: maps file targets to parent directory watches."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+notify.workspace = true
+notify-debouncer-full.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

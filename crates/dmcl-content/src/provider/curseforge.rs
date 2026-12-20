@@ -1,29 +1,27 @@
 //! CurseForge 内容源。
 //!
 //! 平台特有的数字 id、分页、加载器枚举和 Murmur2 指纹都收在这个实现里，对外只暴露
-//! 跨源共用的模型。请求需要 API key，见 [`CURSEFORGE_API_KEY`]。
+//! 跨源共用的模型。请求需要 API key，见 [`crate::effective_api_key`]。
 
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use dmcl_mirror::{RequestOptions, Source};
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::{
-    Category, HashMatch, LatestChannelPicker, Provider, SearchPage, SearchQuery, VersionFilter,
-    dedup, encode_component,
+    Category, Identifier, LatestChannelPicker, Provider, ProviderOptions, SearchPage, SearchQuery,
+    VersionFilter, dedup, encode_component, fetch_json, remember_response,
 };
 use crate::model::{
-    Channel, ContentType, HashKind, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef,
-    ProjectSummary, ProjectVersion, ProviderId, Relation, RelationKind, SortTag, VersionSummary,
+    Channel, ContentType, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef, ProjectSummary,
+    ProjectVersion, ProviderId, Relation, RelationKind, SortTag, VersionSummary,
 };
 
 const BASE: &str = "https://api.curseforge.com/v1";
@@ -48,9 +46,9 @@ const SORTS: [(&str, &str); 5] = [
 
 /// 编译时嵌入的 CurseForge API key。
 ///
-/// 构建时设置环境变量 `DMCL_CURSEFORGE_API_KEY`。未设置时仍可编译，只是调用方不应把
-/// [`CurseForge`] 加进 [`crate::Providers`]。
-pub const CURSEFORGE_API_KEY: Option<&str> = option_env!("DMCL_CURSEFORGE_API_KEY");
+/// 构建时设置环境变量 `DMCL_CURSEFORGE_API_KEY`。未设置时仍可编译，只是不会注册
+/// CurseForge。
+pub(crate) const CURSEFORGE_API_KEY: Option<&str> = option_env!("DMCL_CURSEFORGE_API_KEY");
 
 /// 取有效的 CurseForge API key：配置值（去掉首尾空白后非空）优先，否则回退到内置值。
 pub fn effective_api_key(configured: Option<&str>) -> Option<&str> {
@@ -60,49 +58,72 @@ pub fn effective_api_key(configured: Option<&str>) -> Option<&str> {
         .or(CURSEFORGE_API_KEY)
 }
 
-pub struct CurseForge {
+pub(crate) struct CurseForge {
     source: Source,
     api_key: String,
-    /// `latest_version` 的文件列表响应已经带完整文件信息；每个项目只保留最近选中的
-    /// `(版本 id, 原始文件)`，紧随其后的 `version` 直接复用，避免再查一次文件详情。
-    latest_files: Mutex<HashMap<String, (String, WireFile)>>,
 }
 
 impl CurseForge {
-    pub fn new(source: Source, api_key: impl Into<String>) -> Self {
+    pub(crate) fn new(source: Source, api_key: impl Into<String>) -> Self {
         Self {
             source,
             api_key: api_key.into(),
-            latest_files: Mutex::new(HashMap::new()),
         }
     }
 
-    fn take_cached_file(&self, project: &str, version_id: &str) -> Option<WireFile> {
-        let mut cache = self
-            .latest_files
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let matches = cache.get(project).is_some_and(|(cached_id, file)| {
-            cached_id == version_id && file.mod_id.to_string() == project
-        });
-        if !matches {
-            return None;
-        }
-        cache.remove(project).map(|(_, file)| file)
+    fn get_request(&self) -> Result<RequestOptions> {
+        RequestOptions::default().with_header("x-api-key", &self.api_key)
     }
 
-    async fn get<T: DeserializeOwned>(&self, url: &str) -> Result<T> {
-        let request = RequestOptions::default().with_header("x-api-key", &self.api_key)?;
-        self.source.fetch(url, &request).await?.json()
+    async fn get<T>(&self, url: &str) -> Result<T>
+    where
+        T: serde::de::DeserializeOwned,
+    {
+        let request = self.get_request()?;
+        fetch_json(&self.source, url, &request).await
     }
 
-    async fn post<T: DeserializeOwned, B: serde::Serialize>(
-        &self,
-        url: &str,
-        body: &B,
-    ) -> Result<T> {
+    async fn post<T, B>(&self, url: &str, body: &B) -> Result<T>
+    where
+        T: serde::de::DeserializeOwned,
+        B: Serialize,
+    {
         let request = RequestOptions::post_json(body)?.with_header("x-api-key", &self.api_key)?;
-        self.source.fetch(url, &request).await?.json()
+        fetch_json(&self.source, url, &request).await
+    }
+
+    async fn fetch_categories(&self, kind: ContentType) -> Result<Vec<Category>> {
+        let categories: Envelope<Vec<WireCategory>> = self
+            .get(&format!(
+                "{BASE}/categories?gameId={GAME_ID}&classId={}",
+                class_id(kind)
+            ))
+            .await?;
+        Ok(categories.data.iter().map(category_tag).collect())
+    }
+
+    async fn file_page(
+        &self,
+        project: &str,
+        filter: &VersionFilter,
+        index: u32,
+    ) -> Result<Page<WireFile>> {
+        let mut params = vec![
+            format!("index={index}"),
+            format!("pageSize={MAX_PAGE_SIZE}"),
+        ];
+        if let Some(game_version) = &filter.game_version {
+            params.push(format!("gameVersion={}", encode_component(game_version)));
+        }
+        if let Some(loader) = filter.loader.as_deref().and_then(loader_type) {
+            params.push(format!("modLoaderType={loader}"));
+        }
+        self.get(&format!(
+            "{BASE}/mods/{}/files?{}",
+            encode_component(project),
+            params.join("&")
+        ))
+        .await
     }
 }
 
@@ -139,28 +160,25 @@ impl Provider for CurseForge {
             .get(&format!("{BASE}/mods/search?{}", params.join("&")))
             .await?;
         Ok(SearchPage {
-            items: page
-                .data
-                .into_iter()
-                .filter_map(WireMod::into_summary)
-                .collect(),
-            total: page.pagination.map(|pagination| pagination.total_count),
+            items: page.data.iter().filter_map(WireMod::to_summary).collect(),
+            total: page
+                .pagination
+                .as_ref()
+                .map(|pagination| pagination.total_count),
         })
     }
 
     async fn projects(&self, ids: &[String]) -> Result<Vec<ProjectSummary>> {
-        let ids: Vec<u64> = ids.iter().filter_map(|id| id.parse().ok()).collect();
+        let mut ids: Vec<u64> = ids.iter().filter_map(|id| id.parse().ok()).collect();
         if ids.is_empty() {
             return Ok(Vec::new());
         }
+        ids.sort_unstable();
+        ids.dedup();
         let mods: Envelope<Vec<WireMod>> = self
             .post(&format!("{BASE}/mods"), &json!({ "modIds": ids }))
             .await?;
-        Ok(mods
-            .data
-            .into_iter()
-            .filter_map(WireMod::into_summary)
-            .collect())
+        Ok(mods.data.iter().filter_map(WireMod::to_summary).collect())
     }
 
     async fn game_versions(&self, project: &str) -> Result<Vec<String>> {
@@ -169,8 +187,8 @@ impl Provider for CurseForge {
         let versions: Vec<String> = mod_
             .data
             .latest_files_indexes
-            .into_iter()
-            .filter_map(|index| index.game_version)
+            .iter()
+            .filter_map(|index| index.game_version.clone())
             .collect();
         Ok(dedup(versions))
     }
@@ -180,29 +198,13 @@ impl Provider for CurseForge {
         let mut out = Vec::new();
         let mut index = 0u32;
         loop {
-            let mut params = vec![
-                format!("index={index}"),
-                format!("pageSize={MAX_PAGE_SIZE}"),
-            ];
-            if let Some(game_version) = &filter.game_version {
-                params.push(format!("gameVersion={}", encode_component(game_version)));
-            }
-            if let Some(loader) = filter.loader.as_deref().and_then(loader_type) {
-                params.push(format!("modLoaderType={loader}"));
-            }
-            let page: Page<WireFile> = self
-                .get(&format!(
-                    "{BASE}/mods/{}/files?{}",
-                    encode_component(project),
-                    params.join("&")
-                ))
-                .await?;
+            let page = self.file_page(project, filter, index).await?;
             if page.data.is_empty() {
                 break;
             }
             let fetched = page.data.len() as u32;
-            for file in page.data {
-                let version = to_summary(&file)?;
+            for file in &page.data {
+                let version = to_summary(file)?;
                 if !matches_filter(&version, filter) {
                     continue;
                 }
@@ -232,64 +234,56 @@ impl Provider for CurseForge {
             limit: u32::MAX,
         };
         let mut picker = LatestChannelPicker::default();
+        let mut pages = Vec::new();
         let mut index = 0u32;
         loop {
-            let mut params = vec![
-                format!("index={index}"),
-                format!("pageSize={MAX_PAGE_SIZE}"),
-            ];
-            if let Some(game_version) = &filter.game_version {
-                params.push(format!("gameVersion={}", encode_component(game_version)));
-            }
-            if let Some(loader) = filter.loader.as_deref().and_then(loader_type) {
-                params.push(format!("modLoaderType={loader}"));
-            }
-            let page: Page<WireFile> = self
-                .get(&format!(
-                    "{BASE}/mods/{}/files?{}",
-                    encode_component(project),
-                    params.join("&")
-                ))
-                .await?;
+            let page = self.file_page(project, &filter, index).await?;
             if page.data.is_empty() {
                 break;
             }
             let fetched = page.data.len() as u32;
-            for file in page.data {
-                let version = to_summary(&file)?;
+            for (file_index, file) in page.data.iter().enumerate() {
+                let version = to_summary(file)?;
                 if !matches_filter(&version, &filter) {
                     continue;
                 }
-                picker.push(version, file);
+                picker.push(version, (pages.len(), file_index));
             }
+            pages.push(page);
             index += fetched;
             if index >= MAX_INDEX || fetched < MAX_PAGE_SIZE {
                 break;
             }
         }
-        let Some((summary, file)) = picker.finish() else {
+        let Some((summary, (page_index, file_index))) = picker.finish() else {
             return Ok(None);
         };
-        self.latest_files
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(project.to_string(), (summary.id.clone(), file));
+        let file = pages[page_index].data[file_index].clone();
+        let detail_url = format!(
+            "{BASE}/mods/{}/files/{}",
+            encode_component(project),
+            encode_component(&summary.id)
+        );
+        remember_response(
+            &self.source,
+            &detail_url,
+            &self.get_request()?,
+            &Envelope { data: file },
+        )?;
         Ok(Some(summary))
     }
 
     async fn version(&self, project: &str, version_id: &str) -> Result<ProjectVersion> {
-        if let Some(file) = self.take_cached_file(project, version_id) {
-            return to_version(file);
-        }
+        let url = format!(
+            "{BASE}/mods/{}/files/{}",
+            encode_component(project),
+            encode_component(version_id)
+        );
         let file: Envelope<WireFile> = self
-            .get(&format!(
-                "{BASE}/mods/{}/files/{}",
-                encode_component(project),
-                encode_component(version_id)
-            ))
+            .get(&url)
             .await
             .with_context(|| format!("{project} 没有版本 {version_id}"))?;
-        let version = to_version(file.data)?;
+        let version = to_version(&file.data)?;
         if version.project.id != project {
             bail!("版本 {version_id} 不属于项目 {project}");
         }
@@ -311,44 +305,38 @@ impl Provider for CurseForge {
         ))
     }
 
-    async fn categories(&self, kind: ContentType) -> Result<Vec<Category>> {
-        let categories: Envelope<Vec<WireCategory>> = self
-            .get(&format!(
-                "{BASE}/categories?gameId={GAME_ID}&classId={}",
-                class_id(kind)
-            ))
-            .await?;
-        Ok(categories.data.into_iter().map(category_tag).collect())
+    async fn options(&self, kind: ContentType) -> Result<ProviderOptions> {
+        let categories = self.fetch_categories(kind).await?;
+        let loaders = if kind == ContentType::Mod {
+            ["forge", "fabric", "quilt", "neoforge", "liteloader"]
+                .into_iter()
+                .map(loader_tag)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(ProviderOptions {
+            categories,
+            loaders,
+            sorts: SORTS
+                .iter()
+                .map(|(id, name)| SortTag::new(*id, *name))
+                .collect(),
+        })
     }
+}
 
-    async fn loaders(&self, kind: ContentType) -> Result<Vec<LoaderTag>> {
-        if kind != ContentType::Mod {
-            return Ok(Vec::new());
-        }
-        Ok(["forge", "fabric", "quilt", "neoforge", "liteloader"]
-            .into_iter()
-            .map(loader_tag)
-            .collect())
-    }
-
-    fn sorts(&self) -> Vec<SortTag> {
-        SORTS
-            .iter()
-            .map(|(id, name)| SortTag::new(*id, *name))
-            .collect()
-    }
-
-    fn hash_kind(&self) -> HashKind {
-        HashKind::Murmur2
-    }
-
-    async fn identify(&self, hashes: &[String]) -> Result<Vec<HashMatch>> {
-        let fingerprints: Vec<u32> = hashes
-            .iter()
+#[async_trait]
+impl Identifier for CurseForge {
+    async fn identify(&self, paths: &[PathBuf]) -> Result<HashMap<PathBuf, IdentifiedVersion>> {
+        let groups = fingerprint_groups(paths).await;
+        let mut fingerprints: Vec<u32> = groups
+            .keys()
             .filter_map(|hash| u32::from_str_radix(hash, 16).ok())
             .collect();
+        fingerprints.sort_unstable();
 
-        let mut out = Vec::new();
+        let mut out = HashMap::new();
         for chunk in fingerprints.chunks(MAX_FINGERPRINTS) {
             let found: Envelope<WireFingerprints> = self
                 .post(
@@ -356,31 +344,33 @@ impl Provider for CurseForge {
                     &json!({ "fingerprints": chunk }),
                 )
                 .await?;
-            out.extend(
-                found
-                    .data
-                    .exact_matches
-                    .into_iter()
-                    .filter_map(fingerprint_match),
-            );
+            for hit in &found.data.exact_matches {
+                let Some(matched) = fingerprint_match(hit) else {
+                    continue;
+                };
+                if let Some(paths) = groups.get(&matched.0) {
+                    for path in paths {
+                        out.insert(path.clone(), matched.1.clone());
+                    }
+                }
+            }
         }
         Ok(out)
     }
 }
 
 /// Murmur2 指纹 → 路径列表；内容相同的多个文件都会保留。
-pub(crate) async fn fingerprint_hashes(files: Vec<PathBuf>) -> HashMap<String, Vec<PathBuf>> {
+async fn fingerprint_groups(files: &[PathBuf]) -> HashMap<String, Vec<PathBuf>> {
+    let files = files.to_vec();
     tokio::task::spawn_blocking(move || {
         let mut out: HashMap<String, Vec<PathBuf>> = HashMap::new();
-        let paired: Vec<(PathBuf, Result<u32>)> = crate::local::parallel_map(files, |path| {
-            let fingerprint = fingerprint_in(&path);
+        let paired: Vec<(PathBuf, Result<String>)> = crate::local::parallel_map(files, |path| {
+            let fingerprint = cached_fingerprint(&path);
             (path, fingerprint)
         });
         for (path, fingerprint) in paired {
             if let Ok(fingerprint) = fingerprint {
-                out.entry(format!("{fingerprint:08x}"))
-                    .or_default()
-                    .push(path);
+                out.entry(fingerprint).or_default().push(path);
             }
         }
         out
@@ -390,6 +380,18 @@ pub(crate) async fn fingerprint_hashes(files: Vec<PathBuf>) -> HashMap<String, V
         eprintln!("计算 CurseForge 文件指纹的后台任务失败：{err}");
         HashMap::new()
     })
+}
+
+/// 取带缓存的 CurseForge 文件指纹（十六进制）。
+fn cached_fingerprint(path: &Path) -> Result<String> {
+    crate::cache::content_cache()
+        .files()
+        .cached(path, "murmur2", fingerprint_hex)
+}
+
+/// CurseForge 使用的 Murmur2 指纹（十六进制）。
+fn fingerprint_hex(path: &Path) -> Result<String> {
+    Ok(format!("{:08x}", fingerprint_in(path)?))
 }
 
 /// 读两遍文件：第一遍数去掉空白后的长度，第二遍才真正计算。
@@ -500,7 +502,7 @@ impl Murmur2 {
     }
 }
 
-fn category_tag(category: WireCategory) -> Category {
+fn category_tag(category: &WireCategory) -> Category {
     let name = category_display_name(&category.name)
         .unwrap_or(&category.name)
         .to_string();
@@ -628,7 +630,7 @@ fn page_url(kind: ContentType, slug: &str) -> String {
 fn sort_field(sort: &str) -> Result<u32> {
     match sort {
         "featured" => Ok(1),
-        "popularity" => Ok(2),
+        "" | "popularity" => Ok(2),
         "updated" => Ok(3),
         "name" => Ok(4),
         "downloads" => Ok(6),
@@ -756,18 +758,18 @@ fn display_name(wire: &WireFile) -> String {
 }
 
 /// 指纹反查会返回已下架项目的文件，这类匹配不能用于识别和升级。
-fn fingerprint_match(hit: WireFingerprintMatch) -> Option<HashMatch> {
+fn fingerprint_match(hit: &WireFingerprintMatch) -> Option<(String, IdentifiedVersion)> {
     if !hit.file.is_available {
         return None;
     }
-    Some(HashMatch {
-        hash: format!("{:08x}", hit.file.file_fingerprint),
-        version: identified(hit.file),
-    })
+    Some((
+        format!("{:08x}", hit.file.file_fingerprint),
+        identified(&hit.file),
+    ))
 }
 
 /// 识别只需要项目归属、文件 id 与可选的版本号；CurseForge 没有独立版本号，不回退文件名。
-fn identified(wire: WireFile) -> IdentifiedVersion {
+fn identified(wire: &WireFile) -> IdentifiedVersion {
     IdentifiedVersion {
         project: ProjectRef::new(ProviderId::CurseForge, wire.mod_id.to_string()),
         id: wire.id.to_string(),
@@ -813,10 +815,10 @@ fn to_summary(wire: &WireFile) -> Result<VersionSummary> {
     })
 }
 
-fn to_version(mut wire: WireFile) -> Result<ProjectVersion> {
-    let dependencies = std::mem::take(&mut wire.dependencies);
-    let relations = dependencies
-        .into_iter()
+fn to_version(wire: &WireFile) -> Result<ProjectVersion> {
+    let relations = wire
+        .dependencies
+        .iter()
         .filter_map(|dependency| {
             Some(Relation {
                 project: ProjectRef::new(ProviderId::CurseForge, dependency.mod_id.to_string()),
@@ -825,10 +827,10 @@ fn to_version(mut wire: WireFile) -> Result<ProjectVersion> {
             })
         })
         .collect();
-    Ok(to_summary(&wire)?.with_relations(relations))
+    Ok(to_summary(wire)?.with_relations(relations))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Envelope<T> {
     data: T,
 }
@@ -868,10 +870,10 @@ struct WireMod {
 }
 
 impl WireMod {
-    fn into_summary(self) -> Option<ProjectSummary> {
+    fn to_summary(&self) -> Option<ProjectSummary> {
         let kind = content_type(self.class_id?)?;
         let page_url = page_url(kind, &self.slug);
-        let categories = dedup(self.categories.into_iter().map(category_tag).collect());
+        let categories = dedup(self.categories.iter().map(category_tag).collect());
         let loaders = dedup(
             self.latest_files_indexes
                 .iter()
@@ -882,13 +884,16 @@ impl WireMod {
         );
         Some(ProjectSummary {
             project: ProjectRef::new(ProviderId::CurseForge, self.id.to_string()),
-            slug: self.slug,
+            slug: self.slug.clone(),
             page_url,
-            name: self.name,
-            description: self.summary,
+            name: self.name.clone(),
+            description: self.summary.clone(),
             categories,
             loaders,
-            icon_url: self.logo.and_then(|logo| logo.thumbnail_url),
+            icon_url: self
+                .logo
+                .as_ref()
+                .and_then(|logo| logo.thumbnail_url.clone()),
             kind,
             downloads: self.download_count,
         })
@@ -918,7 +923,7 @@ struct WireCategory {
     name: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct WireFile {
     id: u64,
@@ -946,13 +951,13 @@ struct WireFile {
     dependencies: Vec<WireDependency>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Clone)]
 struct WireHash {
     value: String,
     algo: u8,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct WireDependency {
     mod_id: u64,
@@ -973,8 +978,6 @@ struct WireFingerprintMatch {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use super::*;
 
     fn wire_file() -> WireFile {
@@ -1008,36 +1011,8 @@ mod tests {
     }
 
     #[test]
-    fn cached_latest_file_is_reused_once_and_checks_project() {
-        let provider = CurseForge::new(
-            dmcl_mirror::Source::new(
-                dmcl_mirror::FetchOptions::default(),
-                dmcl_mirror::MirrorSet::new(Vec::new()),
-                dmcl_mirror::MirrorPolicy::OfficialFirst,
-            ),
-            "key",
-        );
-        provider
-            .latest_files
-            .lock()
-            .unwrap()
-            .insert("7".to_string(), ("42".to_string(), wire_file()));
-        assert!(provider.take_cached_file("8", "42").is_none());
-        assert!(provider.take_cached_file("7", "43").is_none());
-        assert!(provider.take_cached_file("7", "42").is_some());
-        assert!(provider.take_cached_file("7", "42").is_none());
-
-        provider
-            .latest_files
-            .lock()
-            .unwrap()
-            .insert("8".to_string(), ("42".to_string(), wire_file()));
-        assert!(provider.take_cached_file("8", "42").is_none());
-    }
-
-    #[test]
     fn file_becomes_a_version_with_split_game_versions() {
-        let version = to_version(wire_file()).unwrap();
+        let version = to_version(&wire_file()).unwrap();
 
         assert_eq!(version.project.id, "7");
         assert_eq!(version.id, "42");
@@ -1056,10 +1031,10 @@ mod tests {
             r#"{"data":{"exactMatches":[{"id":227639,"file":{"id":7797302,"modId":227639,"isAvailable":true,"fileName":"twilightforest.jar","fileFingerprint":2159169685}}]}}"#,
         )
         .unwrap();
-        let hit = found.data.exact_matches.into_iter().next().unwrap();
+        let hit = found.data.exact_matches.first().unwrap();
         let matched = fingerprint_match(hit).unwrap();
-        assert_eq!(matched.hash, "80b25095");
-        assert_eq!(matched.version.project.id, "227639");
+        assert_eq!(matched.0, "80b25095");
+        assert_eq!(matched.1.project.id, "227639");
     }
 
     #[test]
@@ -1068,7 +1043,7 @@ mod tests {
             r#"{"data":{"exactMatches":[{"id":737449,"file":{"id":4178295,"modId":737449,"isAvailable":false,"fileName":"OptiFine_1.8.9_HD_U_M5.jar","fileFingerprint":2062432763}}]}}"#,
         )
         .unwrap();
-        assert!(fingerprint_match(found.data.exact_matches.into_iter().next().unwrap()).is_none());
+        assert!(fingerprint_match(found.data.exact_matches.first().unwrap()).is_none());
     }
 
     #[test]
@@ -1076,7 +1051,7 @@ mod tests {
         let mut wire = wire_file();
         wire.file_date = None;
 
-        let identified = identified(wire);
+        let identified = identified(&wire);
 
         assert_eq!(identified.project.id, "7");
         assert_eq!(identified.id, "42");
@@ -1130,7 +1105,7 @@ mod tests {
             ],
             logo: None,
         }
-        .into_summary()
+        .to_summary()
         .unwrap();
 
         assert_eq!(summary.categories, [Category::new("1", "优化")]);
@@ -1187,7 +1162,6 @@ mod tests {
         }
         assert_eq!(content_type(4471), None);
     }
-
     #[test]
     fn murmur2_matches_the_reference_implementation() {
         // 参考值由 MurmurHash2 的参考 C 实现（seed 1）算出；输入已去掉空白。
@@ -1204,6 +1178,8 @@ mod tests {
     }
 
     fn fingerprint_of(data: &[u8]) -> u32 {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
             "dmcl-content-fingerprint-{}-{}",

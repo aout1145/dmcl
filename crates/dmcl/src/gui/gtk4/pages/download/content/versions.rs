@@ -216,13 +216,10 @@ impl SimpleComponent for VersionBrowser {
                 let project = self.project.clone();
                 let sender_versions = sender.clone();
                 relm4::spawn(async move {
-                    let result = match providers.get(project.provider) {
-                        Some(provider) => provider
-                            .game_versions(&project.id)
-                            .await
-                            .map_err(|err| format!("{err:#}")),
-                        None => Err("未注册该下载源".to_string()),
-                    };
+                    let result = providers
+                        .game_versions(&project)
+                        .await
+                        .map_err(|err| format!("{err:#}"));
                     let _ = sender_versions
                         .input_sender()
                         .send(VersionBrowserMsg::Loaded(result));
@@ -236,21 +233,18 @@ impl SimpleComponent for VersionBrowser {
                     let providers = Arc::clone(&self.providers);
                     let project = self.project.clone();
                     relm4::spawn(async move {
-                        let result = match providers.get(project.provider) {
-                            Some(provider) => provider
-                                .versions(
-                                    &project.id,
-                                    &VersionFilter {
-                                        game_version: Some(game_version),
-                                        loader,
-                                        channel: None,
-                                        limit: RECOMMENDATION_FETCH_LIMIT,
-                                    },
-                                )
-                                .await
-                                .map_err(|err| format!("{err:#}")),
-                            None => Err("未注册该下载源".to_string()),
-                        };
+                        let result = providers
+                            .versions(
+                                &project,
+                                &VersionFilter {
+                                    game_version: Some(game_version),
+                                    loader,
+                                    channel: None,
+                                    limit: RECOMMENDATION_FETCH_LIMIT,
+                                },
+                            )
+                            .await
+                            .map_err(|err| format!("{err:#}"));
                         let _ = sender
                             .input_sender()
                             .send(VersionBrowserMsg::RecommendationsLoaded(result));

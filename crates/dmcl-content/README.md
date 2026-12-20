@@ -5,23 +5,28 @@
 要一并安装的依赖，或检查本地内容的最新兼容版本、计算目标路径与升级依赖；不读配置文件，
 也不写盘。
 
-内容目录和内容提供方都由调用方传入；本地元数据只用于展示。
+内容目录和内容提供方都由调用方传入；本地元数据只用于展示。所有实现模块都是私有的，
+公开接口只在 crate 根导出：调用方统一通过 `Providers` 与 `ProviderId` / `ProjectRef`
+访问在线来源。
 
 ## 模块布局
 
 ```text
 src/
-  model.rs        跨源类型：ProviderId / ContentType / ProjectRef / VersionSummary / ProjectVersion / Relation
+  model.rs        跨源类型：ProviderId / ContentType / Loader / ProjectRef / VersionSummary /
+                  ProjectVersion / Relation，以及模型上的兼容性、版本标签、同版本判断和条目名匹配
   provider/
-    mod.rs        Provider trait、Providers（有序注册、跨源搜索 / 识别）、查询类型
+    mod.rs        Providers（按 ProviderId 分发、跨源批量）、内部的查询 / 识别 trait、
+                  ProviderOptions、查询类型与统一响应缓存取数
     curseforge.rs CurseForge API、Murmur2 指纹、classId / modLoaderType 映射
     modrinth.rs   Modrinth API、wire 类型转换、版本级依赖归一
   local/
-    mod.rs        LocalContent / LocalEntry、按 ContentType 分发、共享的并行与 zip 读取
-    mods/         mods/ 扫描、并行解析、sha1、各加载器元数据
+    mod.rs        LocalContent / LocalEntry、内容目录扫描、哈希缓存与内容路径列表
+    mods/         mods/ 扫描、并行解析、各加载器元数据
     packs/        resourcepacks/ 与 shaderpacks/ 扫描，zip 或目录
-  contents.rs     已装内容：单类扫描与多平台识别
-  resolve.rs      依赖解析：递归补齐 Required 依赖并合并到已选列表
+  cache.rs        进程内缓存：固定响应缓存（响应头 + 文本）与文件哈希缓存
+  contents.rs     InstalledContent 与按平台列表的轻量目录识别
+  resolve.rs      依赖解析：ContentContext、Resolver、按需识别已装内容
   upgrade.rs      升级检查：检查单候选、计算目标路径、汇总并解析升级依赖
 ```
 
@@ -29,27 +34,32 @@ src/
 
 - **身份是「提供方 + 平台项目 id」**：`ProjectRef { provider, id }`。每个项目按它自己的
   提供方查询版本，不做跨平台 id 映射。
-- 平台差异只出现在 `provider/` 的实现里；对外统一用 `model.rs` 的类型。平台项目页链接、
-  版本详情页链接（`Provider::version_page_url`）、内容类型映射、分页和排序都由实现自己
-  处理。排序项由 `Provider::sorts` 返回字符串 id + 中文展示名，第一项是该平台的默认排序；
-  `SearchQuery::sort` 传排序 id。Modrinth 提供相关度（默认）/ 下载量 / 最近更新 / 最新发布，
-  CurseForge 提供热门（默认）/ 精选 / 最近更新 / 名称 / 下载量。
+- 平台差异只出现在 `provider/` 的实现里，具体平台类型和查询 / 识别 trait 都是 crate 内部
+  实现；对外统一是 `Providers` 与 `model.rs` 的类型。`Providers::new(source, configured_key)`
+  注册 Modrinth，并在有可用 CurseForge key 时注册 CurseForge；`Providers::ids()` 返回已注册
+  来源（按注册顺序）。按 `ProviderId` 的查询方法在未注册时返回错误，`version_page_url`
+  返回 `None`，`identify` 忽略未注册或不关注的来源。
+- 平台项目页链接、版本详情页链接（`Providers::version_page_url`）、内容类型映射、分页和
+  排序都由实现自己处理。`Providers::options(provider, kind)` 一次返回 `ProviderOptions`
+  （类别、加载器、排序项，各自带 id 与中文展示名）；排序项第一项是该平台的默认排序，
+  `SearchQuery::sort` 传排序 id，空字符串也走默认排序。Modrinth 提供相关度（默认）/ 下载量 /
+  最近更新 / 最新发布，CurseForge 提供热门（默认）/ 精选 / 最近更新 / 名称 / 下载量。
 - CurseForge 需要 API key：编译时读取 `DMCL_CURSEFORGE_API_KEY` 作为内置值，调用方也可以
-  传入自定义 key；没有可用的 key 时不应把 CurseForge 注册进 `Providers`。API 请求和文件
-  下载（`x-api-key`）共用同一个 key，下载请求头由调用方附加到下载项。识别用 Murmur2
-  指纹（去掉空白字节、seed 1，按 u32 的小写十六进制与平台交换）。
+  传入自定义 key；`effective_api_key` 统一处理配置值优先与内置值回退。API 请求和文件下载
+  （`x-api-key`）共用同一个 key，下载请求头由调用方附加到下载项。识别用 Murmur2 指纹
+  （去掉空白字节、seed 1，按 u32 的小写十六进制与平台交换）。
 - 各平台在自己的实现里维护加载器 id 到展示名的映射（统一小写，未知 id 回退原文）；
   本地 `Loader` 枚举到 `LoaderTag` 的转换由 `provider/mod.rs` 的 `From<Loader>` 完成，
   查询筛选仍传字符串 id。
-- 本地扫描与识别既可按游戏目录调用（`scan`），也可直接扫描已解析好的内容目录
-  （`scan_dir`）。本地解析只读展示字段（名字、版本、描述、图标、加载器），不解析依赖、
-  冲突、作者或许可证。本地元数据里的加载器用 `Loader` 枚举；在线模型的加载器用
+- 本地扫描通过 `LocalContent::scan(content_dir, kind)` 直接传入已解析好的内容目录（如
+  `.../mods`）；游戏目录由调用方用 `ContentType::dir()` 拼接。`ContentType::matches_entry_name`
+  统一判断内容目录里的顶层条目名是否可能是该类内容，`LocalContent::disabled()` 供界面标记
+  停用状态。本地解析只读展示字段（名字、版本、描述、图标、加载器），不解析依赖、冲突、
+  作者或许可证。本地元数据里的加载器用 `Loader` 枚举；在线模型的加载器用
   `LoaderTag { id, name }`，id 保留平台原始值（如 `fabric` / `neoforge` 或未知新加载器），
-  name 为友好展示名、未知 id 回退原文；本地 `Loader` 枚举到 `LoaderTag` 的转换由
-  `provider/mod.rs` 的 `From<Loader>` 完成，查询筛选仍传字符串 id。类别同样用
-  `Category { id, name }`：Modrinth 与 CurseForge 都在各自 provider 内把类别名映射成中文，
-  未收录的类别回退为平台原文。没有 Forge 系
-  元数据的 jar，如果注册了 FML 服务（`ITransformationService` / `IModLocator` /
+  name 为友好展示名、未知 id 回退原文。类别同样用 `Category { id, name }`：Modrinth 与
+  CurseForge 都在各自实现里把类别名映射成中文，未收录的类别回退为平台原文。
+- 没有 Forge 系元数据的 jar，如果注册了 FML 服务（`ITransformationService` / `IModLocator` /
   `IDependencyLocator`）或带 `TweakClass` / `FMLCorePlugin` 清单标记，也按 Forge 识别，
   显示名取文件名、不设 modId。OptiFine 单独处理：按 jar 内容识别，名称固定 `OptiFine`，
   版本取 `Config.class` 常量池里的 `OptiFine_<版本>`，图标用内置 logo，modId 记为
@@ -57,51 +67,65 @@ src/
   的 coremod 标记才标成 Forge，不支持 Forge 的版本（如 1.13.2）只显示名称、版本和图标。
 - 一个 jar 可以有多份元数据（multi-loader）；打不开或解析失败的 jar 也会返回，元数据为空。
   文件较多时在阻塞线程池内按文件分片并行解析，返回顺序与文件名排序一致。
-- 扫描时计算 SHA1；在线反查由 `Providers::identify` 接收路径和扫描时算好的 SHA1，SHA1
-  直接复用，CurseForge 的 Murmur2 才现读文件（同一种哈希只算一次），再按注册顺序保留所有
-  平台的命中。识别结果只带项目归属、平台版本 id 与可选版本号（`IdentifiedVersion`），不解析
-  依赖、发布时间和文件列表；CurseForge 没有独立版本号，`version` 为空且不回退文件名。展示
-  再按平台各取所需，不丢掉其它平台的结果。
+- 扫描时计算 SHA1 并按文件路径缓存（以大小和修改时间校验，超出容量淘汰旧条目，文件消失
+  或读取失败时清理条目）。在线识别由
+  `Providers::identify(&[ProviderId], &[PathBuf])` 完成：只查询传入的内容源，各平台自己决定
+  需要的哈希（Modrinth 用缓存的 SHA1 调 `/version_files`，CurseForge 用缓存的 Murmur2 指纹
+  调 `/fingerprints`），返回每个路径按注册顺序排列的 `Vec<IdentifiedVersion>`；单个来源失败
+  不影响其它来源，空平台列表或空路径返回空结果。内容目录监听收到文件变化后按路径使哈希
+  缓存失效；内容管理页与下载页的 watcher、下载完成都会触发失效。识别结果只带项目归属、
+  平台版本 id 与可选版本号（`IdentifiedVersion`），不解析依赖、发布时间和文件列表；
+  CurseForge 没有独立版本号，`version` 为空且不回退文件名。展示再按平台各取所需，不丢掉
+  其它平台的结果。
+- 在线接口响应由 `cache` 保存在进程内，键是实际请求的方法、URL、请求头和请求体；缓存保存
+  原始响应（响应头 + 响应文本）并在解析 JSON 时复用，成功后共享给所有页面与提供方。同一键的
+  并发请求合并为一次加载，等待者复用成功响应或失败结果，只缓存成功响应，有容量上限与
+  5 分钟 TTL，过期自动重新请求。`latest_version` 拿到列表里选中的版本后，会把对应详情响应
+  写回同一缓存键，随后的 `version` 调用不再请求一次。API 缓存和文件哈希缓存的实现都收在
+  `dmcl-content` 内部，对外只暴露按路径失效的函数 `invalidate_content_paths`。
 - 项目摘要带平台类别 (`Category`) 和支持的加载器 (`LoaderTag`)，都同时携带 id 与展示名：
   Modrinth 从搜索命中的 `categories` 按已知类别表拆出类别与加载器 id，类别映射为中文展示名，
   未知标签按加载器 id 原样保留；项目详情直接读 `loaders`。CurseForge 的类别保留数字类别 id
   并把接口返回的英文 `name` 映射成中文，加载器读 `latestFilesIndexes` 的 `modLoader`，
   生成小写加载器 id。
-- `Provider::game_versions` 返回项目支持的 Minecraft 游戏版本列表：Modrinth 读项目详情的
-  `game_versions`，CurseForge 读 `latestFilesIndexes` 里的 `gameVersion`。版本列表只用于
-  展示和选择，返回不含依赖关系的 `VersionSummary`；点击安装某个版本时用
-  `Provider::version` 取包含依赖的完整 `ProjectVersion`（由摘要和 `relations` 组成）。
+- `Providers::game_versions(&project)` 返回项目支持的 Minecraft 游戏版本列表：Modrinth 读项目
+  详情的 `game_versions`，CurseForge 读 `latestFilesIndexes` 里的 `gameVersion`。版本列表
+  只用于展示和选择，`Providers::versions(&project, filter)` 返回不含依赖关系的
+  `VersionSummary`；点击安装某个版本时用 `Providers::version(&project, version_id)` 取包含
+  依赖的完整 `ProjectVersion`（由摘要和 `relations` 组成）。`Providers::latest_version`
+  在当前游戏版本与加载器下先取最新正式版，没有就回退测试版、内测版；平台实现在一次请求内
+  完成渠道选择并在渠道内按发布时间保留最新一项（不依赖平台返回顺序）。
   `VersionSummary::version` 是平台真实版本号（Modrinth 取 `version_number`），平台没有独立
   版本号时为空（CurseForge 不回退文件名）；`VersionSummary::display_name` 保存平台提供的
   可读标题，Modrinth 取版本的 `name`，CurseForge 取文件的 `displayName`，缺失时才回退文件名。
-  依赖关系映射成
+  `VersionSummary::is_compatible` 判断游戏版本与加载器兼容性，`VersionSummary::label` 给出
+  版本展示回退规则，`IdentifiedVersion::matches` 优先按平台版本 id、其次按可选版本号判断
+  是否已是最新。依赖关系映射成
   `Relation { project, version, kind }`：`Required` / `Optional` / `Incompatible` /
   `Bundled` 原样保留，具体怎么用由调用方决定；依赖解析只自动处理 `Required` 并跳过
   `Bundled`。Modrinth 的版本级依赖在解析单个版本时用 `/v2/versions?ids=` 批量补出项目 id。
-- 依赖解析由 `resolve` 负责：调用方传入手动选择的项目版本、确认后的可选依赖与已有已选
-  列表，递归补齐未安装的 `Required` 依赖。手动选择的版本与给定游戏版本或加载器不兼容时
-  只加入该版本，不解析依赖。已装内容按同平台项目 id 或跨平台 slug 跳过；
+- 依赖解析由 `resolve` 负责：`ContentContext` 统一携带 `providers`、内容类型、安装目录、
+  游戏版本与加载器；`Resolver::new(context, concurrency)` 创建一次解析会话，
+  `add(selected, summary, version, optional)` 把手动选择的版本加入已选列表并递归补齐未安装的
+  `Required` 依赖，`add_roots(selected, roots)` 批量加入升级根项目。手动选择的版本与给定
+  游戏版本或加载器不兼容时只加入该版本，不解析依赖；没有 `Required` 依赖且没有可选依赖时
+  直接加入根项目，不扫描已装目录。依赖图不跨平台，解析需要判断已装依赖时只向根项目所属平台
+  （以及根关系涉及的平台）反查已装内容：只列出内容文件路径，不解析已装模组的 jar 元数据与
+  图标，哈希和识别请求由全局文件哈希缓存与响应缓存复用；已装内容按同平台项目 id 跳过。
   同一项目已在已选列表里时，依赖只在发布时间更新时替换，手动选择总是替换同项目。依赖版本
   优先使用平台钉住且兼容当前游戏版本与加载器的版本；否则按 Modrinth App 的规则，在当前
   游戏版本与加载器兼容的版本中先取最新正式版（`Release`），没有正式版才放宽到 `Beta`，
-  再没有才取 `Alpha`。各平台的 `latest_version` 在一次请求内完成渠道选择并在渠道内按发布时间
-  保留最新一项（不依赖平台返回顺序），默认实现按渠道最多查询三次；`latest_compatible_version`
-  复用这套查询。依赖按层并发解析：每层先按平台批量取缺失的项目摘要，同一项目（及平台钉住的
-  版本）去重后通过 `JoinSet` 在并发上限内解析完整版本，已解析结果跨层缓存，过时版本的依赖
-  不再展开，最后按原关系顺序合并；异常或取消会中止同层未完成任务。`InstalledIndex` 可从已有
-  扫描结果构造并供解析复用，避免重复扫描和摘要请求；单根入口 `add_with_dependencies`
-  可传入已装索引跳过扫描，并在未传入时返回新扫描的索引，批量入口
-  `add_roots_with_dependencies` 直接接收索引。下载页在确认模式下缓存该索引，切换实例、
-  提交下载或下载任务结束后失效；两者都接收并发上限。
-- 升级检查由 `upgrade` 负责：`check_candidate` 检查单个本地候选，按实例游戏版本与加载器取
-  最新兼容版本、读取完整版本并算出替换目标（保留 `.disabled`）；已经查到最新版本时可改用
-  `check_candidate_with_latest` 直接复用，避免重复请求版本列表。`plan_upgrades` 汇总候选结果、
-  按项目或 slug 去重、拼出逐项错误，并复用调用方传入的已装索引解析缺失的必需依赖，产出
-  `UpgradePlan`。调用方可把每个候选作为一个任务并行检查，最后再调用 `plan_upgrades`；
-  `UpgradePlan::target_path` 给出根项目与依赖的目标路径，`download_targets` 校验目标重名、
-  与待清理旧文件冲突及覆盖已有文件，`cleanup_paths` 给出去重后的待移除旧路径；`is_same_version`
-  优先按平台版本 id、其次按可选版本号判断是否已是最新，`version_label` 统一版本展示的回退规则。
-  这里只做查询与规划，下载和写盘由调用方负责。
+  再没有才取 `Alpha`。依赖按层并发解析：每层先按平台批量取缺失的项目摘要，同一项目（及平台
+  钉住的版本）去重后通过 `JoinSet` 在并发上限内解析完整版本，已解析结果跨层缓存，过时版本
+  的依赖不再展开，最后按原关系顺序合并；异常或取消会中止同层未完成任务。
+- 升级检查由 `upgrade` 负责：`check_candidate(context, candidate, latest)` 检查单个本地候选，
+  按实例游戏版本与加载器取最新兼容版本（`latest` 已查到时可传入直接复用，避免重复请求版本
+  列表）、读取完整版本并算出替换目标（保留 `.disabled`）。`plan_upgrades(context, concurrency,
+  outcomes)` 汇总候选结果、按项目或 slug 去重、拼出逐项错误，并在需要时按需识别已装内容解析
+  缺失的必需依赖，产出 `UpgradePlan`。调用方可把每个候选作为一个任务并行检查，
+  最后再调用 `plan_upgrades`；`UpgradePlan::target_path` 给出根项目与依赖的目标路径，
+  `download_targets` 校验目标重名、与待清理旧文件冲突及覆盖已有文件，`cleanup_paths` 给出
+  去重后的待移除旧路径。这里只做查询与规划，下载和写盘由调用方负责。
 - 两个平台的版本列表都在本地按发布时间从新到旧排序，不依赖 API 返回顺序。
 - 资源包和光影可以是 zip 或未打包目录：名称取文件 / 目录名（去掉 `.disabled` 和 `.zip`），
   图标取根目录的 `pack.png`，资源包再读 `pack.mcmeta` 的描述（文本组件摊平成纯文本）。
