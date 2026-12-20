@@ -22,11 +22,12 @@ gui/           图形前端分派与 GTK4 前端（见 src/gui/README.md、src/g
 
 ## 更新检查与版本号
 
-`update.rs` 只查询 GitHub Release，不下载或替换安装文件：稳定版渠道查 `/releases/latest`
-并按版本号比较；nightly 渠道查 `/releases/tags/nightly`，只按发布说明里的提交时间判断是否
-有新构建，缺少提交时间时返回错误。稳定版比较用的是远端版本号与 `CARGO_PKG_VERSION`（仓库
-版本号），不是界面显示版本号，所以 nightly 构建切到稳定版时不会因为显示版本带 nightly 后缀
-而被判定需要更新；nightly 的 `<version>-nightly+<提交时间戳>` 只用于展示。
+`update.rs` 只查询 GitHub Release，不下载或替换安装文件：稳定版渠道查 `/releases/latest`，
+取 tag 去掉 `v` 前缀作为远端版本；nightly 渠道查 `/releases/tags/nightly`，用发布说明里的
+版本和提交时间拼出 `<version>-nightly+<提交时间>` 作为远端版本（缺少提交时间时返回错误）。
+两个渠道都把远端版本与当前构建的 `DMCL_DISPLAY_VERSION` 做预发布语义的版本号比较，所以
+同版本 nightly 切到稳定版会提示更新到正式版，nightly 之间按提交时间戳判断新旧，仓库版本
+更高的 nightly 不会提示降级到旧稳定版，同版本正式版也不会提示更新到 nightly。
 `launcher.update_channel` 选择渠道（缺省跟随当前构建类型：nightly 构建默认 Nightly，
 稳定版默认稳定版），`launcher.auto_check_updates` 控制 GUI 启动时是否在后台检查；首次启动
 向导期间不自动检查。更新状态由启动器统一持有，启动检查与首选项「启动器」分类共用，页面
@@ -37,7 +38,7 @@ gui/           图形前端分派与 GTK4 前端（见 src/gui/README.md、src/g
 `dacite --version`：`DMCL_BUILD_CHANNEL` 缺省为 nightly，只有显式设为 `stable` 才显示
 纯 `<version>`；nightly 显示为 `<version>-nightly+<提交时间戳>`，取不到提交时间时显示
 `<version>-nightly`。提交时间依次从 `DMCL_COMMIT_TIME`、`SOURCE_DATE_EPOCH` 或 git 仓库
-获取，版本比较仍使用 `CARGO_PKG_VERSION`。
+获取；两个渠道都用完整显示版本做版本号比较。
 
 ## 相关文档
 

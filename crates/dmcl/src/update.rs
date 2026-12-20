@@ -1,7 +1,7 @@
 //! 启动器自身的更新检查。
 //!
-//! 只查询 GitHub Release 并给出发布页面地址，不下载或替换安装文件。正式版按版本号比较；
-//! nightly 构建在发布说明里记录提交时间，按提交时间比较是否有新构建。
+//! 只查询 GitHub Release 并给出发布页面地址，不下载或替换安装文件。两个渠道都把远端版本
+//! 拼成完整版本号，与当前构建的显示版本按预发布语义比较。
 
 use anyhow::{Context, Result, anyhow};
 use dmcl_mirror::{FetchOptions, Fetcher, RequestOptions};
@@ -9,11 +9,6 @@ use serde::Deserialize;
 use version_compare::{Cmp, compare_to};
 
 use crate::config::UpdateChannel;
-
-/// 当前构建的提交时间（Unix 秒）；未注入 `DMCL_BUILD_COMMIT_TIME` 时为 `None`。
-fn build_commit_time() -> Option<u64> {
-    option_env!("DMCL_BUILD_COMMIT_TIME").and_then(|time| time.trim().parse().ok())
-}
 
 /// 仓库的 GitHub API 根地址。
 const REPO_API: &str = "https://api.github.com/repos/aout1145/dmcl";
@@ -60,12 +55,7 @@ pub async fn check_update(channel: UpdateChannel) -> Result<UpdateCheck> {
         .with_header("Accept", "application/vnd.github+json")?
         .with_header("X-GitHub-Api-Version", "2022-11-28")?;
     let fetched = fetcher.fetch_with(&[url], &request).await?;
-    parse_release(
-        &fetched.text,
-        channel,
-        env!("CARGO_PKG_VERSION"),
-        build_commit_time(),
-    )
+    parse_release(&fetched.text, channel, env!("DMCL_DISPLAY_VERSION"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -77,12 +67,7 @@ struct Release {
     body: Option<String>,
 }
 
-fn parse_release(
-    text: &str,
-    channel: UpdateChannel,
-    current_version: &str,
-    current_time: Option<u64>,
-) -> Result<UpdateCheck> {
+fn parse_release(text: &str, channel: UpdateChannel, current_version: &str) -> Result<UpdateCheck> {
     let release: Release = serde_json::from_str(text).context("无法解析 GitHub Release 响应")?;
     let url = release
         .html_url
@@ -91,46 +76,33 @@ fn parse_release(
         .filter(|url| !url.is_empty())
         .unwrap_or(RELEASES_URL)
         .to_string();
-    match channel {
-        UpdateChannel::Stable => parse_stable(release, url, current_version),
-        UpdateChannel::Nightly => parse_nightly(release, url, current_time),
-    }
-}
-
-fn parse_stable(release: Release, url: String, current_version: &str) -> Result<UpdateCheck> {
-    let remote = release
-        .tag_name
-        .trim()
-        .strip_prefix('v')
-        .unwrap_or(release.tag_name.trim())
-        .to_string();
-    if remote.is_empty() {
-        return Err(anyhow!("发布 tag 为空"));
-    }
+    let remote = match channel {
+        UpdateChannel::Stable => {
+            let version = release
+                .tag_name
+                .trim()
+                .strip_prefix('v')
+                .unwrap_or(release.tag_name.trim())
+                .to_string();
+            if version.is_empty() {
+                return Err(anyhow!("发布 tag 为空"));
+            }
+            version
+        }
+        UpdateChannel::Nightly => {
+            let remote_time =
+                nightly_commit_time(&release).ok_or_else(|| anyhow!("nightly 发布缺少提交时间"))?;
+            let base = release_body_field(&release, "版本")
+                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+            format!("{base}-nightly+{remote_time}")
+        }
+    };
     let is_newer = compare_to(&remote, current_version, Cmp::Gt)
         .map_err(|()| anyhow!("无法比较版本号 {remote} 与 {current_version}"))?;
     if is_newer {
         Ok(UpdateCheck::Available(UpdateInfo {
-            channel: UpdateChannel::Stable,
+            channel,
             version: remote,
-            url,
-        }))
-    } else {
-        Ok(UpdateCheck::UpToDate)
-    }
-}
-
-fn parse_nightly(release: Release, url: String, current_time: Option<u64>) -> Result<UpdateCheck> {
-    let remote_time =
-        nightly_commit_time(&release).ok_or_else(|| anyhow!("nightly 发布缺少提交时间"))?;
-    let current_time =
-        current_time.ok_or_else(|| anyhow!("当前构建缺少提交时间，无法检查 nightly 更新"))?;
-    if remote_time > current_time {
-        let base = release_body_field(&release, "版本")
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-        Ok(UpdateCheck::Available(UpdateInfo {
-            channel: UpdateChannel::Nightly,
-            version: format!("{base}-nightly+{remote_time}"),
             url,
         }))
     } else {
@@ -164,7 +136,7 @@ mod tests {
             "tag_name": "v0.2.0",
             "html_url": "https://github.com/aout1145/dmcl/releases/tag/v0.2.0"
         }"#;
-        let result = parse_release(release, UpdateChannel::Stable, "0.1.0", None).unwrap();
+        let result = parse_release(release, UpdateChannel::Stable, "0.1.0").unwrap();
         assert_eq!(
             result,
             UpdateCheck::Available(UpdateInfo {
@@ -174,17 +146,34 @@ mod tests {
             })
         );
 
-        let same = parse_release(release, UpdateChannel::Stable, "0.2.0", None).unwrap();
+        let same = parse_release(release, UpdateChannel::Stable, "0.2.0").unwrap();
         assert_eq!(same, UpdateCheck::UpToDate);
-        let newer = parse_release(release, UpdateChannel::Stable, "0.3.0", None).unwrap();
+        let newer = parse_release(release, UpdateChannel::Stable, "0.3.0").unwrap();
         assert_eq!(newer, UpdateCheck::UpToDate);
+    }
+
+    #[test]
+    fn stable_release_replaces_the_same_version_nightly() {
+        let release = r#"{"tag_name": "v0.0.1"}"#;
+        for current in ["0.0.1-nightly+1797769359", "0.0.1-nightly"] {
+            let result = parse_release(release, UpdateChannel::Stable, current).unwrap();
+            assert!(matches!(
+                result,
+                UpdateCheck::Available(UpdateInfo { version, .. }) if version == "0.0.1"
+            ));
+        }
+
+        // nightly 的仓库版本更高时，不会提示降级到旧的稳定版。
+        let newer_nightly =
+            parse_release(release, UpdateChannel::Stable, "0.0.2-nightly+123").unwrap();
+        assert_eq!(newer_nightly, UpdateCheck::UpToDate);
     }
 
     #[test]
     fn stable_release_falls_back_to_the_releases_page() {
         let release = r#"{"tag_name": "0.2.0"}"#;
         let UpdateCheck::Available(info) =
-            parse_release(release, UpdateChannel::Stable, "0.1.0", None).unwrap()
+            parse_release(release, UpdateChannel::Stable, "0.1.0").unwrap()
         else {
             panic!("应当发现新版本");
         };
@@ -193,38 +182,39 @@ mod tests {
     }
 
     #[test]
-    fn nightly_compares_the_commit_time() {
+    fn nightly_compares_full_versions_including_timestamp() {
         let release = r#"{
             "tag_name": "nightly",
             "body": "- 版本：0.1.0\n- 提交时间：2000\n",
             "html_url": "https://github.com/aout1145/dmcl/releases/tag/nightly"
         }"#;
         let UpdateCheck::Available(info) =
-            parse_release(release, UpdateChannel::Nightly, "0.0.1", Some(1000)).unwrap()
+            parse_release(release, UpdateChannel::Nightly, "0.1.0-nightly+1000").unwrap()
         else {
             panic!("应当发现新的 nightly 构建");
         };
         assert_eq!(info.version, "0.1.0-nightly+2000");
 
-        let same = parse_release(release, UpdateChannel::Nightly, "0.0.1", Some(2000)).unwrap();
+        let same = parse_release(release, UpdateChannel::Nightly, "0.1.0-nightly+2000").unwrap();
         assert_eq!(same, UpdateCheck::UpToDate);
 
         let local_newer =
-            parse_release(release, UpdateChannel::Nightly, "0.0.1", Some(3000)).unwrap();
+            parse_release(release, UpdateChannel::Nightly, "0.1.0-nightly+3000").unwrap();
         assert_eq!(local_newer, UpdateCheck::UpToDate);
+
+        // 同版本正式版大于 nightly 预发布，不会反向提示更新到 nightly。
+        let stable = parse_release(release, UpdateChannel::Nightly, "0.1.0").unwrap();
+        assert_eq!(stable, UpdateCheck::UpToDate);
     }
 
     #[test]
-    fn nightly_requires_commit_times_on_both_sides() {
+    fn nightly_requires_remote_commit_time() {
         let release = r#"{"tag_name": "nightly", "body": "- 提交：abcdef1\n"}"#;
-        assert!(parse_release(release, UpdateChannel::Nightly, "0.0.1", Some(1000)).is_err());
-
-        let release = r#"{"tag_name": "nightly", "body": "- 提交时间：2000\n"}"#;
-        assert!(parse_release(release, UpdateChannel::Nightly, "0.0.1", None).is_err());
+        assert!(parse_release(release, UpdateChannel::Nightly, "0.0.1").is_err());
     }
 
     #[test]
     fn invalid_release_json_is_an_error() {
-        assert!(parse_release("not json", UpdateChannel::Stable, "0.0.1", None).is_err());
+        assert!(parse_release("not json", UpdateChannel::Stable, "0.0.1").is_err());
     }
 }

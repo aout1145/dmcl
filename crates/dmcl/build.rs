@@ -4,7 +4,7 @@
 //! 提交时间优先读取环境变量，其次从 git 仓库获取；资源编译器和产物都是 Windows
 //! 专用的，所以只在宿主是 Windows 时执行；从别的平台交叉编译时不出图标，但不影响构建。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
@@ -17,12 +17,10 @@ fn main() {
     }
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    track_git_head(&root);
     let commit_time = resolve_commit_time(&root);
     let channel = build_channel();
     println!("cargo:rustc-env=DMCL_BUILD_CHANNEL={channel}");
-    if let Some(time) = commit_time {
-        println!("cargo:rustc-env=DMCL_BUILD_COMMIT_TIME={time}");
-    }
     println!(
         "cargo:rustc-env=DMCL_DISPLAY_VERSION={}",
         display_version(channel, commit_time)
@@ -54,6 +52,30 @@ fn display_version(channel: &str, commit_time: Option<u64>) -> String {
     match commit_time {
         Some(time) => format!("{base}-nightly+{time}"),
         None => format!("{base}-nightly"),
+    }
+}
+
+/// 让构建脚本在 HEAD / 当前分支变化后重新运行，避免新提交继续沿用旧提交时间。
+fn track_git_head(root: &Path) {
+    let Some(git_dir) = git_output(root, &["rev-parse", "--git-dir"]) else {
+        return;
+    };
+    let git_dir = PathBuf::from(git_dir);
+    let git_dir = if git_dir.is_absolute() {
+        git_dir
+    } else {
+        root.join(git_dir)
+    };
+    println!("cargo:rerun-if-changed={}", git_dir.join("HEAD").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        git_dir.join("packed-refs").display()
+    );
+    if let Some(reference) = git_output(root, &["symbolic-ref", "-q", "HEAD"]) {
+        println!(
+            "cargo:rerun-if-changed={}",
+            git_dir.join(reference).display()
+        );
     }
 }
 

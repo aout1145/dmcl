@@ -162,8 +162,8 @@ jobs:
               done
           fi
 
-      # nightly 发布说明里记录版本、提交与提交时间：更新检查用提交时间比较，
-      # 版本号用于展示「当前版本 -> 更新到的版本」。
+      # nightly 发布说明里记录版本、提交与提交时间：更新检查用版本和提交时间拼出
+      # nightly 版本号与当前构建比较，版本号也用于展示「当前版本 -> 更新到的版本」。
       - name: Resolve nightly metadata
         id: nightly_meta
         shell: bash
