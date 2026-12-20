@@ -199,7 +199,7 @@ jobs:
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v3
         with:
-          name: Dacite ${{ needs.preflight.outputs.version }}
+          name: v${{ needs.preflight.outputs.version }}
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
