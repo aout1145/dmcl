@@ -24,7 +24,9 @@ gui/           图形前端分派与 GTK4 前端（见 src/gui/README.md、src/g
 
 `update.rs` 只查询 GitHub Release，不下载或替换安装文件：稳定版渠道查 `/releases/latest`
 并按版本号比较；nightly 渠道查 `/releases/tags/nightly`，只按发布说明里的提交时间判断是否
-有新构建，缺少提交时间时返回错误。
+有新构建，缺少提交时间时返回错误。稳定版比较用的是远端版本号与 `CARGO_PKG_VERSION`（仓库
+版本号），不是界面显示版本号，所以 nightly 构建切到稳定版时不会因为显示版本带 nightly 后缀
+而被判定需要更新；nightly 的 `<version>-nightly+<提交时间戳>` 只用于展示。
 `launcher.update_channel` 选择渠道（缺省跟随当前构建类型：nightly 构建默认 Nightly，
 稳定版默认稳定版），`launcher.auto_check_updates` 控制 GUI 启动时是否在后台检查；首次启动
 向导期间不自动检查。更新状态由启动器统一持有，启动检查与首选项「启动器」分类共用，页面

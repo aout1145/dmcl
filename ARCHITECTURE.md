@@ -172,6 +172,12 @@ DMCL_MICROSOFT_CLIENT_ID=<client-id> cargo build --release --features gtk4
 
 ## 打包与发布
 
+版本号按发布递增：当前仓库的版本号就是下一次发布的版本号（`0.0.1`、`0.0.2`……直到
+`1.0.0`），打 `v<version>` tag 发版后，再把仓库版本号加一，不提前/滞后于已发布的 tag。
+每次修改版本时同时更新根 `Cargo.toml` 的 `[workspace.package] version` 和
+`[workspace.dependencies]` 里所有 `dmcl-*` 的 `version`（`dmcl-lwjgl2-ime-fix` 的版本独立，
+跟随上游补丁，不跟 workspace）。
+
 CI 入口是 `.github/workflows/build.yaml`：preflight 先校验 `Cargo.lock`、根版本与 workspace
 依赖版本一致，`v<version>` tag 与根 `Cargo.toml` 的 `version` 一致且位于 `main`，发布构建
 （push `main` 或 `v*` tag）要求仓库 secret `DMCL_MICROSOFT_CLIENT_ID` 非空；随后并行跑
