@@ -45,7 +45,7 @@ redundant_clone = "warn"
 rc_mutex = "warn"
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.96"
 license = "GPL-3.0-or-later"
@@ -53,22 +53,22 @@ authors = ["a_out_"]
 
 [workspace.dependencies]
 # workspace members
-dmcl-cache = { path = "crates/dmcl-cache", version = "0.0.1" }
-dmcl-task = { path = "crates/dmcl-task", version = "0.0.1" }
-dmcl-mcmeta = { path = "crates/dmcl-mcmeta", version = "0.0.1" }
-dmcl-mcpatch = { path = "crates/dmcl-mcpatch", version = "0.0.1" }
-dmcl-mirror = { path = "crates/dmcl-mirror", version = "0.0.1" }
-dmcl-download = { path = "crates/dmcl-download", version = "0.0.1" }
-dmcl-game = { path = "crates/dmcl-game", version = "0.0.1" }
-dmcl-install = { path = "crates/dmcl-install", version = "0.0.1" }
+dmcl-cache = { path = "crates/dmcl-cache", version = "0.0.2" }
+dmcl-task = { path = "crates/dmcl-task", version = "0.0.2" }
+dmcl-mcmeta = { path = "crates/dmcl-mcmeta", version = "0.0.2" }
+dmcl-mcpatch = { path = "crates/dmcl-mcpatch", version = "0.0.2" }
+dmcl-mirror = { path = "crates/dmcl-mirror", version = "0.0.2" }
+dmcl-download = { path = "crates/dmcl-download", version = "0.0.2" }
+dmcl-game = { path = "crates/dmcl-game", version = "0.0.2" }
+dmcl-install = { path = "crates/dmcl-install", version = "0.0.2" }
 # 版本不写死在这里：它是补丁资源的版本，由该 crate 自己管。
 dmcl-lwjgl2-ime-fix = { path = "crates/dmcl-lwjgl2-ime-fix" }
-dmcl-java = { path = "crates/dmcl-java", version = "0.0.1" }
-dmcl-account = { path = "crates/dmcl-account", version = "0.0.1" }
-dmcl-launch = { path = "crates/dmcl-launch", version = "0.0.1" }
-dmcl-crash-analysis = { path = "crates/dmcl-crash-analysis", version = "0.0.1" }
-dmcl-content = { path = "crates/dmcl-content", version = "0.0.1" }
-dmcl-watch = { path = "crates/dmcl-watch", version = "0.0.1" }
+dmcl-java = { path = "crates/dmcl-java", version = "0.0.2" }
+dmcl-account = { path = "crates/dmcl-account", version = "0.0.2" }
+dmcl-launch = { path = "crates/dmcl-launch", version = "0.0.2" }
+dmcl-crash-analysis = { path = "crates/dmcl-crash-analysis", version = "0.0.2" }
+dmcl-content = { path = "crates/dmcl-content", version = "0.0.2" }
+dmcl-watch = { path = "crates/dmcl-watch", version = "0.0.2" }
 
 # external
 tokio = { version = "1", features = ["full"] }

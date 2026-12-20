@@ -676,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -716,7 +716,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl-account"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl-cache"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "lru",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl-content"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -757,14 +757,14 @@ dependencies = [
 
 [[package]]
 name = "dmcl-crash-analysis"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "regex",
 ]
 
 [[package]]
 name = "dmcl-download"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl-game"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "dmcl-download",
@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl-install"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "dmcl-download",
@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl-java"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -834,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl-launch"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -863,7 +863,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl-mcmeta"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl-mcpatch"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "dmcl-mcmeta",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl-mirror"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "http",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl-task"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "dmcl-watch"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "notify",
  "notify-debouncer-full",
