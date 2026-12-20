@@ -24,7 +24,7 @@ src/
     mod.rs        LocalContent / LocalEntry、内容目录扫描、哈希缓存与内容路径列表
     mods/         mods/ 扫描、并行解析、各加载器元数据
     packs/        resourcepacks/ 与 shaderpacks/ 扫描，zip 或目录
-  cache.rs        进程内缓存：固定响应缓存（响应头 + 文本）与文件哈希缓存
+  cache.rs        进程内 LRU 缓存：响应缓存（响应头 + 文本，TTL 与字节预算）与文件哈希缓存
   contents.rs     InstalledContent 与按平台列表的轻量目录识别
   resolve.rs      依赖解析：ContentContext、Resolver、按需识别已装内容
   upgrade.rs      升级检查：检查单候选、计算目标路径、汇总并解析升级依赖
@@ -67,7 +67,7 @@ src/
   的 coremod 标记才标成 Forge，不支持 Forge 的版本（如 1.13.2）只显示名称、版本和图标。
 - 一个 jar 可以有多份元数据（multi-loader）；打不开或解析失败的 jar 也会返回，元数据为空。
   文件较多时在阻塞线程池内按文件分片并行解析，返回顺序与文件名排序一致。
-- 扫描时计算 SHA1 并按文件路径缓存（以大小和修改时间校验，超出容量淘汰旧条目，文件消失
+- 扫描时计算 SHA1 并按文件路径缓存（以大小和修改时间校验，按 LRU 淘汰旧条目，文件消失
   或读取失败时清理条目）。在线识别由
   `Providers::identify(&[ProviderId], &[PathBuf])` 完成：只查询传入的内容源，各平台自己决定
   需要的哈希（Modrinth 用缓存的 SHA1 调 `/version_files`，CurseForge 用缓存的 Murmur2 指纹
@@ -79,8 +79,9 @@ src/
   其它平台的结果。
 - 在线接口响应由 `cache` 保存在进程内，键是实际请求的方法、URL、请求头和请求体；缓存保存
   原始响应（响应头 + 响应文本）并在解析 JSON 时复用，成功后共享给所有页面与提供方。同一键的
-  并发请求合并为一次加载，等待者复用成功响应或失败结果，只缓存成功响应，有容量上限与
-  5 分钟 TTL，过期自动重新请求。`latest_version` 拿到列表里选中的版本后，会把对应详情响应
+  并发请求合并为一次加载，等待者复用成功响应或失败结果，只缓存成功响应；响应缓存按 LRU
+  淘汰，同时限制条目数与总字节数，并保留 5 分钟 TTL，过期条目在访问或写入缓存时清理并重新
+  请求。`latest_version` 拿到列表里选中的版本后，会把对应详情响应
   写回同一缓存键，随后的 `version` 调用不再请求一次。API 缓存和文件哈希缓存的实现都收在
   `dmcl-content` 内部，对外只暴露按路径失效的函数 `invalidate_content_paths`。
 - 项目摘要带平台类别 (`Category`) 和支持的加载器 (`LoaderTag`)，都同时携带 id 与展示名：

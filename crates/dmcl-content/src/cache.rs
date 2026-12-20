@@ -1,58 +1,67 @@
 //! 进程内缓存：在线 API 响应按请求参数缓存，本地文件哈希按路径缓存。
 //!
-//! API 缓存有容量上限与 TTL，避免上游内容更新后长期使用旧结果；文件哈希缓存以
-//! 「路径 + 大小 + 修改时间」校验，并在文件监听收到变化后按路径主动失效。
+//! API 缓存按 LRU 淘汰，同时限制条目数与总字节数，并保留 5 分钟 TTL，避免上游内容更新后
+//! 长期使用旧结果；文件哈希缓存以「路径 + 大小 + 修改时间」校验，同样按 LRU 淘汰，并在
+//! 文件监听收到变化后按路径主动失效。
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Result, anyhow};
 use dmcl_mirror::Fetched;
+use lru::LruCache;
 
 /// API 结果默认保留时间：在线元数据可能变化，不能永久缓存。
 const DEFAULT_API_TTL: Duration = Duration::from_secs(5 * 60);
 /// API 缓存默认最多保存的请求结果条目数。
 const DEFAULT_API_CAPACITY: usize = 512;
+/// API 缓存默认占用的响应字节上限。
+const DEFAULT_API_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// 并发请求合并最多保留的门闩条目数。
 const MAX_INFLIGHT_GATES: usize = 512;
 /// 文件哈希缓存默认最多保存的路径条目数。
 const DEFAULT_FILE_CAPACITY: usize = 4096;
+
+fn nonzero_capacity(capacity: usize) -> NonZeroUsize {
+    NonZeroUsize::new(capacity.max(1)).expect("缓存容量至少为 1")
+}
 
 /// 同键并发加载共享的结果：成功响应共享引用，失败只保留可复制到等待者的错误文本。
 type LoadOutcome = std::result::Result<Arc<Fetched>, String>;
 /// 同键并发加载的门闩；`Some` 表示领头的加载已经结束，等待者直接复用结果。
 type LoadGate = tokio::sync::Mutex<Option<LoadOutcome>>;
 
-/// 按请求参数缓存在线响应（响应头与响应文本）的进程内缓存。
+/// 按请求参数缓存在线响应（响应头与响应文本）的进程内 LRU 缓存。
 pub(crate) struct ResponseCache {
     inner: Mutex<ResponseCacheInner>,
     inflight: Mutex<HashMap<String, Weak<LoadGate>>>,
 }
 
 struct ResponseCacheInner {
-    entries: HashMap<String, ResponseEntry>,
-    next_seq: u64,
+    entries: LruCache<String, ResponseEntry>,
     ttl: Duration,
-    capacity: usize,
+    max_bytes: usize,
+    total_bytes: usize,
 }
 
 struct ResponseEntry {
     inserted: Instant,
-    seq: u64,
+    bytes: usize,
     response: Arc<Fetched>,
 }
 
 impl ResponseCache {
-    pub(crate) fn new(ttl: Duration, capacity: usize) -> Self {
+    pub(crate) fn new(ttl: Duration, capacity: usize, max_bytes: usize) -> Self {
         Self {
             inner: Mutex::new(ResponseCacheInner {
-                entries: HashMap::new(),
-                next_seq: 0,
+                entries: LruCache::new(nonzero_capacity(capacity)),
                 ttl,
-                capacity: capacity.max(1),
+                max_bytes,
+                total_bytes: 0,
             }),
             inflight: Mutex::new(HashMap::new()),
         }
@@ -63,39 +72,47 @@ impl ResponseCache {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let entry = inner.entries.get(key)?;
-        if entry.inserted.elapsed() >= inner.ttl {
-            inner.entries.remove(key);
+        ResponseCacheInner::purge_expired(&mut inner);
+        let ttl = inner.ttl;
+        let (expired, response) = match inner.entries.get(key) {
+            Some(entry) if entry.inserted.elapsed() < ttl => {
+                (false, Some(Arc::clone(&entry.response)))
+            }
+            Some(_) => (true, None),
+            None => return None,
+        };
+        if expired {
+            ResponseCacheInner::remove(&mut inner, key);
             return None;
         }
-        Some(Arc::clone(&entry.response))
+        response
     }
 
     pub(crate) fn insert(&self, key: String, response: Arc<Fetched>) {
+        let bytes = response_bytes(&key, &response);
         let mut inner = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !inner.entries.contains_key(&key)
-            && inner.entries.len() >= inner.capacity
-            && let Some(oldest) = inner
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.seq)
-                .map(|(key, _)| key.clone())
-        {
-            inner.entries.remove(&oldest);
-        }
-        let seq = inner.next_seq;
-        inner.next_seq += 1;
-        inner.entries.insert(
+        ResponseCacheInner::purge_expired(&mut inner);
+        inner.total_bytes = inner.total_bytes.saturating_add(bytes);
+        let replaced = inner.entries.push(
             key,
             ResponseEntry {
                 inserted: Instant::now(),
-                seq,
+                bytes,
                 response,
             },
         );
+        if let Some((_, old)) = replaced {
+            inner.total_bytes = inner.total_bytes.saturating_sub(old.bytes);
+        }
+        while inner.total_bytes > inner.max_bytes {
+            let Some((_, entry)) = inner.entries.pop_lru() else {
+                break;
+            };
+            inner.total_bytes = inner.total_bytes.saturating_sub(entry.bytes);
+        }
     }
 
     /// 同一键的并发加载只执行一次，其余调用等待并复用这次加载的成功响应或失败。
@@ -165,10 +182,45 @@ impl ResponseCache {
     }
 }
 
+impl ResponseCacheInner {
+    /// 删掉所有已过期的条目并更新字节统计；没有访问的过期条目也在这里回收。
+    fn purge_expired(&mut self) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let ttl = self.ttl;
+        let expired: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.inserted.elapsed() >= ttl)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in expired {
+            self.remove(&key);
+        }
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some(entry) = self.entries.pop(key) {
+            self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
+        }
+    }
+}
+
+/// 估算一条响应缓存占用的内存：键、响应文本与响应头。
+fn response_bytes(key: &str, response: &Fetched) -> usize {
+    key.len()
+        + response.text.len()
+        + response
+            .headers
+            .iter()
+            .map(|(name, value)| name.as_str().len() + value.as_bytes().len())
+            .sum::<usize>()
+}
+
 /// 文件路径 → 哈希缓存。
 pub(crate) struct FileHashCache {
-    entries: Arc<Mutex<HashMap<PathBuf, FileHashes>>>,
-    capacity: usize,
+    entries: Arc<Mutex<LruCache<PathBuf, FileHashes>>>,
 }
 
 impl Default for FileHashCache {
@@ -192,8 +244,7 @@ struct FileHashes {
 impl FileHashCache {
     fn with_capacity(capacity: usize) -> Self {
         Self {
-            entries: Arc::new(Mutex::new(HashMap::new())),
-            capacity: capacity.max(1),
+            entries: Arc::new(Mutex::new(LruCache::new(nonzero_capacity(capacity)))),
         }
     }
 
@@ -236,18 +287,25 @@ impl FileHashCache {
             .entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        entries.retain(|cached, _| {
-            !cached
-                .ancestors()
-                .any(|ancestor| watched.contains(ancestor))
-        });
+        let stale: Vec<PathBuf> = entries
+            .iter()
+            .filter(|(cached, _)| {
+                cached
+                    .ancestors()
+                    .any(|ancestor| watched.contains(ancestor))
+            })
+            .map(|(cached, _)| cached.clone())
+            .collect();
+        for cached in stale {
+            entries.pop(&cached);
+        }
     }
 
     fn forget(&self, path: &Path) {
         self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(path);
+            .pop(path);
     }
 
     fn cached_hash(
@@ -260,11 +318,11 @@ impl FileHashCache {
             .entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let entry = entries.get(path)?;
-        if entry.stamp != stamp {
-            entries.remove(path);
+        if entries.peek(path).is_none_or(|entry| entry.stamp != stamp) {
+            entries.pop(path);
             return None;
         }
+        let entry = entries.get(path)?;
         get(entry)
     }
 
@@ -273,7 +331,7 @@ impl FileHashCache {
             .entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let entry = entries.entry(path.to_path_buf()).or_insert(FileHashes {
+        let entry = entries.get_or_insert_mut_ref(path, || FileHashes {
             stamp,
             hashes: HashMap::new(),
         });
@@ -284,11 +342,6 @@ impl FileHashCache {
             };
         }
         update(entry);
-        if entries.len() > self.capacity
-            && let Some(evict) = entries.keys().find(|key| key.as_path() != path).cloned()
-        {
-            entries.remove(&evict);
-        }
     }
 }
 
@@ -309,7 +362,11 @@ pub(crate) struct ContentCache {
 impl ContentCache {
     fn new() -> Self {
         Self {
-            responses: ResponseCache::new(DEFAULT_API_TTL, DEFAULT_API_CAPACITY),
+            responses: ResponseCache::new(
+                DEFAULT_API_TTL,
+                DEFAULT_API_CAPACITY,
+                DEFAULT_API_MAX_BYTES,
+            ),
             files: FileHashCache::default(),
         }
     }
@@ -364,7 +421,7 @@ mod tests {
 
     #[test]
     fn response_cache_reuses_until_expiry_or_eviction() {
-        let cache = ResponseCache::new(Duration::from_secs(60), 1);
+        let cache = ResponseCache::new(Duration::from_secs(60), 1, usize::MAX);
         cache.insert("a".to_string(), response("first"));
         assert_eq!(cache.get("a").unwrap().text, "first");
 
@@ -372,14 +429,48 @@ mod tests {
         assert!(cache.get("a").is_none());
         assert_eq!(cache.get("b").unwrap().text, "second");
 
-        let expired = ResponseCache::new(Duration::ZERO, 4);
+        let expired = ResponseCache::new(Duration::ZERO, 4, usize::MAX);
         expired.insert("a".to_string(), response("first"));
         assert!(expired.get("a").is_none());
     }
 
+    #[test]
+    fn response_cache_evicts_lru_and_respects_byte_budget() {
+        let cache = ResponseCache::new(Duration::from_secs(60), 2, usize::MAX);
+        cache.insert("a".to_string(), response("a"));
+        cache.insert("b".to_string(), response("b"));
+        assert!(cache.get("a").is_some());
+        cache.insert("c".to_string(), response("c"));
+        assert!(cache.get("b").is_none());
+        assert!(cache.get("a").is_some());
+        assert!(cache.get("c").is_some());
+
+        // 单条权重是键长度 + 文本长度（1 + 100），预算 150 只够保留一条。
+        let bounded = ResponseCache::new(Duration::from_secs(60), 8, 150);
+        bounded.insert("a".to_string(), response(&"x".repeat(100)));
+        bounded.insert("b".to_string(), response(&"y".repeat(100)));
+        assert!(bounded.get("a").is_none());
+        assert_eq!(bounded.get("b").unwrap().text, "y".repeat(100));
+        let inner = bounded.inner.lock().unwrap();
+        assert_eq!(inner.entries.len(), 1);
+        assert_eq!(inner.total_bytes, 101);
+    }
+
+    #[test]
+    fn response_cache_purges_expired_entries_without_access() {
+        let cache = ResponseCache::new(Duration::ZERO, 8, usize::MAX);
+        cache.insert("a".to_string(), response("a"));
+        assert_eq!(cache.inner.lock().unwrap().entries.len(), 1);
+        cache.insert("b".to_string(), response("b"));
+        let inner = cache.inner.lock().unwrap();
+        assert_eq!(inner.entries.len(), 1);
+        assert!(inner.entries.contains("b"));
+        assert!(inner.total_bytes > 0);
+    }
+
     #[tokio::test]
     async fn response_cache_coalesces_concurrent_loads() {
-        let cache = Arc::new(ResponseCache::new(Duration::from_secs(60), 4));
+        let cache = Arc::new(ResponseCache::new(Duration::from_secs(60), 4, usize::MAX));
         let calls = Arc::new(AtomicUsize::new(0));
         let load = |calls: Arc<AtomicUsize>| async move {
             calls.fetch_add(1, Ordering::SeqCst);
@@ -446,7 +537,7 @@ mod tests {
         );
 
         cache.invalidate_paths(std::slice::from_ref(&path));
-        assert!(cache.entries.lock().unwrap().get(&path).is_none());
+        assert!(cache.entries.lock().unwrap().peek(&path).is_none());
 
         std::fs::write(&path, b"xyz").unwrap();
         cache.invalidate_paths(std::slice::from_ref(&path));
@@ -467,7 +558,7 @@ mod tests {
         assert!(!sha1(&path).is_empty());
         let _ = std::fs::remove_file(&path);
         assert_eq!(sha1(&path), "");
-        assert!(cache.entries.lock().unwrap().get(&path).is_none());
+        assert!(cache.entries.lock().unwrap().peek(&path).is_none());
     }
 
     #[test]

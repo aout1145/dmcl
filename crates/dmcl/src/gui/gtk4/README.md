@@ -108,12 +108,12 @@ gtk4/
 │       ├── custom/              # 「自定义」新建实例页
 │       └── content/             # 通用内容下载页
 ├── widgets/                     # 跨页面复用的部件与逻辑
-│   ├── account_avatar.rs        # 账户头像：默认皮肤、微软皮肤拉取与内存缓存
+│   ├── account_avatar.rs        # 账户头像：默认皮肤、微软皮肤拉取与有上限的 LRU 内存缓存
 │   ├── account_login.rs         # 微软设备代码登录窗口与流程（账户页 / 启动重试共用）
 │   ├── category_picker.rs       # 分类选择器（新建实例 / 实例设置）
 │   ├── content_list.rs          # 内容列表：行样式、徽章与视口懒加载
 │   ├── instance_icon.rs         # 实例图标来源、自动规则与 PNG 编码
-│   └── online_icon.rs           # 在线图标：全局 URL 缓存、加载解码与共用显示控件
+│   └── online_icon.rs           # 在线图标：全局 LRU 缓存、加载解码与共用显示控件
 └── assets/                      # 内置素材
     ├── icons/                   # 实例图标内置素材
     └── avatars/                 # 离线账户默认皮肤头像素材

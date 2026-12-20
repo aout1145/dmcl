@@ -1,28 +1,23 @@
-//! 在线图标：全局 URL 缓存、加载解码与共用显示控件。
+//! 在线图标：全局 LRU 缓存、加载解码与共用显示控件。
 
-use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use dmcl_mirror::Source;
+use lru::LruCache;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::gtk::gdk;
 use relm4::gtk::glib;
 
-/// 全局缓存保留的已解码纹理数量上限；超出时淘汰最久未使用的条目。
-const ICON_CACHE_CAPACITY: usize = 256;
+/// 全局 LRU 缓存保留的已解码纹理数量上限。
+const ICON_CACHE_CAPACITY: usize = 64;
 
-#[derive(Default)]
-struct IconCacheState {
-    textures: HashMap<String, gdk::Texture>,
-    order: VecDeque<String>,
-}
-
-/// 在线图标缓存：URL → 已解码纹理；只缓存成功结果，访问时更新最近使用顺序。
+/// 在线图标缓存：URL → 已解码纹理；只缓存成功结果，按 LRU 淘汰。
 pub(crate) struct IconCacheData {
-    state: Mutex<IconCacheState>,
+    state: Mutex<LruCache<String, gdk::Texture>>,
 }
 
 /// 全局共享的图标缓存句柄。
@@ -30,36 +25,22 @@ pub(crate) type IconCache = Arc<IconCacheData>;
 
 impl IconCacheData {
     fn new() -> Self {
+        let capacity = NonZeroUsize::new(ICON_CACHE_CAPACITY).expect("图标缓存容量至少为 1");
         Self {
-            state: Mutex::new(IconCacheState::default()),
+            state: Mutex::new(LruCache::new(capacity)),
         }
     }
 
     fn get(&self, url: &str) -> Option<gdk::Texture> {
         let mut state = self.state.lock().expect("图标缓存锁中毒");
-        let texture = state.textures.get(url).cloned()?;
-        if let Some(position) = state.order.iter().position(|key| key == url) {
-            state.order.remove(position);
-        }
-        state.order.push_back(url.to_string());
-        Some(texture)
+        state.get(url).cloned()
     }
 
     fn insert(&self, url: &str, texture: gdk::Texture) {
-        let mut state = self.state.lock().expect("图标缓存锁中毒");
-        if !state.textures.contains_key(url) {
-            while state.textures.len() >= ICON_CACHE_CAPACITY {
-                let Some(oldest) = state.order.pop_front() else {
-                    break;
-                };
-                state.textures.remove(&oldest);
-            }
-            state.order.push_back(url.to_string());
-        } else if let Some(position) = state.order.iter().position(|key| key == url) {
-            state.order.remove(position);
-            state.order.push_back(url.to_string());
-        }
-        state.textures.insert(url.to_string(), texture);
+        self.state
+            .lock()
+            .expect("图标缓存锁中毒")
+            .put(url.to_string(), texture);
     }
 }
 

@@ -700,6 +700,7 @@ dependencies = [
  "indexmap",
  "keyring",
  "libadwaita",
+ "lru",
  "relm4",
  "serde",
  "serde_json",
@@ -735,6 +736,7 @@ dependencies = [
  "async-trait",
  "dmcl-mirror",
  "hex",
+ "lru",
  "serde",
  "serde_json",
  "sha1",
@@ -1479,6 +1481,9 @@ name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+dependencies = [
+ "foldhash",
+]
 
 [[package]]
 name = "heck"
@@ -1972,6 +1977,15 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lru"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
+dependencies = [
+ "hashbrown",
+]
 
 [[package]]
 name = "lru-slab"
