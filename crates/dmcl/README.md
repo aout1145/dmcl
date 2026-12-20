@@ -23,8 +23,8 @@ gui/           图形前端分派与 GTK4 前端（见 src/gui/README.md、src/g
 ## 更新检查与版本号
 
 `update.rs` 只查询 GitHub Release，不下载或替换安装文件：稳定版渠道查 `/releases/latest`，
-取 tag 去掉 `v` 前缀作为远端版本；nightly 渠道查 `/releases/tags/nightly`，用发布说明里的
-版本和提交时间拼出 `<version>-nightly+<提交时间>` 作为远端版本（缺少提交时间时返回错误）。
+取 tag 去掉 `v` 前缀作为远端版本；nightly 渠道查 `/releases/tags/nightly`，直接读取发布说明
+里的 `版本`（nightly 格式 `<version>-nightly+<提交时间>`，缺少版本时返回错误）作为远端版本。
 两个渠道都把远端版本与当前构建的 `DMCL_DISPLAY_VERSION` 做预发布语义的版本号比较，所以
 同版本 nightly 切到稳定版会提示更新到正式版，nightly 之间按提交时间戳判断新旧，仓库版本
 更高的 nightly 不会提示降级到旧稳定版，同版本正式版也不会提示更新到 nightly。

@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      display_version: ${{ steps.version.outputs.display_version }}
+      timestamp: ${{ steps.version.outputs.timestamp }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,7 +30,15 @@ jobs:
           MICROSOFT_CLIENT_ID: ${{ secrets.DMCL_MICROSOFT_CLIENT_ID }}
         run: |
           version="$(python3 packaging/check-release.py)"
+          timestamp="$(git show -s --format=%ct HEAD)"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            display_version="$version"
+          else
+            display_version="$version-nightly+$timestamp"
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "display_version=$display_version" >> "$GITHUB_OUTPUT"
+          echo "timestamp=$timestamp" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             if [ "v$version" != "$GITHUB_REF_NAME" ]; then
               echo "tag $GITHUB_REF_NAME 与 Cargo.toml 的 version $version 不一致" >&2
@@ -103,6 +113,8 @@ jobs:
     name: GUI (GTK4)
     needs: preflight
     uses: ./.github/workflows/build-gtk4.yaml
+    with:
+      display_version: ${{ needs.preflight.outputs.display_version }}
     secrets:
       DMCL_MICROSOFT_CLIENT_ID: ${{ secrets.DMCL_MICROSOFT_CLIENT_ID }}
       DMCL_CURSEFORGE_API_KEY: ${{ secrets.DMCL_CURSEFORGE_API_KEY }}
@@ -111,7 +123,7 @@ jobs:
     name: Audit
     uses: ./.github/workflows/audit.yaml
 
-  # 发布：main 的每次推送覆盖 nightly prerelease，v* tag 发正式 Release。
+  # 发布：main 的每次推送重建 nightly prerelease，v* tag 发正式 Release。
   # 所有检查与三平台构建都成功才发布；只有这个 job 需要 contents: write。
   publish:
     name: Publish
@@ -146,32 +158,28 @@ jobs:
           git tag -f nightly "$GITHUB_SHA"
           git push -f origin refs/tags/nightly
 
-      # 先清空旧资产：版本号变了以后，旧命名的 zip/安装包不会自己消失。
-      # 首次运行时 nightly 还不存在，gh release view 会失败（pipefail 下整条管道也跟着失败），
-      # 所以先判断存在再清。
-      - name: Clear nightly assets
+      # 删掉旧 nightly 再重建，让它按发布时间排到 Release 列表顶部；tag 本身不删。
+      # 首次运行时 nightly 还不存在，先判断再删。
+      - name: Delete nightly release
         if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view nightly >/dev/null 2>&1; then
-            gh release view nightly --json assets --jq '.assets[].name' |
-              while IFS= read -r asset; do
-                gh release delete-asset nightly "$asset" --yes
-              done
+            gh release delete nightly --yes
           fi
 
-      # nightly 发布说明里记录版本、提交与提交时间：更新检查用版本和提交时间拼出
-      # nightly 版本号与当前构建比较，版本号也用于展示「当前版本 -> 更新到的版本」。
+      # nightly 发布说明记录完整的 nightly 版本号、提交与提交时间。
       - name: Resolve nightly metadata
         id: nightly_meta
         shell: bash
         env:
-          VERSION: ${{ needs.preflight.outputs.version }}
+          VERSION: ${{ needs.preflight.outputs.display_version }}
+          TIMESTAMP: ${{ needs.preflight.outputs.timestamp }}
         run: |
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "timestamp=$(git show -s --format=%ct "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+          echo "timestamp=$TIMESTAMP" >> "$GITHUB_OUTPUT"
 
       # 各平台产物和校验文件缺一不可，某一平台构建没上传时宁可失败也不发残缺的版本。
       - name: Publish nightly

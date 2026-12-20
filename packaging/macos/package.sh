@@ -12,7 +12,8 @@ app="$dist/Dacite.app"
 contents="$app/Contents"
 res="$contents/Resources"
 frameworks="$contents/Frameworks"
-version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)"
+base_version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)"
+version="${DMCL_PACKAGE_VERSION:-$base_version}"
 # 与其它平台的包统一用 Rust 的架构名，别混进 macOS 自己的 arm64。
 case "$(uname -m)" in
   x86_64) mac_arch=x86_64 ;;
@@ -40,7 +41,7 @@ cp "$here/launcher.sh" "$contents/MacOS/dacite"
 chmod +x "$contents/MacOS/dacite"
 cp "$root/LICENSE" "$res/LICENSE"
 
-sed "s/@VERSION@/$version/g" "$here/Info.plist" > "$contents/Info.plist"
+sed "s/@VERSION@/$base_version/g" "$here/Info.plist" > "$contents/Info.plist"
 
 # 应用图标：从 assets/icon.svg 生成 AppIcon.icns（项目里只保留这一份 logo）。
 # icon.svg 按 Linux / Windows 的观感做成近乎满版，而 macOS 要求主体缩在画布的

@@ -16,7 +16,8 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 appdir="$work/AppDir"
 tools="$work/tools"
-version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)"
+base_version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)"
+version="${DMCL_PACKAGE_VERSION:-$base_version}"
 
 linuxdeploy_version=1-alpha-20251107-1
 appimagetool_version=1.9.1

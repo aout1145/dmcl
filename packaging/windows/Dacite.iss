@@ -3,12 +3,22 @@
 ; 先出 dist/Dacite（packaging/windows/package.sh），再在仓库根目录编译：
 ;   iscc packaging\windows\Dacite.iss
 ; 版本取自 dacite.exe 的 VERSIONINFO（build.rs 从 Cargo.toml 写入，免得两处维护），
-; 也可以用 /DVersion=x.y.z 覆盖。aarch64 的包用 /DArch=aarch64 指定，默认 x86_64。
+; 也可以用 /DVersion=x.y.z 覆盖；包文件名和显示用的完整版本号优先取环境变量
+; DMCL_PACKAGE_VERSION（nightly 是 x.y.z-nightly+<提交时间>），没有时退回 Version。
+; aarch64 的包用 /DArch=aarch64 指定，默认 x86_64。
 
 #define Root AddBackslash(SourcePath) + "..\.."
 #define Dist Root + "\dist"
 #ifndef Version
   #define Version GetStringFileInfo(Dist + "\Dacite\bin\dacite.exe", "FileVersion")
+#endif
+#ifndef DisplayVersion
+  #define EnvDisplayVersion GetEnv("DMCL_PACKAGE_VERSION")
+  #if Len(EnvDisplayVersion) > 0
+    #define DisplayVersion EnvDisplayVersion
+  #else
+    #define DisplayVersion Version
+  #endif
 #endif
 #ifndef Arch
   #define Arch "x86_64"
@@ -24,7 +34,7 @@
 AppId={{CB51D2D2-5EEF-4ADF-8420-ADEF4062E080}
 AppName=Dacite
 AppVersion={#Version}
-AppVerName=Dacite {#Version}
+AppVerName=Dacite {#DisplayVersion}
 AppPublisher=a_out_
 AppPublisherURL=https://github.com/aout1145/dmcl
 AppSupportURL=https://github.com/aout1145/dmcl/issues
@@ -40,7 +50,7 @@ PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed={#InnoArch}
 ArchitecturesInstallIn64BitMode={#InnoArch}
 OutputDir={#Dist}
-OutputBaseFilename=Dacite-{#Version}-windows-{#Arch}-setup
+OutputBaseFilename=Dacite-{#DisplayVersion}-windows-{#Arch}-setup
 SetupIconFile={#Root}\assets\icon.ico
 UninstallDisplayIcon={app}\bin\dacite.exe
 ; GTK 运行时文件多且重复度高，固体压缩收益明显。

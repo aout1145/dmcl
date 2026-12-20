@@ -187,14 +187,16 @@ GTK4 构建会读取 `DMCL_MICROSOFT_CLIENT_ID`，并在配置了 `DMCL_CURSEFOR
 注入，产出带运行时的包：Linux 是 `Dacite-<version>-linux-<arch>.AppImage`，Windows 是
 `Dacite-<version>-windows-<arch>.zip` 与 Inno Setup 安装包
 `Dacite-<version>-windows-<arch>-setup.exe`，macOS 是 `Dacite-<version>-macos-<arch>.zip`；
-发布时另附 `SHA256SUMS.txt`。
+发布时另附 `SHA256SUMS.txt`。这里的 `<version>` 是该次构建的显示版本：稳定版构建是纯
+版本号，nightly 构建是 `<version>-nightly+<提交时间戳>`。
 
-推送到 `main` 时这些包会覆盖发布到 `nightly` prerelease；推送 `v<version>` tag 时发布
-Release，说明由 GitHub 自动生成。Release 只分发上述 GTK4 包，命令行版本从源码用默认构建
-编译。GTK4 构建时 CI 设置 `DMCL_BUILD_CHANNEL`（`v*` tag 为 `stable`，其余默认 `nightly`），
-`build.rs` 自动从 git 获取提交时间（可用 `DMCL_COMMIT_TIME` / `SOURCE_DATE_EPOCH` 覆盖），
-生成显示用版本号 `<version>-nightly+<提交时间戳>`；nightly 发布说明也记录版本、提交与提交
-时间，更新检查据此判断是否有新构建。
+推送到 `main` 时删除并重建 `nightly` prerelease，让它按发布时间排在 Release 列表顶部；
+nightly 的资产文件名和发布说明里的版本都使用 nightly 格式的显示版本。推送 `v<version>`
+tag 时发布标题为 `v<version>` 的 Release，说明由 GitHub 自动生成。Release 只分发上述
+GTK4 包，命令行版本从源码用默认构建编译。GTK4 构建时 CI 设置 `DMCL_BUILD_CHANNEL`
+（`v*` tag 为 `stable`，其余默认 `nightly`），`build.rs` 自动从 git 获取提交时间（可用
+`DMCL_COMMIT_TIME` / `SOURCE_DATE_EPOCH` 覆盖），生成显示用版本号
+`<version>-nightly+<提交时间戳>`；两个更新渠道都用完整显示版本做版本号比较。
 
 ## 开发与测试
 

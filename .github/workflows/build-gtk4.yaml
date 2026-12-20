@@ -1,5 +1,9 @@
 on:
   workflow_call:
+    inputs:
+      display_version:
+        required: true
+        type: string
     secrets:
       DMCL_MICROSOFT_CLIENT_ID:
         required: false
@@ -23,6 +27,8 @@ jobs:
     # 注意：`ubuntu-latest` 在 2026-11 之前仍是 Ubuntu 24.04（GTK 4.14），所以显式用
     # `ubuntu-26.04`；它的 GTK 4.22 / libadwaita 1.9 与依赖的 v4_22 / v1_9 feature 匹配。
     runs-on: ubuntu-26.04
+    env:
+      DMCL_PACKAGE_VERSION: ${{ inputs.display_version }}
     steps:
       - uses: actions/checkout@v7
 
@@ -85,6 +91,8 @@ jobs:
       matrix:
         arch: [x86_64]
     runs-on: windows-latest
+    env:
+      DMCL_PACKAGE_VERSION: ${{ inputs.display_version }}
     defaults:
       run:
         shell: msys2 {0}
@@ -203,6 +211,8 @@ jobs:
       matrix:
         arch: [aarch64]
     runs-on: macos-latest
+    env:
+      DMCL_PACKAGE_VERSION: ${{ inputs.display_version }}
     steps:
       - uses: actions/checkout@v7
 

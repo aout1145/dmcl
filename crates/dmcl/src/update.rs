@@ -90,11 +90,7 @@ fn parse_release(text: &str, channel: UpdateChannel, current_version: &str) -> R
             version
         }
         UpdateChannel::Nightly => {
-            let remote_time =
-                nightly_commit_time(&release).ok_or_else(|| anyhow!("nightly 发布缺少提交时间"))?;
-            let base = release_body_field(&release, "版本")
-                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-            format!("{base}-nightly+{remote_time}")
+            release_body_field(&release, "版本").ok_or_else(|| anyhow!("nightly 发布缺少版本"))?
         }
     };
     let is_newer = compare_to(&remote, current_version, Cmp::Gt)
@@ -108,10 +104,6 @@ fn parse_release(text: &str, channel: UpdateChannel, current_version: &str) -> R
     } else {
         Ok(UpdateCheck::UpToDate)
     }
-}
-
-fn nightly_commit_time(release: &Release) -> Option<u64> {
-    release_body_field(release, "提交时间")?.parse().ok()
 }
 
 /// 从发布说明里取一行 `- 字段：值` 的第一个值。
@@ -185,7 +177,7 @@ mod tests {
     fn nightly_compares_full_versions_including_timestamp() {
         let release = r#"{
             "tag_name": "nightly",
-            "body": "- 版本：0.1.0\n- 提交时间：2000\n",
+            "body": "- 版本：0.1.0-nightly+2000\n- 提交时间：2000\n",
             "html_url": "https://github.com/aout1145/dmcl/releases/tag/nightly"
         }"#;
         let UpdateCheck::Available(info) =
@@ -208,8 +200,8 @@ mod tests {
     }
 
     #[test]
-    fn nightly_requires_remote_commit_time() {
-        let release = r#"{"tag_name": "nightly", "body": "- 提交：abcdef1\n"}"#;
+    fn nightly_requires_version() {
+        let release = r#"{"tag_name": "nightly", "body": "- 提交时间：2000\n"}"#;
         assert!(parse_release(release, UpdateChannel::Nightly, "0.0.1").is_err());
     }
 

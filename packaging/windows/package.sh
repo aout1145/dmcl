@@ -11,7 +11,8 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 out="$root/dist/Dacite"
-version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)"
+base_version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)"
+version="${DMCL_PACKAGE_VERSION:-$base_version}"
 
 # MSYS2 的 x86_64 环境是 CLANG64，aarch64 是 CLANGARM64，运行时分别装在这两个前缀下。
 case "$(uname -m)" in
