@@ -44,6 +44,8 @@ jobs:
         run: cargo test --workspace
 
       - name: Build
+        env:
+          DMCL_BUILD_CHANNEL: ${{ startsWith(github.ref, 'refs/tags/v') && 'stable' || 'nightly' }}
         run: cargo build --workspace --release
 
       - uses: actions/upload-artifact@v7

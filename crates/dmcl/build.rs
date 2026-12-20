@@ -1,11 +1,94 @@
-//! 把图标与版本信息编译进 dacite.exe。
+//! 构建脚本：生成界面 / CLI 使用的完整版本号，并把图标与版本信息编译进 Windows
+//! 可执行文件。
 //!
-//! 资源编译器和产物都是 Windows 专用的，所以只在宿主是 Windows 时执行；从别的
-//! 平台交叉编译时不出图标，但不影响构建。
+//! 提交时间优先读取环境变量，其次从 git 仓库获取；资源编译器和产物都是 Windows
+//! 专用的，所以只在宿主是 Windows 时执行；从别的平台交叉编译时不出图标，但不影响构建。
+
+use std::path::Path;
+use std::process::Command;
 
 fn main() {
+    for var in [
+        "DMCL_BUILD_CHANNEL",
+        "DMCL_COMMIT_TIME",
+        "SOURCE_DATE_EPOCH",
+    ] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let commit_time = resolve_commit_time(&root);
+    let channel = build_channel();
+    println!("cargo:rustc-env=DMCL_BUILD_CHANNEL={channel}");
+    if let Some(time) = commit_time {
+        println!("cargo:rustc-env=DMCL_BUILD_COMMIT_TIME={time}");
+    }
+    println!(
+        "cargo:rustc-env=DMCL_DISPLAY_VERSION={}",
+        display_version(channel, commit_time)
+    );
+
     #[cfg(windows)]
     windows_resources();
+}
+
+/// 归一化构建渠道：只有显式 `stable` 才是稳定版，缺省及其他值都按 nightly。
+fn build_channel() -> &'static str {
+    if std::env::var("DMCL_BUILD_CHANNEL")
+        .is_ok_and(|channel| channel.trim().eq_ignore_ascii_case("stable"))
+    {
+        "stable"
+    } else {
+        "nightly"
+    }
+}
+
+/// `CARGO_PKG_VERSION` 加上 nightly 构建的渠道标记与提交时间。
+///
+/// `DMCL_BUILD_CHANNEL` 缺省视为 nightly，只有显式设为 `stable` 时才使用纯版本号。
+fn display_version(channel: &str, commit_time: Option<u64>) -> String {
+    let base = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    if channel == "stable" {
+        return base;
+    }
+    match commit_time {
+        Some(time) => format!("{base}-nightly+{time}"),
+        None => format!("{base}-nightly"),
+    }
+}
+
+fn resolve_commit_time(root: &Path) -> Option<u64> {
+    if let Some(time) = env_nonempty("DMCL_COMMIT_TIME").and_then(|time| time.parse().ok()) {
+        return Some(time);
+    }
+    if let Some(time) =
+        git_output(root, &["show", "-s", "--format=%ct", "HEAD"]).and_then(|time| time.parse().ok())
+    {
+        return Some(time);
+    }
+    env_nonempty("SOURCE_DATE_EPOCH").and_then(|time| time.parse().ok())
+}
+
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn git_output(root: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let text = text.trim().to_string();
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(windows)]

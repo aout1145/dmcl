@@ -51,6 +51,8 @@ jobs:
         run: cargo test -p dmcl --features gtk4
 
       - name: Build (gtk4)
+        env:
+          DMCL_BUILD_CHANNEL: ${{ startsWith(github.ref, 'refs/tags/v') && 'stable' || 'nightly' }}
         run: cargo build -p dmcl --features gtk4 --release
 
       - name: Package (AppImage)
@@ -149,6 +151,8 @@ jobs:
         run: cargo test -p dmcl --features gtk4
 
       - name: Build (gtk4)
+        env:
+          DMCL_BUILD_CHANNEL: ${{ startsWith(github.ref, 'refs/tags/v') && 'stable' || 'nightly' }}
         run: cargo build -p dmcl --features gtk4 --release
 
       - name: Package (zip)
@@ -222,6 +226,8 @@ jobs:
         run: cargo test -p dmcl --features gtk4
 
       - name: Build (gtk4)
+        env:
+          DMCL_BUILD_CHANNEL: ${{ startsWith(github.ref, 'refs/tags/v') && 'stable' || 'nightly' }}
         run: cargo build -p dmcl --features gtk4 --release
 
       - name: Package (.app)
@@ -289,6 +295,16 @@ jobs:
               done
           fi
 
+      # nightly 发布说明里记录版本、提交与提交时间：更新检查用提交时间比较，
+      # 版本号用于展示「当前版本 -> 更新到的版本」。
+      - name: Resolve nightly metadata
+        id: nightly_meta
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "timestamp=$(git show -s --format=%ct "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
+
       # 四个文件缺一不可，某一平台构建没上传时宁可失败也不发残缺的版本。
       - name: Publish nightly
         if: github.ref == 'refs/heads/main'
@@ -298,7 +314,9 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Nightly
           body: |
+            - 版本：${{ steps.nightly_meta.outputs.version }}
             - 提交：${{ github.sha }}
+            - 提交时间：${{ steps.nightly_meta.outputs.timestamp }}
           prerelease: true
           make_latest: false
           fail_on_unmatched_files: true

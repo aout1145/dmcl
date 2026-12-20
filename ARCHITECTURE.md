@@ -179,7 +179,11 @@ CI 会读取仓库 secret `DMCL_MICROSOFT_CLIENT_ID`，在 Linux / Windows / mac
 `Dacite-<version>-windows-<arch>-setup.exe`，macOS 是 `Dacite-<version>-macos-<arch>.zip`。
 
 推送到 `main` 时这些包会覆盖发布到 `nightly` prerelease；推送 `v<version>` tag（须与根
-`Cargo.toml` 的 `version` 一致）时发布正式 Release，说明由 GitHub 自动生成。
+`Cargo.toml` 的 `version` 一致）时发布正式 Release，说明由 GitHub 自动生成。GTK4 构建时
+CI 设置 `DMCL_BUILD_CHANNEL`（`v*` tag 为 `stable`，其余默认 `nightly`），`build.rs`
+自动从 git 获取提交时间（可用 `DMCL_COMMIT_TIME` / `SOURCE_DATE_EPOCH` 覆盖），生成显示用
+版本号 `<version>-nightly+<提交时间戳>`；nightly 发布说明也记录版本、提交与提交时间，更新
+检查据此判断是否有新构建。
 
 ## 开发与测试
 

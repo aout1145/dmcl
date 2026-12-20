@@ -709,6 +709,7 @@ dependencies = [
  "sysinfo",
  "time",
  "tokio",
+ "version-compare",
  "winresource",
  "zip",
 ]

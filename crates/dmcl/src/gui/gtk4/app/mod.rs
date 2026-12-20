@@ -19,10 +19,17 @@ mod setup;
 pub(crate) mod shell;
 mod tasks;
 mod toast;
+pub(crate) mod update;
 
 pub(crate) use config_store::ConfigRef;
 pub(crate) use shell::Shell;
 pub(crate) use toast::{PageToast, ToastService};
+pub(crate) use update::{UpdateState, UpdateStore};
+
+/// 打开「关于」对话框；标题栏菜单与首选项共用。
+pub(crate) fn show_about(parent: &impl IsA<gtk::Widget>) {
+    header::about::show(parent);
+}
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -78,6 +85,8 @@ enum AppMsg {
     OpenPreferences,
     /// 打开「关于」对话框（主菜单的应用级 action）。
     About,
+    /// 启动时自动检查更新有了结果。
+    UpdateChecked(Result<crate::update::UpdateCheck, String>),
     /// 某个标签已经被移除；清理对应页面的标签句柄。
     TabClosed(adw::TabPage),
     /// 主窗口收到关闭请求。
@@ -317,8 +326,11 @@ impl SimpleComponent for AppModel {
         background_tasks::spawn(config.clone());
 
         // 设置页同样是常驻页面；启动时创建，之后重复触发只聚焦已有标签。
+        let update_store = Rc::new(update::UpdateStore::new());
         let preferences = PageSlot {
-            controller: PreferencesPage::builder().launch(shell.clone()).detach(),
+            controller: PreferencesPage::builder()
+                .launch((shell.clone(), Rc::clone(&update_store)))
+                .detach(),
             tab: None,
         };
 
@@ -385,6 +397,14 @@ impl SimpleComponent for AppModel {
             });
         }
 
+        let (auto_check_updates, update_channel) = {
+            let config = config.read();
+            (
+                config.launcher.auto_check_updates,
+                config.launcher.update_channel,
+            )
+        };
+
         let mut model = AppModel {
             _tasks: tasks,
             header,
@@ -402,6 +422,30 @@ impl SimpleComponent for AppModel {
             window: root,
         };
         model.open_home(&startup_root_name);
+
+        // 启动后在后台检查启动器更新；首次启动向导期间不打扰。
+        if !first_run
+            && auto_check_updates
+            && let Some(generation) = update_store.begin_check()
+        {
+            let input = sender.input_sender().clone();
+            let store = Rc::clone(&update_store);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            relm4::spawn(async move {
+                let result = crate::update::check_update(update_channel)
+                    .await
+                    .map_err(|err| format!("{err:#}"));
+                let _ = tx.send(result);
+            });
+            relm4::spawn_local(async move {
+                if let Ok(result) = rx.await
+                    && store.finish(generation, &result)
+                {
+                    let _ = input.send(AppMsg::UpdateChecked(result));
+                }
+            });
+        }
+
         ComponentParts { model, widgets }
     }
 
@@ -454,6 +498,10 @@ impl SimpleComponent for AppModel {
                 let _ = self.header.sender().send(HeaderMsg::SetRunningCount(count));
             }
             AppMsg::Tasks(TaskCenterOut::Quit) => self.save_window_state_and_quit(),
+            AppMsg::UpdateChecked(Ok(crate::update::UpdateCheck::Available(info))) => {
+                update::show_dialog(&self.window, &info);
+            }
+            AppMsg::UpdateChecked(_) => {}
             AppMsg::TabClosed(page) => {
                 // 一次性页面：关闭即销毁。
                 self.page_host.close(&page);

@@ -26,7 +26,7 @@ use commands::account::login::LoginType;
 #[derive(Parser, Debug)]
 #[command(
     name = "dacite",
-    version = env!("CARGO_PKG_VERSION"),
+    version = env!("DMCL_DISPLAY_VERSION"),
     long_about = None,
     disable_help_subcommand = true
 )]
@@ -570,6 +570,12 @@ mod tests {
                 "不该还有命令 {removed}: {names:?}"
             );
         }
+    }
+
+    #[test]
+    fn version_output_uses_the_display_version() {
+        let root = localized_command();
+        assert_eq!(root.get_version(), Some(env!("DMCL_DISPLAY_VERSION")));
     }
 
     #[test]

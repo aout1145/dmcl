@@ -7,5 +7,6 @@
 pub mod cli;
 pub mod config;
 pub mod gui;
+pub mod update;
 
 pub use config::Config;

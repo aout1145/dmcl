@@ -9,6 +9,7 @@ mod appearance;
 mod directory;
 mod download;
 mod java;
+mod update;
 
 use std::rc::Rc;
 
@@ -17,7 +18,7 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::gui::gtk4::app::{PageToast, Shell, config_store};
+use crate::gui::gtk4::app::{PageToast, Shell, UpdateStore, config_store};
 
 use super::common::JavaProbeCache;
 use super::game::{GameOptionsInit, GameOptionsMsg, GameOptionsPage, GlobalGameOptionsTarget};
@@ -29,6 +30,7 @@ use directory::DirectoryMsg;
 pub(crate) use directory::DirectoryPage;
 use download::{DownloadMsg, DownloadPage, DownloadPageInit};
 use java::{JavaMsg, JavaPage, JavaPageInit};
+use update::{UpdateMsg, UpdatePage};
 
 /// 首选项页收到的消息。
 #[derive(Debug)]
@@ -50,11 +52,13 @@ pub(crate) struct PreferencesPage {
     appearance: Controller<AppearancePage>,
     /// 「下载」分类。
     download: Controller<DownloadPage>,
+    /// 「更新」分类。
+    update: Controller<UpdatePage>,
 }
 
 #[relm4::component(pub(crate))]
 impl SimpleComponent for PreferencesPage {
-    type Init = Rc<Shell>;
+    type Init = (Rc<Shell>, Rc<UpdateStore>);
     type Input = PreferencesMsg;
     type Output = ();
 
@@ -151,6 +155,14 @@ impl SimpleComponent for PreferencesPage {
                                     set_icon_name: Some("folder-download-symbolic"),
                                 },
                             },
+
+                            append = &adw::ActionRow {
+                                set_title: "启动器",
+                                set_activatable: true,
+                                add_prefix = &gtk::Image {
+                                    set_icon_name: Some("software-update-available-symbolic"),
+                                },
+                            },
                         },
                     },
                 },
@@ -172,7 +184,7 @@ impl SimpleComponent for PreferencesPage {
     }
 
     fn init(
-        shell: Self::Init,
+        (shell, update_store): Self::Init,
         root_widget: Self::Root,
         _sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
@@ -202,6 +214,9 @@ impl SimpleComponent for PreferencesPage {
             })
             .detach();
         let appearance = AppearancePage::builder().launch(shell.clone()).detach();
+        let update = UpdatePage::builder()
+            .launch((shell.clone(), update_store))
+            .detach();
         let download = DownloadPage::builder()
             .launch(DownloadPageInit {
                 shell,
@@ -218,6 +233,7 @@ impl SimpleComponent for PreferencesPage {
         content_stack.add_named(game.widget(), Some("game"));
         content_stack.add_named(appearance.widget(), Some("appearance"));
         content_stack.add_named(download.widget(), Some("download"));
+        content_stack.add_named(update.widget(), Some("update"));
 
         let widgets = view_output!();
 
@@ -254,6 +270,7 @@ impl SimpleComponent for PreferencesPage {
             |index| match index {
                 0 => Some("appearance"),
                 1 => Some("download"),
+                2 => Some("update"),
                 _ => None,
             },
             Rc::clone(&lists),
@@ -272,6 +289,7 @@ impl SimpleComponent for PreferencesPage {
             game,
             appearance,
             download,
+            update,
         };
         ComponentParts { model, widgets }
     }
@@ -285,6 +303,7 @@ impl SimpleComponent for PreferencesPage {
                 let _ = self.game.sender().send(GameOptionsMsg::Reload);
                 let _ = self.appearance.sender().send(AppearanceMsg::ConfigChanged);
                 let _ = self.download.sender().send(DownloadMsg::ConfigChanged);
+                let _ = self.update.sender().send(UpdateMsg::ConfigChanged);
             }
         }
     }

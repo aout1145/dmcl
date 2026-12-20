@@ -12,7 +12,7 @@ use relm4::gtk;
 use relm4::gtk::glib::variant::ToVariant;
 use relm4::prelude::*;
 
-mod about;
+pub(crate) mod about;
 mod root_row;
 
 use root_row::{RootRow, RootRowOut};

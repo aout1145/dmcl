@@ -13,7 +13,7 @@
 //! 文件的存在（见各自的 `*Options`）。
 //!
 //! 全局配置分为 `format` 与 `launch` / `accounts` / `javas` / `minecraft_roots` /
-//! `minecraft_root` / `download` / `gtk4` 七部分；每个实例还可以在
+//! `minecraft_root` / `download` / `gtk4` / `launcher` 八部分；每个实例还可以在
 //! `<minecraft_root>/versions/<version_name>/.dmcl/dmcl.json` 里写 `format`、`launch` 覆盖层和
 //! `instance` 元数据（目前是分类 `instance.category`）。
 //!
@@ -38,14 +38,16 @@
 //!                 "enable_http_cache": true, "enable_file_hash_cache": true, … },
 //!   "gtk4": { "theme": "system", "accent": "system", "font_scale": 100,
 //!             "renderer": "auto", "window_width": 960, "window_height": 640,
-//!             "window_maximized": false }
+//!             "window_maximized": false },
+//!   "launcher": { "update_channel": "stable", "auto_check_updates": true }
 //! }
 //! ```
 //!
 //! 动态表（`accounts` / `javas` / `minecraft_roots`）用 [`IndexMap`] 保存，顺序与配置文件一致。
 //!
 //! 各配置段的默认值、解析与校验分散在 `account.rs` / `java.rs` / `root.rs` /
-//! `launch.rs` / `download.rs`；本模块只负责整份文档的读写、格式版本、恢复备份与跨段编排。
+//! `launch.rs` / `download.rs` / `gtk4.rs` / `launcher.rs`；本模块只负责整份文档的读写、
+//! 格式版本、恢复备份与跨段编排。
 
 mod account;
 mod download;
@@ -53,6 +55,7 @@ mod gtk4;
 mod instance;
 mod java;
 mod launch;
+mod launcher;
 mod root;
 
 pub use account::AccountConfig;
@@ -74,6 +77,7 @@ pub use launch::{
     GameIntegrity, JvmCompatibility, LaunchConfig, LoadedInstanceConfig, ProcessPriority,
     QuickPlayConfig, QuickPlayTarget,
 };
+pub use launcher::{LauncherConfig, UpdateChannel};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -108,6 +112,7 @@ pub struct Config {
     pub minecraft_root: String,
     pub download: DownloadConfig,
     pub gtk4: Gtk4Config,
+    pub launcher: LauncherConfig,
 }
 
 impl Default for Config {
@@ -121,6 +126,7 @@ impl Default for Config {
             minecraft_root: root::OFFICIAL_ROOT_NAME.to_string(),
             download: DownloadConfig::default(),
             gtk4: Gtk4Config::default(),
+            launcher: LauncherConfig::default(),
         }
     }
 }
@@ -374,6 +380,10 @@ impl Config {
                 }
                 "gtk4" => {
                     config.gtk4 = parse_struct_section("gtk4", body, config.gtk4, &mut warnings);
+                }
+                "launcher" => {
+                    config.launcher =
+                        parse_struct_section("launcher", body, config.launcher, &mut warnings);
                 }
                 "accounts" => {
                     config.accounts = parse_table("accounts", body, config.accounts, &mut warnings);
@@ -1046,6 +1056,44 @@ mod tests {
                 .key()
                 .is_some_and(|key| key.contains("gtk4.renderer"))
         );
+    }
+
+    #[test]
+    fn launcher_settings_read_known_values_and_reject_unknown_ones() {
+        let (config, warnings) = Config::parse(
+            r#"{"format":1,"launcher": {"update_channel": "nightly", "auto_check_updates": false}}"#,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.launcher.update_channel, UpdateChannel::Nightly);
+        assert!(!config.launcher.auto_check_updates);
+
+        let (config, warnings) = Config::parse(
+            r#"{"format":1,"launcher": {"update_channel": "beta", "auto_check_updates": 1}}"#,
+        );
+        assert_eq!(config.launcher.update_channel, UpdateChannel::default());
+        assert!(config.launcher.auto_check_updates);
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings.iter().any(|warning| {
+            warning
+                .key()
+                .is_some_and(|key| key.contains("launcher.update_channel"))
+        }));
+        assert!(warnings.iter().any(|warning| {
+            warning
+                .key()
+                .is_some_and(|key| key.contains("launcher.auto_check_updates"))
+        }));
+    }
+
+    #[test]
+    fn update_channel_defaults_to_the_running_build_type() {
+        let expected = if env!("DMCL_BUILD_CHANNEL") == "stable" {
+            UpdateChannel::Stable
+        } else {
+            UpdateChannel::Nightly
+        };
+        assert_eq!(UpdateChannel::for_current_build(), expected);
+        assert_eq!(LauncherConfig::default().update_channel, expected);
     }
 
     #[test]

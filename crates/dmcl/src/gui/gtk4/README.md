@@ -2,7 +2,7 @@
 
 `crates/dmcl/src/gui/gtk4` —— Dacite 的 GTK4 + libadwaita 前端，框架用 [relm4]。
 面向开发者；整体架构见仓库根 [ARCHITECTURE.md](../../../../../ARCHITECTURE.md)，应用层与配置见
-[crates/dmcl/README.md](../../../README.md)。
+[crates/dmcl/README.md](../../../README.md) 与 [config/README.md](../../config/README.md)。
 
 本文只讲**整体架构与实现约定**。单个目录的职责放在各目录的 `README.md` 里。
 
