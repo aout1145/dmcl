@@ -6,7 +6,9 @@
 //! 监听，增删文件后自动重扫；分类显示时才扫描，jar 解析、图标解码和在线请求都在后台进行，
 //! 避免阻塞主线程。每行右侧提供禁用 / 启用开关，点击行打开详情对话框，展示图标、名称、版本、
 //! 各平台项目页链接与升级入口（无法在线识别的内容不显示升级）；顶部可一次检查并升级全部
-//! 可升级内容。关闭版本隔离时只管理共享的根目录，页面顶部提示未开启，开启后可使用完整功能。
+//! 可升级内容。关闭版本隔离时禁用所有类型的检查更新 / 升级，并禁用模组安装（资源包与光影包
+//! 仍可安装）；模组页未检测到 Fabric / Forge / NeoForge 时禁用安装、检查更新与升级。已装
+//! 内容的查看、详情、打开目录与禁用 / 启用开关始终可用。
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -19,7 +21,7 @@ use dmcl_content::{
     ContentType, IdentifiedVersion, InstalledContent, LocalContent, ProjectRef, ProjectSummary,
     ProviderId, Providers, UpgradeCandidate, UpgradeCheck, UpgradePlan, effective_api_key,
 };
-use dmcl_game::VersionRef;
+use dmcl_game::{DetectedLoaderKind, VersionRef, detect_version};
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mirror::Source;
 use dmcl_watch::{Event, WatchSpec, WatchTarget, Watcher};
@@ -66,6 +68,32 @@ pub(crate) struct ContentSpec {
     /// 分组标题下的说明文字。
     pub description: &'static str,
     pub empty_title: &'static str,
+}
+
+/// 内容管理当前允许的操作。
+///
+/// 关闭版本隔离时所有类型禁用检查更新与升级，模组页还禁用安装；模组页未检测到
+/// Fabric / Forge / NeoForge 时禁用安装与检查更新 / 升级。资源包与光影包不依赖加载器。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ContentAccess {
+    kind: ContentType,
+    isolated: bool,
+    /// 模组页为 `None` 表示正在检测，非模组页恒为 `Some(true)`。
+    has_loader: Option<bool>,
+}
+
+impl ContentAccess {
+    fn loader_ready(self) -> bool {
+        self.kind != ContentType::Mod || self.has_loader == Some(true)
+    }
+
+    fn can_install(self) -> bool {
+        self.kind != ContentType::Mod || self.isolated && self.has_loader == Some(true)
+    }
+
+    fn can_upgrade(self) -> bool {
+        self.isolated && self.loader_ready()
+    }
 }
 
 /// 内容管理页发给实例设置页的动作。
@@ -132,6 +160,8 @@ pub(crate) enum ContentMsg {
     },
     /// 实例改名了，游戏目录可能跟着变。
     Renamed(String),
+    /// 模组页的加载器检测完成。
+    LoaderDetected { generation: u64, has_loader: bool },
 }
 
 /// 一次扫描的结果，行已经按展示顺序排好。
@@ -197,11 +227,11 @@ pub(crate) struct ContentPage {
     spec: ContentSpec,
     /// 当前生效的游戏目录：版本隔离开启时是实例目录，否则是 root。
     game_dir: PathBuf,
-    /// 版本隔离是否开启；关闭时只能管理共享目录，依赖 MC 版本的功能不可用。
-    isolated: bool,
+    access: ContentAccess,
     source: Source,
     providers: Arc<Providers>,
     list: Controller<ContentList>,
+    install_button: gtk::Button,
     upgrade_all_button: gtk::Button,
     refresh_indicator: gtk::Box,
     rows: Vec<RowInfo>,
@@ -217,6 +247,9 @@ pub(crate) struct ContentPage {
     watch_task: Option<TaskGuard>,
     /// 当前扫描任务；重扫或页面销毁时中止。
     reload_task: Option<TaskGuard>,
+    /// 加载器检测代次；只接受最新一次检测的结果。
+    loader_generation: u64,
+    loader_task: Option<TaskGuard>,
     /// 正在进行的检查更新任务；行检查可并行，全部检查占用所有行。
     upgrade_checks: Vec<UpgradeCheckTask>,
     /// 禁用 / 启用文件重命名进行中。
@@ -250,16 +283,6 @@ impl SimpleComponent for ContentPage {
         gtk::Box {
             set_orientation: gtk::Orientation::Vertical,
             set_vexpand: true,
-
-            #[local_ref]
-            isolation_banner -> adw::Banner {
-                set_margin_top: 12,
-                set_margin_start: 12,
-                set_margin_end: 12,
-
-                #[watch]
-                set_revealed: !model.isolated,
-            },
 
             gtk::Overlay {
                 set_vexpand: true,
@@ -323,6 +346,15 @@ impl SimpleComponent for ContentPage {
             let config = config.read();
             effective_game_dir(&config, &root_path, &name)
         };
+        let access = ContentAccess {
+            kind: spec.kind,
+            isolated,
+            has_loader: if spec.kind == ContentType::Mod {
+                None
+            } else {
+                Some(true)
+            },
+        };
 
         let (source, providers) = {
             let config = config.read();
@@ -340,6 +372,7 @@ impl SimpleComponent for ContentPage {
                     .build(),
             )
             .tooltip_text(content_install_label(spec.kind))
+            .sensitive(access.can_install())
             .valign(gtk::Align::Center)
             .build();
         download.add_css_class("flat");
@@ -406,10 +439,6 @@ impl SimpleComponent for ContentPage {
         list.widget().set_description(Some(spec.description));
         list.widget().set_header_suffix(Some(&header_suffix));
 
-        let isolation_banner = adw::Banner::builder()
-            .title("版本隔离未开启，开启后可使用完整功能。")
-            .build();
-
         let mut model = Self {
             config,
             shell,
@@ -418,10 +447,11 @@ impl SimpleComponent for ContentPage {
             name,
             spec,
             game_dir,
-            isolated,
+            access,
             source,
             providers,
             list,
+            install_button: download,
             upgrade_all_button,
             refresh_indicator,
             rows: Vec::new(),
@@ -433,6 +463,8 @@ impl SimpleComponent for ContentPage {
             generation: 0,
             watch_task: None,
             reload_task: None,
+            loader_generation: 0,
+            loader_task: None,
             upgrade_checks: Vec::new(),
             toggle_pending: false,
             upgrade_running: false,
@@ -462,6 +494,11 @@ impl SimpleComponent for ContentPage {
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
         match message {
             ContentMsg::Download => {
+                if !self.access.can_install() {
+                    self.shell
+                        .page_toast(&self.page_toast, self.install_blocked_text());
+                    return;
+                }
                 let _ = sender.output(ContentOut::Download {
                     kind: self.spec.kind,
                 });
@@ -473,10 +510,11 @@ impl SimpleComponent for ContentPage {
                     let config = self.config.read();
                     effective_game_dir(&config, &self.root_path, &self.name)
                 };
-                if isolated != self.isolated || game_dir != self.game_dir {
-                    self.isolated = isolated;
+                if isolated != self.access.isolated || game_dir != self.game_dir {
+                    self.access.isolated = isolated;
                     self.stale = true;
                 }
+                self.refresh_loader(&sender);
                 // 上次扫描失败后，下次显示时再试一次。
                 if self.error.is_some() {
                     self.stale = true;
@@ -624,6 +662,16 @@ impl SimpleComponent for ContentPage {
             ContentMsg::Renamed(name) => {
                 self.name = name;
                 self.stale = true;
+                self.refresh_loader(&sender);
+            }
+            ContentMsg::LoaderDetected {
+                generation,
+                has_loader,
+            } => {
+                if generation == self.loader_generation {
+                    self.loader_task = None;
+                    self.access.has_loader = Some(has_loader);
+                }
             }
         }
         self.reload_if_idle(&sender);
@@ -639,7 +687,7 @@ impl ContentPage {
             let config = self.config.read();
             effective_game_dir(&config, &self.root_path, &self.name)
         };
-        self.isolated = isolated;
+        self.access.isolated = isolated;
         if game_dir != self.game_dir {
             self.game_dir = game_dir;
             self.restart_watch(sender.clone());
@@ -749,6 +797,64 @@ impl ContentPage {
         ))));
     }
 
+    /// 模组页在显示或改名时重新检测加载器；资源包 / 光影包不依赖加载器。
+    fn refresh_loader(&mut self, sender: &ComponentSender<Self>) {
+        if self.spec.kind != ContentType::Mod {
+            return;
+        }
+        self.loader_generation += 1;
+        let generation = self.loader_generation;
+        self.access.has_loader = None;
+        let reference = VersionRef::new(self.root_path.clone(), self.name.clone());
+        let input = sender.input_sender().clone();
+        let task = relm4::spawn(async move {
+            let has_loader = detect_version(&reference).await.is_ok_and(|detected| {
+                detected.loaders.iter().any(|loader| {
+                    matches!(
+                        loader.kind,
+                        DetectedLoaderKind::Fabric
+                            | DetectedLoaderKind::Forge
+                            | DetectedLoaderKind::NeoForge
+                    )
+                })
+            });
+            let _ = input.send(ContentMsg::LoaderDetected {
+                generation,
+                has_loader,
+            });
+        });
+        self.loader_task = Some(TaskGuard(task));
+    }
+
+    fn install_blocked_text(&self) -> &'static str {
+        if !self.access.isolated {
+            "版本隔离未开启，无法安装模组"
+        } else if self.access.has_loader.is_none() {
+            "正在检测模组加载器，请稍候"
+        } else {
+            "未安装模组加载器，无法安装模组"
+        }
+    }
+
+    fn upgrade_blocked_text(&self) -> &'static str {
+        if !self.access.isolated {
+            "版本隔离未开启，无法检查更新"
+        } else if self.spec.kind == ContentType::Mod && self.access.has_loader.is_none() {
+            "正在检测模组加载器，请稍候"
+        } else {
+            "未安装模组加载器，无法检查更新"
+        }
+    }
+
+    fn check_upgrade_available(&self) -> bool {
+        if self.access.can_upgrade() {
+            return true;
+        }
+        self.shell
+            .page_toast(&self.page_toast, self.upgrade_blocked_text());
+        false
+    }
+
     /// 用系统文件管理器打开内容目录；目录不存在时退到游戏目录。
     fn open_folder(&self) {
         let (game_dir, _) = {
@@ -847,23 +953,31 @@ impl ContentPage {
         let detail_input = controller.sender().clone();
         let check_path = path.clone();
         let page_input = sender.input_sender().clone();
-        let update_check = primary.map(|identified| {
-            let providers = Arc::clone(&self.providers);
-            let kind = self.spec.kind;
-            let reference = VersionRef::new(self.root_path.clone(), self.name.clone());
-            TaskGuard(relm4::spawn(async move {
-                if let Ok(Some(update)) =
-                    upgrade::check_available_update(&providers, kind, reference, identified).await
-                {
-                    let text = format!("{} → {}", update.current_version, update.new_version);
-                    let _ = page_input.send(ContentMsg::DetailUpdate {
-                        path: check_path,
-                        update: Box::new(update),
-                    });
-                    let _ = detail_input.send(ContentDetailMsg::UpdateFound(text));
-                }
-            }))
-        });
+        let update_check = self
+            .access
+            .can_upgrade()
+            .then(|| {
+                primary.map(|identified| {
+                    let providers = Arc::clone(&self.providers);
+                    let kind = self.spec.kind;
+                    let reference = VersionRef::new(self.root_path.clone(), self.name.clone());
+                    TaskGuard(relm4::spawn(async move {
+                        if let Ok(Some(update)) =
+                            upgrade::check_available_update(&providers, kind, reference, identified)
+                                .await
+                        {
+                            let text =
+                                format!("{} → {}", update.current_version, update.new_version);
+                            let _ = page_input.send(ContentMsg::DetailUpdate {
+                                path: check_path,
+                                update: Box::new(update),
+                            });
+                            let _ = detail_input.send(ContentDetailMsg::UpdateFound(text));
+                        }
+                    }))
+                })
+            })
+            .flatten();
         self.detail_dialog = Some(DetailState {
             controller,
             path,
@@ -878,6 +992,9 @@ impl ContentPage {
         cached_update: Option<AvailableUpdate>,
         sender: &ComponentSender<Self>,
     ) {
+        if !self.check_upgrade_available() {
+            return;
+        }
         if self.loading {
             self.shell
                 .page_toast(&self.page_toast, "正在读取内容，请稍候");
@@ -916,6 +1033,9 @@ impl ContentPage {
     }
 
     fn upgrade_all(&mut self, sender: &ComponentSender<Self>) {
+        if !self.check_upgrade_available() {
+            return;
+        }
         if self.loading {
             return;
         }
@@ -964,6 +1084,9 @@ impl ContentPage {
         cached_update: Option<AvailableUpdate>,
         sender: &ComponentSender<Self>,
     ) {
+        if !self.check_upgrade_available() {
+            return;
+        }
         if self.loading {
             self.shell
                 .page_toast(&self.page_toast, "正在读取内容，请稍候");
@@ -1216,18 +1339,32 @@ impl ContentPage {
     fn sync_upgrade_controls(&self) {
         self.refresh_indicator
             .set_visible(self.loading && self.has_items);
+        self.install_button
+            .set_tooltip_text(Some(if self.access.can_install() {
+                content_install_label(self.spec.kind)
+            } else {
+                self.install_blocked_text()
+            }));
+        self.install_button.set_sensitive(self.access.can_install());
+        self.upgrade_all_button
+            .set_tooltip_text(Some(if self.access.can_upgrade() {
+                "检查所有内容的更新"
+            } else {
+                self.upgrade_blocked_text()
+            }));
         let global_blocked = self.global_blocked();
         let all_check = self
             .upgrade_checks
             .iter()
             .any(|task| task.scope == UpgradeScope::All);
-        self.upgrade_all_button
-            .set_sensitive(!global_blocked && self.upgrade_checks.is_empty());
+        self.upgrade_all_button.set_sensitive(
+            self.access.can_upgrade() && !global_blocked && self.upgrade_checks.is_empty(),
+        );
         let row_enabled: Vec<bool> = self
             .rows
             .iter()
             .map(|row| {
-                if global_blocked || all_check {
+                if !self.access.can_upgrade() || global_blocked || all_check {
                     return false;
                 }
                 let Some(identified) = row.identified.first() else {
@@ -1266,7 +1403,8 @@ impl ContentPage {
     }
 
     fn row_upgrade_enabled(&self, row: &RowInfo) -> bool {
-        if self.global_blocked()
+        if !self.access.can_upgrade()
+            || self.global_blocked()
             || self
                 .upgrade_checks
                 .iter()
@@ -1619,6 +1757,58 @@ mod tests {
 
     fn local_entry(content: &LocalContent) -> ContentEntry {
         ContentEntry::from_content(content, None, None)
+    }
+
+    fn access(kind: ContentType, isolated: bool, has_loader: Option<bool>) -> ContentAccess {
+        ContentAccess {
+            kind,
+            isolated,
+            has_loader,
+        }
+    }
+
+    #[test]
+    fn mod_install_and_upgrade_require_isolation_and_loader() {
+        let ready = access(ContentType::Mod, true, Some(true));
+        assert!(ready.can_install());
+        assert!(ready.can_upgrade());
+
+        let no_loader = access(ContentType::Mod, true, Some(false));
+        assert!(!no_loader.can_install());
+        assert!(!no_loader.can_upgrade());
+
+        let checking = access(ContentType::Mod, true, None);
+        assert!(!checking.can_install());
+        assert!(!checking.can_upgrade());
+    }
+
+    #[test]
+    fn mod_without_isolation_cannot_install_even_with_loader() {
+        let not_isolated = access(ContentType::Mod, false, Some(true));
+        assert!(!not_isolated.can_install());
+        assert!(!not_isolated.can_upgrade());
+    }
+
+    #[test]
+    fn packs_keep_install_without_isolation_but_cannot_upgrade() {
+        for kind in [ContentType::ResourcePack, ContentType::ShaderPack] {
+            let not_isolated = access(kind, false, Some(true));
+            assert!(not_isolated.can_install());
+            assert!(!not_isolated.can_upgrade());
+
+            let isolated = access(kind, true, Some(true));
+            assert!(isolated.can_install());
+            assert!(isolated.can_upgrade());
+        }
+    }
+
+    #[test]
+    fn packs_do_not_depend_on_mod_loader() {
+        for kind in [ContentType::ResourcePack, ContentType::ShaderPack] {
+            let no_loader = access(kind, true, Some(false));
+            assert!(no_loader.can_install());
+            assert!(no_loader.can_upgrade());
+        }
     }
 
     #[test]
