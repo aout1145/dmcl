@@ -172,18 +172,23 @@ DMCL_MICROSOFT_CLIENT_ID=<client-id> cargo build --release --features gtk4
 
 ## 打包与发布
 
-CI 会读取仓库 secret `DMCL_MICROSOFT_CLIENT_ID`，在 Linux / Windows / macOS 三平台跑默认
-构建与 GTK4 构建。GTK4 任务会产出带运行时的包：Linux 是
-`Dacite-<version>-linux-<arch>.AppImage`，Windows 是
+CI 入口是 `.github/workflows/build.yaml`：preflight 先校验 `Cargo.lock`、根版本与 workspace
+依赖版本一致，`v<version>` tag 与根 `Cargo.toml` 的 `version` 一致且位于 `main`，发布构建
+（push `main` 或 `v*` tag）要求仓库 secret `DMCL_MICROSOFT_CLIENT_ID` 非空；随后并行跑
+Linux / Windows / macOS 的默认构建与 GTK4 构建（`build-gtk4.yaml`）、依赖漏洞审计
+（`audit.yaml`，每周也独立跑一次），全部通过后才进入发布 job。所有构建都使用 `--locked`。
+GTK4 构建会读取 `DMCL_MICROSOFT_CLIENT_ID`，并在配置了 `DMCL_CURSEFORGE_API_KEY` 时一并
+注入，产出带运行时的包：Linux 是 `Dacite-<version>-linux-<arch>.AppImage`，Windows 是
 `Dacite-<version>-windows-<arch>.zip` 与 Inno Setup 安装包
-`Dacite-<version>-windows-<arch>-setup.exe`，macOS 是 `Dacite-<version>-macos-<arch>.zip`。
+`Dacite-<version>-windows-<arch>-setup.exe`，macOS 是 `Dacite-<version>-macos-<arch>.zip`；
+发布时另附 `SHA256SUMS.txt`。
 
-推送到 `main` 时这些包会覆盖发布到 `nightly` prerelease；推送 `v<version>` tag（须与根
-`Cargo.toml` 的 `version` 一致）时发布正式 Release，说明由 GitHub 自动生成。GTK4 构建时
-CI 设置 `DMCL_BUILD_CHANNEL`（`v*` tag 为 `stable`，其余默认 `nightly`），`build.rs`
-自动从 git 获取提交时间（可用 `DMCL_COMMIT_TIME` / `SOURCE_DATE_EPOCH` 覆盖），生成显示用
-版本号 `<version>-nightly+<提交时间戳>`；nightly 发布说明也记录版本、提交与提交时间，更新
-检查据此判断是否有新构建。
+推送到 `main` 时这些包会覆盖发布到 `nightly` prerelease；推送 `v<version>` tag 时发布
+Release，说明由 GitHub 自动生成。Release 只分发上述 GTK4 包，命令行版本从源码用默认构建
+编译。GTK4 构建时 CI 设置 `DMCL_BUILD_CHANNEL`（`v*` tag 为 `stable`，其余默认 `nightly`），
+`build.rs` 自动从 git 获取提交时间（可用 `DMCL_COMMIT_TIME` / `SOURCE_DATE_EPOCH` 覆盖），
+生成显示用版本号 `<version>-nightly+<提交时间戳>`；nightly 发布说明也记录版本、提交与提交
+时间，更新检查据此判断是否有新构建。
 
 ## 开发与测试
 

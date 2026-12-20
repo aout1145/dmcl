@@ -114,7 +114,12 @@ if [ -d "$pixbuf_loaders" ]; then
   rm -f "$pixbuf_loaders"/*.dll.a
   find "$pixbuf_loaders" -maxdepth 1 -type f -name 'libpixbufloader-*.dll' \
     ! -name 'libpixbufloader-png.dll' \
-    ! -name 'libpixbufloader-jpeg.dll' -delete
+    ! -name 'libpixbufloader-jpeg.dll' \
+    ! -name 'libpixbufloader-svg.dll' -delete
+  if [ ! -f "$pixbuf_loaders/libpixbufloader-svg.dll" ]; then
+    echo "缺少 gdk-pixbuf 的 SVG loader（libpixbufloader-svg.dll）" >&2
+    exit 1
+  fi
 fi
 
 # loaders / GIO modules / GTK 模块是动态加载的，单独收集它们依赖的 DLL。

@@ -1,14 +1,17 @@
-on: [push, pull_request]
+on:
+  workflow_call:
+    secrets:
+      DMCL_MICROSOFT_CLIENT_ID:
+        required: false
+      DMCL_CURSEFORGE_API_KEY:
+        required: false
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-# GTK4 + libadwaita 图形前端：单独验证 `--features gtk4`。
+# GTK4 + libadwaita 图形前端：单独验证 `--features gtk4`，由 build.yaml 调用。
 # 需要 GTK ≥4.22 / libadwaita ≥1.9（用到 AdwWrapBox / AdwWindow 等较新的 Adw 控件）。
+# 发布构建缺失微软 ID 由 build.yaml 的 preflight 拦截；CurseForge key 有则注入。
 jobs:
   gui-linux:
     name: GUI (GTK4, Linux)
@@ -24,13 +27,17 @@ jobs:
       - uses: actions/checkout@v7
 
       # 只有配置了 secret 才导出环境变量，空串保持「未设置」。
-      - name: Configure Microsoft client id
+      - name: Configure build-time keys
         shell: bash
         env:
           CLIENT_ID: ${{ secrets.DMCL_MICROSOFT_CLIENT_ID }}
+          CURSEFORGE_KEY: ${{ secrets.DMCL_CURSEFORGE_API_KEY }}
         run: |
           if [ -n "$CLIENT_ID" ]; then
             echo "DMCL_MICROSOFT_CLIENT_ID=$CLIENT_ID" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$CURSEFORGE_KEY" ]; then
+            echo "DMCL_CURSEFORGE_API_KEY=$CURSEFORGE_KEY" >> "$GITHUB_ENV"
           fi
 
       - uses: dtolnay/rust-toolchain@stable
@@ -45,15 +52,15 @@ jobs:
           sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
 
       - name: Clippy (gtk4)
-        run: cargo clippy -p dmcl --features gtk4 --all-targets -- -D warnings
+        run: cargo clippy --locked -p dmcl --features gtk4 --all-targets -- -D warnings
 
       - name: Test (gtk4)
-        run: cargo test -p dmcl --features gtk4
+        run: cargo test --locked -p dmcl --features gtk4
 
       - name: Build (gtk4)
         env:
           DMCL_BUILD_CHANNEL: ${{ startsWith(github.ref, 'refs/tags/v') && 'stable' || 'nightly' }}
-        run: cargo build -p dmcl --features gtk4 --release
+        run: cargo build --locked -p dmcl --features gtk4 --release
 
       - name: Package (AppImage)
         run: |
@@ -85,13 +92,17 @@ jobs:
       - uses: actions/checkout@v7
 
       # 只有配置了 secret 才导出环境变量，空串保持「未设置」。
-      - name: Configure Microsoft client id
+      - name: Configure build-time keys
         shell: bash
         env:
           CLIENT_ID: ${{ secrets.DMCL_MICROSOFT_CLIENT_ID }}
+          CURSEFORGE_KEY: ${{ secrets.DMCL_CURSEFORGE_API_KEY }}
         run: |
           if [ -n "$CLIENT_ID" ]; then
             echo "DMCL_MICROSOFT_CLIENT_ID=$CLIENT_ID" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$CURSEFORGE_KEY" ]; then
+            echo "DMCL_CURSEFORGE_API_KEY=$CURSEFORGE_KEY" >> "$GITHUB_ENV"
           fi
 
       - uses: dtolnay/rust-toolchain@stable
@@ -113,6 +124,7 @@ jobs:
             mingw-w64-clang-x86_64-pkgconf
             mingw-w64-clang-x86_64-gtk4
             mingw-w64-clang-x86_64-libadwaita
+            mingw-w64-clang-x86_64-librsvg
             zip
 
       # 临时方案：GTK ≤4.24 在 Windows 上把 125%/150%/175% 的系统缩放截断成
@@ -145,15 +157,15 @@ jobs:
         run: pacman -U --noconfirm gtk4-pkg/mingw-w64-clang-x86_64-gtk4-4.25.1-1-any.pkg.tar.zst
 
       - name: Clippy (gtk4)
-        run: cargo clippy -p dmcl --features gtk4 --all-targets -- -D warnings
+        run: cargo clippy --locked -p dmcl --features gtk4 --all-targets -- -D warnings
 
       - name: Test (gtk4)
-        run: cargo test -p dmcl --features gtk4
+        run: cargo test --locked -p dmcl --features gtk4
 
       - name: Build (gtk4)
         env:
           DMCL_BUILD_CHANNEL: ${{ startsWith(github.ref, 'refs/tags/v') && 'stable' || 'nightly' }}
-        run: cargo build -p dmcl --features gtk4 --release
+        run: cargo build --locked -p dmcl --features gtk4 --release
 
       - name: Package (zip)
         run: bash packaging/windows/package.sh
@@ -195,13 +207,17 @@ jobs:
       - uses: actions/checkout@v7
 
       # 只有配置了 secret 才导出环境变量，空串保持「未设置」。
-      - name: Configure Microsoft client id
+      - name: Configure build-time keys
         shell: bash
         env:
           CLIENT_ID: ${{ secrets.DMCL_MICROSOFT_CLIENT_ID }}
+          CURSEFORGE_KEY: ${{ secrets.DMCL_CURSEFORGE_API_KEY }}
         run: |
           if [ -n "$CLIENT_ID" ]; then
             echo "DMCL_MICROSOFT_CLIENT_ID=$CLIENT_ID" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$CURSEFORGE_KEY" ]; then
+            echo "DMCL_CURSEFORGE_API_KEY=$CURSEFORGE_KEY" >> "$GITHUB_ENV"
           fi
 
       - uses: dtolnay/rust-toolchain@stable
@@ -220,15 +236,15 @@ jobs:
           echo "PKG_CONFIG_PATH=$(brew --prefix gtk4)/lib/pkgconfig:$(brew --prefix libadwaita)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Clippy (gtk4)
-        run: cargo clippy -p dmcl --features gtk4 --all-targets -- -D warnings
+        run: cargo clippy --locked -p dmcl --features gtk4 --all-targets -- -D warnings
 
       - name: Test (gtk4)
-        run: cargo test -p dmcl --features gtk4
+        run: cargo test --locked -p dmcl --features gtk4
 
       - name: Build (gtk4)
         env:
           DMCL_BUILD_CHANNEL: ${{ startsWith(github.ref, 'refs/tags/v') && 'stable' || 'nightly' }}
-        run: cargo build -p dmcl --features gtk4 --release
+        run: cargo build --locked -p dmcl --features gtk4 --release
 
       - name: Package (.app)
         run: bash packaging/macos/package.sh
@@ -237,105 +253,3 @@ jobs:
         with:
           name: dacite-gtk4-macos-${{ matrix.arch }}
           path: dist/Dacite-*-macos-*.zip
-
-  # 发布：main 的每次推送覆盖 nightly prerelease，v* tag 发正式 Release。
-  # 构建全部成功才发布；只有这个 job 需要 contents: write。
-  publish:
-    name: Publish
-    needs: [gui-linux, gui-windows, gui-macos]
-    if: >-
-      github.event_name == 'push' &&
-      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-
-      # tag 必须和 Cargo.toml 的 version 对得上，免得出个 v0.1.0 却装着 0.0.1。
-      - name: Check tag matches Cargo.toml version
-        id: version
-        if: github.ref_type == 'tag'
-        shell: bash
-        run: |
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME 与 Cargo.toml 的 version $version 不一致" >&2
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: dacite-gtk4-*
-          path: dist
-          merge-multiple: true
-
-      # nightly tag 每次发布都强制挪到当前提交，避免指向旧提交。
-      - name: Update nightly tag
-        if: github.ref == 'refs/heads/main'
-        shell: bash
-        run: |
-          git tag -f nightly "$GITHUB_SHA"
-          git push -f origin refs/tags/nightly
-
-      # 先清空旧资产：版本号变了以后，旧命名的 zip/安装包不会自己消失。
-      # 首次运行时 nightly 还不存在，gh release view 会失败（pipefail 下整条管道也跟着失败），
-      # 所以先判断存在再清。
-      - name: Clear nightly assets
-        if: github.ref == 'refs/heads/main'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view nightly >/dev/null 2>&1; then
-            gh release view nightly --json assets --jq '.assets[].name' |
-              while IFS= read -r asset; do
-                gh release delete-asset nightly "$asset" --yes
-              done
-          fi
-
-      # nightly 发布说明里记录版本、提交与提交时间：更新检查用提交时间比较，
-      # 版本号用于展示「当前版本 -> 更新到的版本」。
-      - name: Resolve nightly metadata
-        id: nightly_meta
-        shell: bash
-        run: |
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "timestamp=$(git show -s --format=%ct "$GITHUB_SHA")" >> "$GITHUB_OUTPUT"
-
-      # 四个文件缺一不可，某一平台构建没上传时宁可失败也不发残缺的版本。
-      - name: Publish nightly
-        if: github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: nightly
-          target_commitish: ${{ github.sha }}
-          name: Nightly
-          body: |
-            - 版本：${{ steps.nightly_meta.outputs.version }}
-            - 提交：${{ github.sha }}
-            - 提交时间：${{ steps.nightly_meta.outputs.timestamp }}
-          prerelease: true
-          make_latest: false
-          fail_on_unmatched_files: true
-          files: |
-            dist/Dacite-*-linux-*.AppImage
-            dist/Dacite-*-windows-*.zip
-            dist/Dacite-*-windows-*-setup.exe
-            dist/Dacite-*-macos-*.zip
-
-      - name: Publish release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v3
-        with:
-          name: Dacite ${{ steps.version.outputs.version }}
-          generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          fail_on_unmatched_files: true
-          files: |
-            dist/Dacite-*-linux-*.AppImage
-            dist/Dacite-*-windows-*.zip
-            dist/Dacite-*-windows-*-setup.exe
-            dist/Dacite-*-macos-*.zip
