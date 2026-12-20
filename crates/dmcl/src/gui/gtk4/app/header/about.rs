@@ -49,6 +49,8 @@ pub(crate) fn show(parent: &impl IsA<gtk::Widget>) {
         Some(THIRD_PARTY_SOFTWARE),
     );
 
+    about.add_credit_section(Some("测试"), &["ShaXingAn https://github.com/ShaXingAn"]);
+
     // 默认 360sp 会把主页面的入口卡片拉得很瘦长，这里固定宽度 480。
     // AdwAboutDialog 首次布局前的自然高度偏小，present 后在空闲回调里重新设置宽度，
     // 让它按完整内容重算高度；子页面沿用这个高度，内容超出时在页内滚动。
