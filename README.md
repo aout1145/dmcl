@@ -77,7 +77,7 @@ dacite launch 1.20.1
 
 ## 构建与运行
 
-需要稳定版 Rust、GTK ≥ 4.24 与 libadwaita ≥ 1.10，图形界面由 cargo feature `gtk4` 门控：
+需要稳定版 Rust、GTK ≥ 4.22 与 libadwaita ≥ 1.9，图形界面由 cargo feature `gtk4` 门控：
 
 ```bash
 cargo build --release --features gtk4

@@ -30,7 +30,7 @@
 ## 编译与运行
 
 - cargo feature **`gtk4`，默认关**，用 `--features gtk4` 开启；`relm4` 是可选的依赖。
-- 需要系统 **GTK ≥ 4.24 / libadwaita ≥ 1.10**。
+- 需要系统 **GTK ≥ 4.22 / libadwaita ≥ 1.9**。
 - 命令：`dacite gui [frontend]`，前端默认 `gtk4`；显式的 `gui` 命令在前端不可用时直接报错。
 - GUI 必须占主线程，所以 `main.rs` 先同步读一次配置，再决定启动 GUI 还是创建 tokio runtime
   执行命令行。
