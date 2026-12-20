@@ -150,7 +150,8 @@ relm4 约定）。
 
 依赖安装：
 
-- **Debian / Ubuntu**：`sudo apt install libgtk-4-dev libadwaita-1-dev`
+- **Debian / Ubuntu**：`sudo apt install libgtk-4-dev libadwaita-1-dev`（需要仓库提供
+  GTK ≥ 4.24；Ubuntu 26.04 自带的版本不够，可换 26.10 或更新的源）
 - **macOS**：`brew install pkgconf gtk4 libadwaita`
 - **Windows**：用 MSYS2 CLANG64 安装 `mingw-w64-clang-x86_64-clang`、
   `mingw-w64-clang-x86_64-pkgconf`、`mingw-w64-clang-x86_64-gtk4` 与

@@ -114,10 +114,10 @@ if [ -d "$pixbuf_loaders" ]; then
   rm -f "$pixbuf_loaders"/*.dll.a
   find "$pixbuf_loaders" -maxdepth 1 -type f -name 'libpixbufloader-*.dll' \
     ! -name 'libpixbufloader-png.dll' \
-    ! -name 'libpixbufloader-jpeg.dll' \
-    ! -name 'libpixbufloader-svg.dll' -delete
-  if [ ! -f "$pixbuf_loaders/libpixbufloader-svg.dll" ]; then
-    echo "缺少 gdk-pixbuf 的 SVG loader（libpixbufloader-svg.dll）" >&2
+    ! -name 'libpixbufloader-jpeg.dll' -delete
+  # MSYS2 的 librsvg loader 叫 pixbufloader_svg.dll，不匹配上面的 find，不会被删。
+  if [ ! -f "$pixbuf_loaders/pixbufloader_svg.dll" ]; then
+    echo "缺少 gdk-pixbuf 的 SVG loader（pixbufloader_svg.dll）" >&2
     exit 1
   fi
 fi
