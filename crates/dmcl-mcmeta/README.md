@@ -47,7 +47,8 @@ macros.rs    string_enum! 内部宏
 
 `rules` 按 Mojang 标准语义判定当前平台是否适用。`vanilla/jre.rs` 描述 Mojang 的 JRE 产品
 索引与运行时文件清单，并提供本机平台键与取数入口。Fabric / Forge / NeoForge 的版本列表
-统一按从新到旧返回，调用方不需要单独的「取最新」接口；OptiFine 列表来自 bmclapi，按稳定版
+统一按从新到旧返回，调用方不需要单独的「取最新」接口；Forge 官方 promotions（`latest` /
+`recommended` 通道）另行取数，供调用方标记置顶徽标。OptiFine 列表来自 bmclapi，按稳定版
 优先、版本从新到旧返回，最新版同样由调用方按 `is_preview` 结合顺序取。
 
 ### 本地目录布局

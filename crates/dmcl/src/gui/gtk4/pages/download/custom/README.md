@@ -35,7 +35,8 @@ versions.rs   Minecraft 版本清单的取数器与 VersionItem 适配
   只改 `dmcl-install` 里的表。冲突行由公共的 `LoaderSelector` 禁用并提示「与 xx 冲突」。
 - **版本适配**：`versions.rs` 与公共加载器选择器里的纯函数把各数据源转成统一的
   `VersionItem`，负责最新 / 推荐徽标、MC 类型合并、Forge 展示版本与安装 id 的区分等。
-  空列表是常态，走「无可用版本」而不是错误。
+  Forge 的「最新 / 推荐版本」置顶徽标来自官方 promotions，与版本列表并行取；取不到时
+  回退为列表第一条与 `branch == "recommended"`。空列表是常态，走「无可用版本」而不是错误。
 - **安装**：点击安装后按装配态组 `InstallSpec`，并按所选 Minecraft 版本的发布时间启用
   默认内置补丁（不占加载器行，例如可用的 LWJGL2 IME Fix）；用 `Shell` 跑 `install_task`
   并弹出任务对话框，页面立即关闭；任务结果在任务对话框里看。安装成功后写分类与自定义图标：分类非空

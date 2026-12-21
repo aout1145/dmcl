@@ -10,7 +10,7 @@ use anyhow::Result;
 use dmcl_mirror::{FetchOptions, MirrorPolicy, MirrorSet, Source, UrlGroup};
 
 use crate::fabric::FabricLoaderEntry;
-use crate::forge::ForgeVersionEntry;
+use crate::forge::{ForgePromotions, ForgeVersionEntry};
 use crate::neoforge::NeoForgeListEntry;
 use crate::optifine::OptiFineVersionEntry;
 use crate::vanilla::jre::{JreManifest, JreRuntimeManifest};
@@ -169,6 +169,7 @@ pub trait McMetaSource {
         loader_version: &str,
     ) -> Result<VersionJson>;
     async fn fetch_forge_versions(&self, mc_version: &str) -> Result<Vec<ForgeVersionEntry>>;
+    async fn fetch_forge_promotions(&self) -> Result<ForgePromotions>;
     async fn fetch_neoforge_versions(&self, mc_version: &str) -> Result<Vec<NeoForgeListEntry>>;
     async fn fetch_optifine_versions(&self, mc_version: &str) -> Result<Vec<OptiFineVersionEntry>>;
     async fn fetch_jre_manifest(&self) -> Result<JreManifest>;
@@ -199,6 +200,10 @@ impl McMetaSource for Source {
 
     async fn fetch_forge_versions(&self, mc_version: &str) -> Result<Vec<ForgeVersionEntry>> {
         crate::forge::fetch_forge_versions(self, mc_version).await
+    }
+
+    async fn fetch_forge_promotions(&self) -> Result<ForgePromotions> {
+        crate::forge::fetch_forge_promotions(self).await
     }
 
     async fn fetch_neoforge_versions(&self, mc_version: &str) -> Result<Vec<NeoForgeListEntry>> {

@@ -10,7 +10,7 @@ use dmcl_install::{
     install_task, validate_version_name,
 };
 use dmcl_mcmeta::fabric::FabricLoaderEntry;
-use dmcl_mcmeta::forge::ForgeVersionEntry;
+use dmcl_mcmeta::forge::{ForgePromotions, ForgeVersionEntry};
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_mcmeta::neoforge::NeoForgeListEntry;
 use dmcl_mcmeta::optifine::OptiFineVersionEntry;
@@ -187,7 +187,15 @@ async fn remove_existing_version(root_path: &Path, version_name: &str) -> Result
 async fn latest_loader(source: &Source, kind: LoaderKind, mc_version: &str) -> Result<String> {
     let version = match kind {
         LoaderKind::Fabric => latest_fabric(&source.fetch_fabric_loaders(mc_version).await?),
-        LoaderKind::Forge => latest_forge(&source.fetch_forge_versions(mc_version).await?),
+        LoaderKind::Forge => {
+            let (entries, promotions) = tokio::join!(
+                source.fetch_forge_versions(mc_version),
+                source.fetch_forge_promotions(),
+            );
+            let entries = entries?;
+            let promotions = promotions.ok();
+            latest_forge(&entries, promotions.as_ref(), mc_version)
+        }
         LoaderKind::NeoForge => latest_neoforge(&source.fetch_neoforge_versions(mc_version).await?),
         LoaderKind::OptiFine => latest_optifine(&source.fetch_optifine_versions(mc_version).await?),
     };
@@ -199,11 +207,22 @@ async fn latest_loader(source: &Source, kind: LoaderKind, mc_version: &str) -> R
     })
 }
 
-/// 列表按 build 从新到旧；「最新」优先 `recommended`，没有推荐版才取第一条。
-fn latest_forge(entries: &[ForgeVersionEntry]) -> Option<String> {
-    entries
-        .iter()
-        .find(|entry| entry.branch.as_deref() == Some("recommended"))
+/// 列表按 build 从新到旧；「最新」优先官方 promotions 的 `recommended`，取不到时回退
+/// `branch == "recommended"`，再没有才取第一条。
+fn latest_forge(
+    entries: &[ForgeVersionEntry],
+    promotions: Option<&ForgePromotions>,
+    mc_version: &str,
+) -> Option<String> {
+    let by_promotion = promotions
+        .and_then(|promos| promos.recommended(mc_version))
+        .and_then(|version| entries.iter().find(|entry| entry.version == version));
+    by_promotion
+        .or_else(|| {
+            entries
+                .iter()
+                .find(|entry| entry.branch.as_deref() == Some("recommended"))
+        })
         .or_else(|| entries.first())
         .map(ForgeVersionEntry::full_name)
 }
@@ -312,8 +331,23 @@ mod tests {
             forge_entry("47.2.0", Some("recommended"), 2),
         ];
         assert_eq!(
-            latest_forge(&entries).as_deref(),
+            latest_forge(&entries, None, "1.20.1").as_deref(),
             Some("1.20.1-47.2.0-recommended")
+        );
+    }
+
+    #[test]
+    fn latest_forge_prefers_the_promotions_recommended_build() {
+        let entries = [
+            forge_entry("47.3.0", None, 3),
+            forge_entry("47.2.0", None, 2),
+            forge_entry("47.1.0", None, 1),
+        ];
+        let promotions: ForgePromotions =
+            serde_json::from_str(r#"{"promos":{"1.20.1-recommended":"47.2.0"}}"#).unwrap();
+        assert_eq!(
+            latest_forge(&entries, Some(&promotions), "1.20.1").as_deref(),
+            Some("1.20.1-47.2.0")
         );
     }
 
@@ -323,7 +357,10 @@ mod tests {
             forge_entry("47.3.0", None, 3),
             forge_entry("47.2.0", None, 2),
         ];
-        assert_eq!(latest_forge(&entries).as_deref(), Some("1.20.1-47.3.0"));
+        assert_eq!(
+            latest_forge(&entries, None, "1.20.1").as_deref(),
+            Some("1.20.1-47.3.0")
+        );
     }
 
     #[test]
@@ -380,7 +417,7 @@ mod tests {
 
     #[test]
     fn latest_helpers_return_none_for_empty_lists() {
-        assert!(latest_forge(&[]).is_none());
+        assert!(latest_forge(&[], None, "1.20.1").is_none());
         assert!(latest_fabric(&[]).is_none());
         assert!(latest_neoforge(&[]).is_none());
         assert!(latest_optifine(&[]).is_none());

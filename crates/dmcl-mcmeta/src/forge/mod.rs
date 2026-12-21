@@ -1,5 +1,7 @@
 //! Forge 的元数据、地址与取数（版本列表、安装器地址、安装器档案）。
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use serde::Deserialize;
 
@@ -57,6 +59,40 @@ impl ForgeVersionEntry {
         }
         name
     }
+}
+
+/// Forge 官方 `promotions_slim.json`（latest / recommended 通道）。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ForgePromotions {
+    #[serde(default)]
+    promos: HashMap<String, String>,
+}
+
+impl ForgePromotions {
+    /// 某 Minecraft 版本的 `latest` 通道版本号（`version` 字段，不含 mcversion）。
+    pub fn latest(&self, mc_version: &str) -> Option<&str> {
+        self.promos
+            .get(&format!("{mc_version}-latest"))
+            .map(String::as_str)
+    }
+
+    /// 某 Minecraft 版本的 `recommended` 通道版本号。
+    pub fn recommended(&self, mc_version: &str) -> Option<&str> {
+        self.promos
+            .get(&format!("{mc_version}-recommended"))
+            .map(String::as_str)
+    }
+}
+
+/// Forge 官方 promotions 地址。
+///
+/// **不可镜像**：没有镜像提供这份数据，`fetch_json` 展开候选时会原样返回。
+const FORGE_PROMOTIONS_URL: &str =
+    "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json";
+
+/// 取 Forge 官方 promotions（latest / recommended 通道）。
+pub(crate) async fn fetch_forge_promotions(source: &Source) -> Result<ForgePromotions> {
+    source.fetch_json(FORGE_PROMOTIONS_URL).await
 }
 
 /// Forge 安装器：`https://files.minecraftforge.net/maven/net/minecraftforge/forge/<ver>/forge-<ver>-installer.jar`。
@@ -149,5 +185,35 @@ mod tests {
         );
         // 不在官方 base 下 ⇒ 不可镜像：候选列表里只有它自己，不会指向 piston-meta
         assert_eq!(crate::source::official_source().candidates(&url), vec![url]);
+    }
+
+    #[test]
+    fn forge_promotions_parse_latest_and_recommended_channels() {
+        let promotions: ForgePromotions = serde_json::from_str(
+            r#"{"homepage":"https://files.minecraftforge.net/","promos":{
+                "1.12.2-latest":"14.23.5.2864",
+                "1.12.2-recommended":"14.23.5.2859",
+                "1.20.1-latest":"47.4.32",
+                "1.20.1-recommended":"47.4.32"
+            }}"#,
+        )
+        .unwrap();
+
+        assert_eq!(promotions.latest("1.12.2"), Some("14.23.5.2864"));
+        assert_eq!(promotions.recommended("1.12.2"), Some("14.23.5.2859"));
+        assert_eq!(promotions.latest("1.20.1"), Some("47.4.32"));
+        assert_eq!(promotions.recommended("1.20.1"), Some("47.4.32"));
+        assert_eq!(promotions.latest("1.21.1"), None);
+        assert_eq!(promotions.recommended("1.21.1"), None);
+    }
+
+    #[test]
+    fn the_forge_promotions_url_is_official_only() {
+        let url = FORGE_PROMOTIONS_URL;
+        assert_eq!(crate::source::official_source().candidates(url), vec![url]);
+        assert_eq!(
+            crate::source::download_source(dmcl_mirror::MirrorPolicy::MirrorFirst).candidates(url),
+            vec![url]
+        );
     }
 }

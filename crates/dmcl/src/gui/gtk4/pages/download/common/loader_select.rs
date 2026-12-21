@@ -9,6 +9,7 @@ use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
 use dmcl_install::{LoaderAvailability, LoaderKind};
+use dmcl_mcmeta::forge::ForgePromotions;
 use dmcl_mcmeta::source::McMetaSource;
 use dmcl_mirror::Source;
 
@@ -204,16 +205,20 @@ impl LoaderSelector {
 /// 加载器下拉的 Init（取数器捕获下载源，按上下文取列表；行初始隐藏，由 MC 上下文决定）。
 fn loader_init(kind: LoaderKind, source: Source) -> VersionSelectInit {
     match kind {
-        // Forge：列表新→旧；推荐版本来自 `branch == "recommended"`。
-        // 类别 chips 留给后续（TODO）。
+        // Forge：列表新→旧；最新 / 推荐徽标来自官方 promotions，并与列表并行取。
         LoaderKind::Forge => VersionSelectInit {
             title: format!("{} 版本", kind.display_name()),
             fetch: fetcher(move |context: &str| {
                 let source = source.clone();
                 let context = context.to_string();
                 async move {
-                    let entries = source.fetch_forge_versions(&context).await?;
-                    Ok(forge_items(entries))
+                    let (entries, promotions) = tokio::join!(
+                        source.fetch_forge_versions(&context),
+                        source.fetch_forge_promotions(),
+                    );
+                    let entries = entries?;
+                    let promotions = promotions.ok();
+                    Ok(forge_items(entries, promotions.as_ref(), &context))
                 }
             }),
             chips: Vec::new(),
@@ -279,30 +284,41 @@ fn loader_init(kind: LoaderKind, source: Source) -> VersionSelectInit {
     }
 }
 
-/// Forge 列表 → 条目：第一条「最新版本」，`branch == "recommended"` 的「推荐版本」。
+/// Forge 列表 → 条目：官方 promotions 的 `latest` / `recommended` 各给一个置顶徽标。
 ///
 /// 展示与自动命名用 `version` 字段（如 `47.2.0`）；安装 id 仍是 `full_name`
-/// （如 `1.20.1-47.2.0`）。
-fn forge_items(entries: Vec<dmcl_mcmeta::forge::ForgeVersionEntry>) -> Vec<VersionItem> {
-    let first = entries.first().map(|entry| entry.full_name());
-    let recommended = entries
-        .iter()
-        .find(|entry| entry.branch.as_deref() == Some("recommended"))
-        .map(|entry| entry.full_name());
+/// （如 `1.20.1-47.2.0`）。没有 promotions（或没有对应通道）时回退为第一条
+/// 「最新版本」、`branch == "recommended"` 的「推荐版本」。
+fn forge_items(
+    entries: Vec<dmcl_mcmeta::forge::ForgeVersionEntry>,
+    promotions: Option<&ForgePromotions>,
+    mc_version: &str,
+) -> Vec<VersionItem> {
+    let promotion_index = |version: Option<&str>| {
+        version.and_then(|version| entries.iter().position(|entry| entry.version == version))
+    };
+    let latest_index = promotion_index(promotions.and_then(|p| p.latest(mc_version)))
+        .or_else(|| (!entries.is_empty()).then_some(0));
+    let recommended_index = promotion_index(promotions.and_then(|p| p.recommended(mc_version)))
+        .or_else(|| {
+            entries
+                .iter()
+                .position(|entry| entry.branch.as_deref() == Some("recommended"))
+        });
 
     entries
         .into_iter()
-        .map(|entry| {
-            let full_name = entry.full_name();
+        .enumerate()
+        .map(|(index, entry)| {
             let mut badges = Vec::new();
-            if first.as_deref() == Some(full_name.as_str()) {
+            if latest_index == Some(index) {
                 badges.push(Badge::new("latest", "最新版本"));
             }
-            if recommended.as_deref() == Some(full_name.as_str()) {
+            if recommended_index == Some(index) {
                 badges.push(Badge::new("recommended", "推荐版本"));
             }
             VersionItem {
-                id: full_name,
+                id: entry.full_name(),
                 label: entry.version,
                 kind: String::new(),
                 badges,
@@ -412,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn forge_items_badge_first_and_recommended() {
+    fn forge_items_badge_first_and_recommended_without_promotions() {
         let entries = vec![
             ForgeVersionEntry {
                 mcversion: "1.20.1".to_string(),
@@ -429,7 +445,7 @@ mod tests {
             },
         ];
 
-        let items = forge_items(entries);
+        let items = forge_items(entries, None, "1.20.1");
         // 安装 id 仍是 full_name；展示与自动命名用 version 字段。
         assert_eq!(items[0].id, "1.20.1-47.2.0");
         assert_eq!(items[0].label, "47.2.0");
@@ -438,6 +454,94 @@ mod tests {
         assert_eq!(items[1].id, "1.20.1-47.1.0-recommended");
         assert_eq!(items[1].label, "47.1.0");
         assert_eq!(items[1].detail.as_deref(), Some("构建 2"));
+    }
+
+    fn promotions(json: &str) -> ForgePromotions {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn forge_entries() -> Vec<ForgeVersionEntry> {
+        vec![
+            ForgeVersionEntry {
+                mcversion: "1.12.2".to_string(),
+                version: "14.23.5.2864".to_string(),
+                build: 4,
+                ..Default::default()
+            },
+            ForgeVersionEntry {
+                mcversion: "1.12.2".to_string(),
+                version: "14.23.5.2859".to_string(),
+                build: 3,
+                ..Default::default()
+            },
+            ForgeVersionEntry {
+                mcversion: "1.12.2".to_string(),
+                version: "14.23.5.2855".to_string(),
+                build: 2,
+                ..Default::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn forge_items_badge_latest_and_recommended_promotions() {
+        let promos = promotions(
+            r#"{"promos":{
+                "1.12.2-latest":"14.23.5.2864",
+                "1.12.2-recommended":"14.23.5.2859"
+            }}"#,
+        );
+        let items = forge_items(forge_entries(), Some(&promos), "1.12.2");
+
+        assert_eq!(labels(&items[0]), vec!["最新版本"]);
+        assert_eq!(labels(&items[1]), vec!["推荐版本"]);
+        assert!(items[2].badges.is_empty());
+        // 徽标按版本号匹配，不依赖条目所在位置。
+        assert_eq!(items[0].id, "1.12.2-14.23.5.2864");
+        assert_eq!(items[1].id, "1.12.2-14.23.5.2859");
+    }
+
+    #[test]
+    fn forge_items_allow_latest_and_recommended_on_the_same_entry() {
+        let promos = promotions(
+            r#"{"promos":{
+                "1.20.1-latest":"47.4.32",
+                "1.20.1-recommended":"47.4.32"
+            }}"#,
+        );
+        let entries = vec![ForgeVersionEntry {
+            mcversion: "1.20.1".to_string(),
+            version: "47.4.32".to_string(),
+            build: 1,
+            ..Default::default()
+        }];
+        let items = forge_items(entries, Some(&promos), "1.20.1");
+
+        assert_eq!(labels(&items[0]), vec!["最新版本", "推荐版本"]);
+    }
+
+    #[test]
+    fn forge_items_fall_back_when_promotions_miss_the_minecraft_version() {
+        let promos = promotions(r#"{"promos":{"1.20.1-recommended":"47.2.0"}}"#);
+        let entries = vec![
+            ForgeVersionEntry {
+                mcversion: "1.21.1".to_string(),
+                version: "52.1.0".to_string(),
+                build: 2,
+                ..Default::default()
+            },
+            ForgeVersionEntry {
+                mcversion: "1.21.1".to_string(),
+                version: "52.0.1".to_string(),
+                branch: Some("recommended".to_string()),
+                build: 1,
+                ..Default::default()
+            },
+        ];
+        let items = forge_items(entries, Some(&promos), "1.21.1");
+
+        assert_eq!(labels(&items[0]), vec!["最新版本"]);
+        assert_eq!(labels(&items[1]), vec!["推荐版本"]);
     }
 
     fn fabric_entry(version: &str, stable: bool) -> FabricLoaderEntry {
