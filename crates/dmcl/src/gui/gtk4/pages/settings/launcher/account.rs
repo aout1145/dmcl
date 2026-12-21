@@ -625,7 +625,6 @@ fn show_add_offline(sender: &ComponentSender<AccountPage>) {
             add_top_bar = &adw::HeaderBar {
                 set_show_start_title_buttons: false,
                 set_show_end_title_buttons: false,
-                set_title_widget: Some(&adw::WindowTitle::new(title, "")),
 
                 pack_start = &gtk::Button::with_label("取消") {
                     connect_clicked[dialog] => move |_| {

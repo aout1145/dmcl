@@ -19,7 +19,7 @@ use super::detail::{
     published_label,
 };
 use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
-use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
+use crate::gui::gtk4::{dialog_scroll_content, set_dialog_bottom_margins};
 
 /// 确认对话框初始化参数。
 pub(crate) struct ConfirmInit {
@@ -354,13 +354,7 @@ impl SimpleComponent for ConfirmDialog {
                         set_vexpand: true,
                         set_hscrollbar_policy: gtk::PolicyType::Never,
 
-                        gtk::Box {
-                            set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 18,
-                            set_margin_top: DIALOG_VERTICAL_PADDING,
-                            set_margin_bottom: DIALOG_VERTICAL_PADDING,
-                            set_margin_start: DIALOG_HORIZONTAL_PADDING,
-                            set_margin_end: DIALOG_HORIZONTAL_PADDING,
+                        dialog_scroll_content(18) {
 
                             adw::PreferencesGroup {
                                 #[watch]
@@ -461,11 +455,10 @@ impl SimpleComponent for ConfirmDialog {
                         },
                     },
 
+                    #[name(add_actions)]
                     gtk::Box {
                         set_halign: gtk::Align::End,
                         set_margin_top: 6,
-                        set_margin_bottom: DIALOG_VERTICAL_PADDING,
-                        set_margin_end: DIALOG_HORIZONTAL_PADDING,
 
                         gtk::Button::with_label("添加") {
                             add_css_class: "suggested-action",
@@ -557,6 +550,7 @@ impl SimpleComponent for ConfirmDialog {
         let required_group = model.required.widget();
         let optional_group = model.optional.widget();
         let widgets = view_output!();
+        set_dialog_bottom_margins(&widgets.add_actions);
 
         model.dialog.connect_map(move |_| {
             let _ = sender.input_sender().send(ConfirmMsg::Fetch);

@@ -39,11 +39,14 @@
 
 - **能用 Adw 就不用 Gtk**；Gtk 只在 Adw 没有对应控件、或语义明显更合适时使用。
 - 窗口 / 外壳用 `AdwApplicationWindow` + `AdwToolbarView` + `AdwHeaderBar`；对话框用
-  `AdwDialog` / `AdwAlertDialog`，模态对话框内容区与窗口边框的间距统一用
-  `gtk4::DIALOG_HORIZONTAL_PADDING`（左右）与 `gtk4::DIALOG_VERTICAL_PADDING`（上下）；
-  空状态用 `AdwStatusPage`；加载用 `AdwSpinner`；卡片流式
+  `AdwDialog` / `AdwAlertDialog`；列表类对话框内容放进 `AdwPreferencesPage`，由
+  libadwaita 管理页边距。自绘对话框内容区统一用 `gtk4` 模块的 `dialog_content` /
+  `dialog_scroll_content` / `set_dialog_*_margins`，外框边距与顶栏 / 底栏间距分开处理，
+  不在各视图手写 margin；空状态用 `AdwStatusPage`；加载用 `AdwSpinner`；卡片流式
   布局用 `AdwWrapBox`；设置页用 `AdwPreferencesPage` 及其行控件；标签页用
   `AdwTabView` / `AdwTabBar`。
+- 对话框标题统一用 `AdwDialog` 的 `title` 属性，由 `AdwHeaderBar` 自动显示标题与关闭按钮；
+  需要自定义标题栏按钮时只隐藏系统标题按钮并追加按钮，不手写 `AdwWindowTitle` 与关闭按钮。
 - **图标**：UI 图标用 Adwaita 主题的 `*-symbolic`，只挑稳定常见的名字；实例图标用内置
   方块 / 加载器素材或实例目录的 `logo.png`，按原比例完整显示，不裁成圆形。
 - **样式**：优先 Adw 的标准 class；需要自定义 CSS 时用 class + display 级 provider，

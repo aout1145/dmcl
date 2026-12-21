@@ -25,7 +25,6 @@ use dmcl_mcpatch::VersionJsonPatch;
 
 use crate::gui::gtk4::pages::download::common::version_select::VersionItem;
 use crate::gui::gtk4::pages::settings::common::drag_list;
-use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
 
 use super::loaders::{PatchState, ui_version};
 
@@ -551,33 +550,21 @@ impl SimpleComponent for PatchesDialog {
                     add_top_bar = &adw::HeaderBar {},
 
                     #[wrap(Some)]
-                    set_content = &gtk::ScrolledWindow {
-                        set_vexpand: true,
-                        set_hscrollbar_policy: gtk::PolicyType::Never,
+                    set_content = &adw::PreferencesPage {
+                        #[local_ref]
+                        patch_group -> adw::PreferencesGroup {},
 
-                        gtk::Box {
-                            set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 24,
-                            set_margin_top: DIALOG_VERTICAL_PADDING,
-                            set_margin_bottom: DIALOG_VERTICAL_PADDING,
-                            set_margin_start: DIALOG_HORIZONTAL_PADDING,
-                            set_margin_end: DIALOG_HORIZONTAL_PADDING,
-
-                            #[local_ref]
-                            patch_group -> adw::PreferencesGroup {},
-
-                            adw::PreferencesGroup {
-                                adw::ActionRow {
-                                    set_title: "添加补丁",
-                                    set_subtitle: "从 JSON 文件导入补丁",
-                                    set_use_markup: false,
-                                    set_activatable: false,
-                                    add_suffix = &gtk::Button {
-                                        set_label: "添加",
-                                        set_valign: gtk::Align::Center,
-                                        connect_clicked[sender] => move |_| {
-                                            sender.input(PatchesDialogMsg::Add);
-                                        },
+                        add = &adw::PreferencesGroup {
+                            adw::ActionRow {
+                                set_title: "添加补丁",
+                                set_subtitle: "从 JSON 文件导入补丁",
+                                set_use_markup: false,
+                                set_activatable: false,
+                                add_suffix = &gtk::Button {
+                                    set_label: "添加",
+                                    set_valign: gtk::Align::Center,
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(PatchesDialogMsg::Add);
                                     },
                                 },
                             },

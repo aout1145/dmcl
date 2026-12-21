@@ -2,7 +2,6 @@
 //!
 //! 目前只有「自定义」一种创建方式；以后新增整合包 / 导入等入口时继续往列表里加行。
 
-use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
@@ -18,37 +17,18 @@ pub(crate) fn show(
 ) {
     let dialog = adw::Dialog::new();
     dialog.set_title("创建实例");
-    dialog.set_content_width(420);
+    // 420 宽时 AdwPreferencesPage 的 12px 页边距叠加 AdwClamp 收窄后左右只有约 12px；
+    // 520 宽时约 23px，与其它自绘对话框的 24px 外边距基本一致。
+    dialog.set_content_width(520);
 
     relm4::view! {
         toolbar = adw::ToolbarView {
-            add_top_bar = &adw::HeaderBar {
-                set_show_start_title_buttons: false,
-                set_show_end_title_buttons: false,
-                set_title_widget: Some(&adw::WindowTitle::new("创建实例", "")),
-
-                pack_end = &gtk::Button::from_icon_name("window-close-symbolic") {
-                    add_css_class: "flat",
-                    connect_clicked[dialog] => move |_| {
-                        dialog.close();
-                    },
-                },
-            },
+            add_top_bar = &adw::HeaderBar {},
 
             #[wrap(Some)]
-            set_content = &gtk::Box {
-                set_orientation: gtk::Orientation::Vertical,
-                set_spacing: 12,
-                set_margin_top: 6,
-                set_margin_bottom: DIALOG_VERTICAL_PADDING,
-                set_margin_start: DIALOG_HORIZONTAL_PADDING,
-                set_margin_end: DIALOG_HORIZONTAL_PADDING,
-
-                append: list = &gtk::ListBox {
-                    add_css_class: "boxed-list",
-                    set_selection_mode: gtk::SelectionMode::None,
-
-                    append = &adw::ActionRow {
+            set_content = &adw::PreferencesPage {
+                add = &adw::PreferencesGroup {
+                    add: custom_row = &adw::ActionRow {
                         set_title: "自定义",
                         set_subtitle: "创建自定义的 Minecraft 实例",
                         set_activatable: true,
@@ -62,7 +42,7 @@ pub(crate) fn show(
     {
         let dialog = dialog.clone();
         let sender = sender.clone();
-        list.connect_row_activated(move |_, _| {
+        custom_row.connect_activated(move |_| {
             dialog.close();
             let _ = sender.output(HomeOut::CreateCustom {
                 categories: categories.clone(),

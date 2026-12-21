@@ -25,7 +25,7 @@ use relm4::prelude::*;
 
 use crate::gui::gtk4::pages::download::content::{content_icon_name, download_item};
 use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
-use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
+use crate::gui::gtk4::{set_dialog_bottom_margins, set_dialog_scroll_margins};
 
 /// 并行检查时带出的实例上下文。
 #[derive(Debug, Clone)]
@@ -412,21 +412,15 @@ impl SimpleComponent for UpgradeDialog {
                         set_hscrollbar_policy: gtk::PolicyType::Never,
 
                         #[local_ref]
-                        rows_group -> adw::PreferencesGroup {
-                            set_margin_top: DIALOG_VERTICAL_PADDING,
-                            set_margin_bottom: DIALOG_VERTICAL_PADDING,
-                            set_margin_start: DIALOG_HORIZONTAL_PADDING,
-                            set_margin_end: DIALOG_HORIZONTAL_PADDING,
-                        },
+                        rows_group -> adw::PreferencesGroup {},
                     },
 
+                    #[name(confirm_actions)]
                     gtk::Box {
                         set_orientation: gtk::Orientation::Horizontal,
                         set_spacing: 8,
                         set_halign: gtk::Align::End,
                         set_margin_top: 6,
-                        set_margin_bottom: DIALOG_VERTICAL_PADDING,
-                        set_margin_end: DIALOG_HORIZONTAL_PADDING,
 
                         gtk::Button::with_label("取消") {
                             connect_clicked[sender] => move |_| {
@@ -472,7 +466,9 @@ impl SimpleComponent for UpgradeDialog {
             rows,
         };
         let rows_group = model.rows.widget();
+        set_dialog_scroll_margins(rows_group);
         let widgets = view_output!();
+        set_dialog_bottom_margins(&widgets.confirm_actions);
         let dialog = root;
         glib::idle_add_local_once(move || dialog.present(Some(&window)));
         ComponentParts { model, widgets }

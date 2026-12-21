@@ -14,7 +14,7 @@ use dmcl_mirror::Source;
 
 use super::versions::{VersionBrowser, VersionBrowserInit};
 use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
-use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
+use crate::gui::gtk4::{dialog_content, set_dialog_bottom_margins, set_dialog_scroll_margins};
 
 /// 待下载列表在解析完成前显示的阶段；只有 `Ready` 时允许操作列表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,24 +138,18 @@ impl SimpleComponent for PendingDialog {
                             set_hscrollbar_policy: gtk::PolicyType::Never,
 
                             #[local_ref]
-                            rows_group -> adw::PreferencesGroup {
-                                set_margin_top: DIALOG_VERTICAL_PADDING,
-                                set_margin_bottom: DIALOG_VERTICAL_PADDING,
-                                set_margin_start: DIALOG_HORIZONTAL_PADDING,
-                                set_margin_end: DIALOG_HORIZONTAL_PADDING,
-                            },
+                            rows_group -> adw::PreferencesGroup {},
                         },
 
                         #[watch]
                         set_visible_child_name: if model.stage.is_loading() { "loading" } else { "content" },
                     },
 
+                    #[name(download_actions)]
                     gtk::Box {
                         set_orientation: gtk::Orientation::Horizontal,
                         set_halign: gtk::Align::End,
                         set_margin_top: 6,
-                        set_margin_bottom: DIALOG_VERTICAL_PADDING,
-                        set_margin_end: DIALOG_HORIZONTAL_PADDING,
 
                         gtk::Button::with_label("下载") {
                             add_css_class: "suggested-action",
@@ -216,7 +210,9 @@ impl SimpleComponent for PendingDialog {
             editing: None,
         };
         let rows_group = model.rows.widget();
+        set_dialog_scroll_margins(rows_group);
         let widgets = view_output!();
+        set_dialog_bottom_margins(&widgets.download_actions);
         let dialog = root;
         glib::idle_add_local_once(move || dialog.present(Some(&dialog_window)));
         ComponentParts { model, widgets }
@@ -494,13 +490,7 @@ impl SimpleComponent for VersionChooser {
                     set_vexpand: true,
                     set_hscrollbar_policy: gtk::PolicyType::Never,
 
-                    gtk::Box {
-                        set_orientation: gtk::Orientation::Vertical,
-                        set_margin_top: DIALOG_VERTICAL_PADDING,
-                        set_margin_bottom: DIALOG_VERTICAL_PADDING,
-                        set_margin_start: DIALOG_HORIZONTAL_PADDING,
-                        set_margin_end: DIALOG_HORIZONTAL_PADDING,
-
+                    dialog_content(0) {
                         #[local_ref]
                         browser_widget -> gtk::Stack {},
                     },

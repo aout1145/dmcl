@@ -21,7 +21,7 @@ use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::settings::common::{
     JavaProbeCache, details_arch_text, details_title, drag_list, java_summary,
 };
-use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
+use crate::gui::gtk4::set_dialog_bottom_margins;
 
 /// 搜索按钮的常态标题。
 const SEARCH_TITLE: &str = "搜索已安装的 Java";
@@ -524,7 +524,6 @@ fn show(
             add_top_bar = &adw::HeaderBar {
                 set_show_start_title_buttons: false,
                 set_show_end_title_buttons: false,
-                set_title_widget: Some(&adw::WindowTitle::new(title, "")),
 
                 pack_start = &gtk::Button::with_label("取消") {
                     connect_clicked[dialog] => move |_| {
@@ -556,14 +555,12 @@ fn show(
                     set_visible: false,
                     set_xalign: 0.0,
                     set_wrap: true,
-                    set_margin_start: DIALOG_HORIZONTAL_PADDING,
-                    set_margin_end: DIALOG_HORIZONTAL_PADDING,
-                    set_margin_bottom: DIALOG_VERTICAL_PADDING,
                 },
             },
         }
     }
 
+    set_dialog_bottom_margins(&notice_label);
     dialog.set_child(Some(&toolbar));
 
     let original = mode.original();

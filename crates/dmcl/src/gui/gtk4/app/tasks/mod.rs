@@ -12,7 +12,7 @@ mod task_view;
 
 use std::collections::HashMap;
 
-use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
+use crate::gui::gtk4::set_dialog_content_margins;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
@@ -85,10 +85,6 @@ impl SimpleComponent for TaskCenter {
                         cards_box -> gtk::Box {
                             set_orientation: gtk::Orientation::Vertical,
                             set_spacing: 6,
-                            set_margin_top: DIALOG_VERTICAL_PADDING,
-                            set_margin_bottom: DIALOG_VERTICAL_PADDING,
-                            set_margin_start: DIALOG_HORIZONTAL_PADDING,
-                            set_margin_end: DIALOG_HORIZONTAL_PADDING,
                         },
                     },
 
@@ -127,6 +123,7 @@ impl SimpleComponent for TaskCenter {
         };
 
         let cards_box = model.cards.widget();
+        set_dialog_content_margins(cards_box);
         let widgets = view_output!();
 
         ComponentParts { model, widgets }

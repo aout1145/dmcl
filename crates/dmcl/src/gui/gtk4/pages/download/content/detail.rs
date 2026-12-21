@@ -18,8 +18,8 @@ use dmcl_mirror::Source;
 
 use super::confirm::{ConfirmDialog, ConfirmInit, ConfirmOut};
 use super::versions::{VersionBrowser, VersionBrowserInit};
+use crate::gui::gtk4::dialog_content;
 use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
-use crate::gui::gtk4::{DIALOG_HORIZONTAL_PADDING, DIALOG_VERTICAL_PADDING};
 
 /// 详情对话框初始化参数。
 pub(crate) struct DetailInit {
@@ -117,14 +117,7 @@ impl SimpleComponent for DetailDialog {
                     set_vexpand: true,
                     set_hscrollbar_policy: gtk::PolicyType::Never,
 
-                    gtk::Box {
-                        set_orientation: gtk::Orientation::Vertical,
-                        set_spacing: 18,
-                        set_margin_top: DIALOG_VERTICAL_PADDING,
-                        set_margin_bottom: DIALOG_VERTICAL_PADDING,
-                        set_margin_start: DIALOG_HORIZONTAL_PADDING,
-                        set_margin_end: DIALOG_HORIZONTAL_PADDING,
-
+                    dialog_content(18) {
                         gtk::Box {
                             set_orientation: gtk::Orientation::Horizontal,
                             set_spacing: 16,
