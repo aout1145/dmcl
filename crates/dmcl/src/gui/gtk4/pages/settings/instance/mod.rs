@@ -31,7 +31,7 @@ use crate::gui::gtk4::pages::settings::JavaProbeCache;
 
 use super::game::{GameOptionsInit, GameOptionsMsg, GameOptionsPage, InstanceGameOptionsTarget};
 pub(crate) use content::effective_game_dir;
-use content::{ContentInit, ContentMsg, ContentOut, ContentPage, ContentSpec};
+use content::{ContentInit, ContentMsg, ContentOut, ContentPage, ContentSpec, ScanMsg};
 use general::{GeneralInit, GeneralMsg, GeneralOut, GeneralPage};
 
 /// 实例设置页发给根组件的动作。
@@ -405,7 +405,7 @@ impl SimpleComponent for InstancePage {
             InstanceMsg::ConfigChanged => {
                 let _ = self.game.sender().send(GameOptionsMsg::Reload);
                 for page in [&self.mods, &self.resource_packs, &self.shader_packs] {
-                    let _ = page.sender().send(ContentMsg::Reload);
+                    let _ = page.sender().send(ContentMsg::Scan(ScanMsg::Reload));
                 }
             }
             InstanceMsg::SelectCategory(target) => self.request_category(target, &sender),
