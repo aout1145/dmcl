@@ -648,6 +648,7 @@ impl SimpleComponent for ContentDownloadPage {
         model
             .tab
             .set_title(&download_tab_title(model.kind, &model.reference.name));
+        model.tab.set_icon_name(content_icon_name(model.kind));
 
         let provider_dropdown = model.provider_dropdown.clone();
         let game_version_dropdown = model.game_version_dropdown.clone();

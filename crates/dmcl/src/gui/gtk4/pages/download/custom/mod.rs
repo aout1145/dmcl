@@ -285,6 +285,7 @@ impl SimpleComponent for CustomPage {
             name: String::new(),
         };
         model.tab.set_title(&install_tab_title(""));
+        model.tab.set_icon_name("folder-download-symbolic");
         model.loaders.set_minecraft(None);
 
         let widgets = view_output!();

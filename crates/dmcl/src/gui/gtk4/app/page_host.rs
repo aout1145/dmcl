@@ -18,10 +18,11 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-/// 页面对自己标签标题的句柄：页面随时可以直接改标题。
+/// 页面对自己标签标题与图标的句柄：页面随时可以直接改标题或图标。
 ///
 /// `open_page` 是先启动组件、再 `append` 出标签页的，所以页面在 `init` 里拿到句柄时还
-/// 没绑定。绑定前调用 [`TabTitle::set_title`] 会先缓存，绑定后补写。
+/// 没绑定。绑定前调用 [`TabTitle::set_title`] / [`TabTitle::set_icon_name`] 会先缓存，
+/// 绑定后补写；常驻页面的标签关闭后保留缓存，重新打开时再写进新标签。
 #[derive(Clone, Default)]
 pub(crate) struct TabTitle {
     inner: Rc<RefCell<TabTitleInner>>,
@@ -33,17 +34,27 @@ struct TabTitleInner {
     page: Option<adw::TabPage>,
     /// 所属标签视图：`close()` 要用它请求关闭页面。
     view: Option<adw::TabView>,
-    /// 绑定前设过、还没写进去的标题。
-    pending: Option<String>,
+    /// 页面自己设置的标题与图标名；重新挂到新标签时补写。
+    title: Option<String>,
+    icon_name: Option<String>,
 }
 
 impl TabTitle {
     /// 改标签标题。
     pub fn set_title(&self, title: &str) {
         let mut inner = self.inner.borrow_mut();
-        match &inner.page {
-            Some(page) => page.set_title(title),
-            None => inner.pending = Some(title.to_string()),
+        inner.title = Some(title.to_string());
+        if let Some(page) = &inner.page {
+            page.set_title(title);
+        }
+    }
+
+    /// 改标签图标（主题 symbolic 图标名）。
+    pub fn set_icon_name(&self, icon_name: &str) {
+        let mut inner = self.inner.borrow_mut();
+        inner.icon_name = Some(icon_name.to_string());
+        if let Some(page) = &inner.page {
+            page.set_icon(Some(&gtk::gio::ThemedIcon::new(icon_name)));
         }
     }
 
@@ -55,13 +66,25 @@ impl TabTitle {
         }
     }
 
-    /// 绑定真正的标签页与视图，并补写绑定前设置的标题。
+    /// 绑定真正的标签页与视图，并补写页面之前设置的标题与图标。
     fn bind(&self, page: &adw::TabPage, view: &adw::TabView) {
         let mut inner = self.inner.borrow_mut();
         inner.page = Some(page.clone());
         inner.view = Some(view.clone());
-        if let Some(title) = inner.pending.take() {
-            page.set_title(&title);
+        if let Some(title) = &inner.title {
+            page.set_title(title);
+        }
+        if let Some(icon_name) = &inner.icon_name {
+            page.set_icon(Some(&gtk::gio::ThemedIcon::new(icon_name)));
+        }
+    }
+
+    /// 标签被移除时解除绑定，但保留页面设置的标题与图标，供常驻页面重新打开。
+    fn unbind(&self, page: &adw::TabPage) {
+        let mut inner = self.inner.borrow_mut();
+        if inner.page.as_ref() == Some(page) {
+            inner.page = None;
+            inner.view = None;
         }
     }
 }
@@ -164,14 +187,16 @@ impl PageHost {
     }
 }
 
-/// 长期保活页面的句柄：组件控制器 + 当前标签。
+/// 长期保活页面的句柄：组件控制器 + 当前标签 + 页面设置的标签标题与图标。
 ///
 /// 页面在启动时创建，关闭标签只把 [`PageSlot::tab`] 置空，控制器和组件状态继续保留；
-/// 再次打开时把同一个根控件挂到新标签。
+/// 再次打开时把同一个根控件挂到新标签，并由 [`TabTitle`] 重新补写标题与图标。
 pub(crate) struct PageSlot<C: Component> {
     pub(crate) controller: Controller<C>,
     /// 当前标签；关闭后为 `None`。
     pub(crate) tab: Option<adw::TabPage>,
+    /// 页面通过它设置自己的标签标题与图标。
+    pub(crate) tab_title: TabTitle,
 }
 
 impl<C> PageSlot<C>
@@ -180,14 +205,12 @@ where
 {
     /// 已打开就聚焦；否则把组件根控件挂成标签并记录。
     pub fn open(&mut self, view: &adw::TabView, title: &str) {
+        self.tab_title.set_title(title);
         match &self.tab {
-            Some(tab) => {
-                tab.set_title(title);
-                view.set_selected_page(tab);
-            }
+            Some(tab) => view.set_selected_page(tab),
             None => {
                 let tab = view.append(self.controller.widget());
-                tab.set_title(title);
+                self.tab_title.bind(&tab, view);
                 view.set_selected_page(&tab);
                 self.tab = Some(tab);
             }
@@ -198,6 +221,7 @@ where
     pub fn close(&mut self, page: &adw::TabPage) {
         if self.tab.as_ref() == Some(page) {
             self.tab = None;
+            self.tab_title.unbind(page);
         }
     }
 }

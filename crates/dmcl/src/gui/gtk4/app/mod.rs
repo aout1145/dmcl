@@ -58,7 +58,7 @@ use crate::gui::gtk4::pages::settings::{
 };
 use crate::gui::gtk4::widgets::content_list::CSS as CONTENT_LIST_CSS;
 use header::{Header, HeaderMsg, HeaderOut};
-use page_host::{PageHost, PageSlot};
+use page_host::{PageHost, PageSlot, TabTitle};
 use setup::{SetupMsg, SetupOut, SetupWizard};
 use tasks::{TaskCenter, TaskCenterOut, TaskMsg};
 
@@ -304,8 +304,9 @@ impl SimpleComponent for AppModel {
         let roots = config.read().roots();
         let mut homes = Vec::new();
         for (name, path) in roots {
+            let tab_title = TabTitle::default();
             let controller = HomePage::builder()
-                .launch((shell.clone(), path, root.clone()))
+                .launch((shell.clone(), path, root.clone(), tab_title.clone()))
                 .forward(sender.input_sender(), {
                     let name = name.clone();
                     move |out| AppMsg::Home {
@@ -318,6 +319,7 @@ impl SimpleComponent for AppModel {
                 page: PageSlot {
                     controller,
                     tab: None,
+                    tab_title,
                 },
             });
         }
@@ -327,11 +329,13 @@ impl SimpleComponent for AppModel {
 
         // 设置页同样是常驻页面；启动时创建，之后重复触发只聚焦已有标签。
         let update_store = Rc::new(update::UpdateStore::new());
+        let tab_title = TabTitle::default();
         let preferences = PageSlot {
             controller: PreferencesPage::builder()
-                .launch((shell.clone(), Rc::clone(&update_store)))
+                .launch((shell.clone(), Rc::clone(&update_store), tab_title.clone()))
                 .detach(),
             tab: None,
+            tab_title,
         };
 
         // 首次启动（配置文件还不存在）时弹出设置向导；组件自己负责 present。
@@ -801,8 +805,14 @@ impl AppModel {
             if self.homes.iter().any(|home| &home.name == name) {
                 continue;
             }
+            let tab_title = TabTitle::default();
             let controller = HomePage::builder()
-                .launch((self.shell.clone(), path.clone(), self.window.clone()))
+                .launch((
+                    self.shell.clone(),
+                    path.clone(),
+                    self.window.clone(),
+                    tab_title.clone(),
+                ))
                 .forward(sender.input_sender(), {
                     let name = name.clone();
                     move |out| AppMsg::Home {
@@ -815,6 +825,7 @@ impl AppModel {
                 page: PageSlot {
                     controller,
                     tab: None,
+                    tab_title,
                 },
             });
         }

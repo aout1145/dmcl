@@ -18,6 +18,7 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
+use crate::gui::gtk4::app::page_host::TabTitle;
 use crate::gui::gtk4::app::{PageToast, Shell, UpdateStore, config_store};
 
 use super::common::JavaProbeCache;
@@ -58,7 +59,7 @@ pub(crate) struct PreferencesPage {
 
 #[relm4::component(pub(crate))]
 impl SimpleComponent for PreferencesPage {
-    type Init = (Rc<Shell>, Rc<UpdateStore>);
+    type Init = (Rc<Shell>, Rc<UpdateStore>, TabTitle);
     type Input = PreferencesMsg;
     type Output = ();
 
@@ -184,10 +185,11 @@ impl SimpleComponent for PreferencesPage {
     }
 
     fn init(
-        (shell, update_store): Self::Init,
+        (shell, update_store, tab): Self::Init,
         root_widget: Self::Root,
         _sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
+        tab.set_icon_name("preferences-system-symbolic");
         // Java 管理页和游戏设置页共用探测结果，切换分类不会重复执行 Java。
         let config = config_store::store().config();
         let probe_cache = Rc::new(JavaProbeCache::new());

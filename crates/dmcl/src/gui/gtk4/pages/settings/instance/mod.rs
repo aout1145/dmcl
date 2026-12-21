@@ -324,6 +324,7 @@ impl SimpleComponent for InstancePage {
         });
 
         tab.set_title(&instance_tab_title(&name));
+        tab.set_icon_name("document-properties-symbolic");
 
         // 版本 JSON 可能带 `inheritsFrom`，用和启动流程相同的解析结果取 Java 要求。
         let version = VersionRef::new(root_path.clone(), name.clone());

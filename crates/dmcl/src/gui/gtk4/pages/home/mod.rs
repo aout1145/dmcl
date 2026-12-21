@@ -32,6 +32,7 @@ use dmcl_mcmeta::layout::{installed_versions, version_dir};
 use dmcl_task::CancelHandle;
 
 use crate::config::{AccountConfig, KeyringTokenStore, LaunchConfig, read_instance_category};
+use crate::gui::gtk4::app::page_host::TabTitle;
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::widgets::account_login::{LoginMsg, LoginPurpose, MicrosoftLogin};
 use crate::gui::gtk4::widgets::instance_icon::{IconKind, InstanceIcon};
@@ -140,7 +141,7 @@ pub(crate) struct HomePage {
 
 #[relm4::component(pub(crate))]
 impl SimpleComponent for HomePage {
-    type Init = (Rc<Shell>, PathBuf, adw::ApplicationWindow);
+    type Init = (Rc<Shell>, PathBuf, adw::ApplicationWindow, TabTitle);
     type Input = HomeMsg;
     type Output = HomeOut;
 
@@ -271,10 +272,11 @@ impl SimpleComponent for HomePage {
     }
 
     fn init(
-        (shell, root_path, window): Self::Init,
+        (shell, root_path, window, tab): Self::Init,
         root_widget: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
+        tab.set_icon_name("go-home-symbolic");
         let config = config_store::store().config();
         let sections = FactoryVecDeque::builder()
             .launch(gtk::Box::new(gtk::Orientation::Vertical, 24))
