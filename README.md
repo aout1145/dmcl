@@ -45,13 +45,6 @@
 
 <!-- ![Java 管理](assets/screenshots/java.png) -->
 
-### 更新检查
-
-启动时自动检查新版本，可在首选项里切换稳定版与 Nightly 渠道；发现更新后弹窗前往发布页面下载，
-也可选择不再提示。构建时设置 `DMCL_OS_MANAGED_UPDATES=1` 可改为由操作系统管理更新。
-
-<!-- ![更新检查](assets/screenshots/update.png) -->
-
 ### 崩溃分析
 
 游戏异常退出时给出可能原因，并可导出诊断包。
