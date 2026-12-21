@@ -1010,7 +1010,7 @@ fn visible_versions(installed: &[String], mut active: Vec<String>) -> Vec<String
     names
 }
 
-/// 等游戏退出；用户停止时先 kill 再 wait。
+/// 等游戏退出；用户停止时先请求优雅退出，超过宽限期仍未退出再强杀。
 fn spawn_monitor(
     session: GameSession,
     stop_rx: tokio::sync::oneshot::Receiver<()>,
@@ -1026,8 +1026,7 @@ fn spawn_monitor(
             status = monitor.wait() => (false, status),
             signal = stop_rx => {
                 if signal.is_ok() {
-                    let _ = monitor.kill().await;
-                    (true, monitor.wait().await)
+                    (true, monitor.stop(STOP_GRACE).await)
                 } else {
                     // stop sender 被丢弃但页面还在收尾：等游戏自然退出，不要误杀。
                     (false, monitor.wait().await)
@@ -1151,6 +1150,8 @@ fn is_instance_config(path: &Path, versions: &Path) -> bool {
 
 /// 版本目录事件静默后再重新扫描；安装 / 删除一次会制造一串事件。
 const WATCH_DELAY: Duration = Duration::from_millis(200);
+/// 停止游戏时等待优雅退出的最长时间，超时后强制结束。
+const STOP_GRACE: Duration = Duration::from_secs(10);
 
 /// 监听版本目录；出现相关变更并静默后重新扫描，不做固定轮询。
 async fn watch_versions(root: PathBuf, sender: ComponentSender<HomePage>) {

@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow};
 use dmcl_task::{Task, TaskContext};
@@ -42,8 +42,8 @@ pub struct ProcessOptions {
 
 /// 被启动的游戏进程。
 ///
-/// 这里持有子进程句柄，因此调用者可以等它退出，也可以主动把它停掉
-/// （GUI 的"停止游戏"）。
+/// 这里持有子进程句柄，因此调用者可以等它退出，也可以用 [`stop`](Self::stop)
+/// 请求正常退出（GUI 的"停止游戏"），或用 [`kill`](Self::kill) 强制结束。
 pub struct GameMonitor {
     child: tokio::process::Child,
     /// 会话日志文件；没有重定向或创建失败时为 `None`。
@@ -77,7 +77,88 @@ impl GameMonitor {
         Ok(self.child.try_wait()?)
     }
 
-    /// 结束游戏进程。
+    /// 请求游戏正常退出并最多等待 `grace`；没有正常退出通道或超时后强制结束。
+    ///
+    /// 游戏已经退出时只收尾并返回已有退出状态。
+    pub async fn stop(&mut self, grace: Duration) -> Result<std::process::ExitStatus> {
+        if self.try_status()?.is_some() {
+            return self.wait().await;
+        }
+        if let Ok(true) = self.request_graceful_stop()
+            && let Ok(status) = tokio::time::timeout(grace, self.wait()).await
+        {
+            return status;
+        }
+        let _ = self.kill().await;
+        self.wait().await
+    }
+
+    /// 向游戏进程发送正常退出请求；没有可用的请求渠道时返回 `false`。
+    #[cfg(unix)]
+    fn request_graceful_stop(&self) -> Result<bool> {
+        let Some(pid) = self.id() else {
+            return Ok(false);
+        };
+        let pid = libc::pid_t::try_from(pid).map_err(|_| anyhow!("进程 ID 超出范围：{pid}"))?;
+        // SAFETY: pid 来自尚未回收的子进程句柄；kill 只读取标量参数。
+        let result = unsafe { libc::kill(pid, libc::SIGTERM) };
+        if result == 0 {
+            return Ok(true);
+        }
+        let error = std::io::Error::last_os_error();
+        // 进程刚好已经退出，交给 wait 收尾。
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(false);
+        }
+        Err(error.into())
+    }
+
+    /// 向该进程的顶层可见窗口发送 `WM_CLOSE`；没有窗口时返回 `false`。
+    #[cfg(windows)]
+    fn request_graceful_stop(&self) -> Result<bool> {
+        use windows_sys::Win32::Foundation::{HWND, LPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+        };
+
+        let Some(pid) = self.id() else {
+            return Ok(false);
+        };
+        struct Search {
+            pid: u32,
+            posted: bool,
+        }
+
+        unsafe extern "system" fn close_window(hwnd: HWND, lparam: LPARAM) -> i32 {
+            // SAFETY: lparam 指向 EnumWindows 调用期间存活的 Search。
+            let search = unsafe { &mut *(lparam as *mut Search) };
+            let mut window_pid = 0;
+            // SAFETY: hwnd 由 EnumWindows 提供，window_pid 是本栈上的有效指针。
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut window_pid);
+            }
+            if window_pid == search.pid
+                // SAFETY: hwnd 由 EnumWindows 提供。
+                && unsafe { IsWindowVisible(hwnd) } != 0
+                // SAFETY: hwnd 由 EnumWindows 提供，消息参数为常量。
+                && unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } != 0
+            {
+                search.posted = true;
+            }
+            // 同进程可能有多个顶层窗口，继续枚举。
+            1
+        }
+
+        let mut search = Search { pid, posted: false };
+        // SAFETY: EnumWindows 同步执行，lparam 指向本次调用期间存活的 Search。
+        let ok = unsafe { EnumWindows(Some(close_window), &mut search as *mut Search as LPARAM) };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(search.posted)
+    }
+
+    /// 强制结束游戏进程。
     pub async fn kill(&mut self) -> Result<()> {
         self.child.kill().await?;
         Ok(())
@@ -357,6 +438,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_ends_a_running_child_without_waiting_out_the_whole_grace() {
+        let child = long_running().spawn().expect("spawn long-running command");
+        let mut monitor = GameMonitor {
+            child,
+            log_path: None,
+            readers: Vec::new(),
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            monitor.stop(Duration::from_secs(30)),
+        )
+        .await
+        .expect("停止不应等满宽限期");
+        assert!(!result.unwrap().success());
+    }
+
+    #[tokio::test]
     async fn spawn_game_uses_the_working_directory() {
         let dir = test_dir("spawn-cwd");
         let _ = tokio::fs::remove_dir_all(&dir).await;
@@ -451,5 +549,42 @@ mod tests {
         let illegal = session_log_path("a:b?c");
         let illegal_name = illegal.file_name().unwrap().to_str().unwrap();
         assert!(illegal_name.starts_with("dmcl-a_b_c-"), "{illegal_name}");
+    }
+
+    #[cfg(unix)]
+    mod unix {
+        use super::*;
+        use std::os::unix::process::ExitStatusExt;
+
+        #[tokio::test]
+        async fn stop_sends_sigterm_and_returns_the_graceful_status() {
+            let child = long_running().spawn().expect("spawn long-running command");
+            let mut monitor = GameMonitor {
+                child,
+                log_path: None,
+                readers: Vec::new(),
+            };
+            let status = monitor.stop(Duration::from_secs(5)).await.unwrap();
+            assert_eq!(status.signal(), Some(libc::SIGTERM));
+        }
+
+        #[tokio::test]
+        async fn stop_force_kills_after_grace_when_sigterm_is_ignored() {
+            let mut command = long_running();
+            unsafe {
+                command.pre_exec(|| {
+                    libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                    Ok(())
+                });
+            }
+            let child = command.spawn().expect("spawn long-running command");
+            let mut monitor = GameMonitor {
+                child,
+                log_path: None,
+                readers: Vec::new(),
+            };
+            let status = monitor.stop(Duration::from_millis(50)).await.unwrap();
+            assert_eq!(status.signal(), Some(libc::SIGKILL));
+        }
     }
 }

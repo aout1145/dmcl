@@ -76,6 +76,11 @@ nice 需要权限，没有权限时保持当前优先级启动。
 父目录与文件由 `spawn_game` 创建，创建失败时退回继承输出，`GameMonitor::log_path()` 返回
 `None`。`GameMonitor::wait()` 会等读取任务读到 EOF 再返回，保证日志已经收尾。
 
+`GameMonitor::kill()` 强制结束进程；`GameMonitor::stop(grace)` 先请求游戏正常退出：Unix /
+macOS 发 `SIGTERM`，Windows 向该进程的顶层可见窗口发 `WM_CLOSE`，让 Minecraft 走关闭窗口 /
+shutdown hook 的存档路径。等待 `grace` 后仍未退出（或进程还没有可关闭的窗口）再回退到强制
+结束。宽限期由调用者决定；本 crate 只提供机制。
+
 `launch_chain` 的最终节点返回 `GameSession { monitor, launch }`：除了未 wait 的
 `GameMonitor`，还带着本次启动的 `PreparedLaunch` 快照，供 GUI 的异常退出报告使用。
 

@@ -850,6 +850,7 @@ dependencies = [
  "sysinfo",
  "tokio",
  "version-compare",
+ "windows-sys 0.61.2",
  "winreg",
 ]
 
