@@ -794,7 +794,8 @@ mod tests {
             label: label.to_string(),
             kind: String::new(),
             badges: Vec::new(),
-            detail: None,
+            release_time: None,
+            note: None,
         }
     }
 

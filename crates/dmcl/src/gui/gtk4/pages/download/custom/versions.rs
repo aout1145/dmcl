@@ -54,10 +54,11 @@ pub(super) fn mc_items(
                 label: entry.id.clone(),
                 kind: kind.to_string(),
                 badges,
-                detail: entry
+                release_time: entry
                     .release_time
                     .as_deref()
                     .map(|time| time.chars().take(10).collect()),
+                note: None,
             }
         })
         .collect()
@@ -85,10 +86,12 @@ mod tests {
 
     #[test]
     fn mc_items_merge_old_kinds_and_badge_latest() {
+        let mut release = manifest_entry("1.21.10", "release");
+        release.release_time = Some("2026-09-15T11:23:02+00:00".to_string());
         let manifest = VersionManifest {
             versions: vec![
                 manifest_entry("24w00a", "snapshot"),
-                manifest_entry("1.21.10", "release"),
+                release,
                 manifest_entry("a1.0", "old_alpha"),
             ],
             latest: Some(LatestVersions {
@@ -100,6 +103,8 @@ mod tests {
         let items = mc_items(manifest);
         assert_eq!(labels(&items[0]), vec!["最新预览版"]);
         assert_eq!(labels(&items[1]), vec!["最新正式版"]);
+        // 右侧小字只显示日期部分。
+        assert_eq!(items[1].release_time.as_deref(), Some("2026-09-15"));
         // old_alpha / old_beta 合并成 old，供「远古」chip 过滤。
         assert_eq!(items[2].kind, "old");
         assert!(items[2].badges.is_empty());

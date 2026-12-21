@@ -125,7 +125,7 @@ impl CustomPage {
             // 安装用 id（Forge 是 full_name）；label 只用于展示和自动命名。
             spec = spec.with_loader(kind, item.id);
         }
-        if let Some(release_time) = mc.detail.as_deref() {
+        if let Some(release_time) = mc.release_time.as_deref() {
             spec = spec.with_default_builtin_patches(release_time);
         }
         let options = {
@@ -299,7 +299,7 @@ impl SimpleComponent for CustomPage {
                 self.loaders
                     .set_minecraft(self.mc_version.as_ref().map(|item| LoaderMcContext {
                         mc_version: item.id.clone(),
-                        release_time: item.detail.clone(),
+                        release_time: item.release_time.clone(),
                     }));
                 self.refresh_auto();
             }

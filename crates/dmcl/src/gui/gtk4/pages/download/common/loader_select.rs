@@ -317,12 +317,17 @@ fn forge_items(
             if recommended_index == Some(index) {
                 badges.push(Badge::new("recommended", "推荐版本"));
             }
+            let release_time = entry
+                .modified
+                .as_deref()
+                .map(|time| time.chars().take(10).collect());
             VersionItem {
                 id: entry.full_name(),
                 label: entry.version,
                 kind: String::new(),
                 badges,
-                detail: Some(format!("构建 {}", entry.build)),
+                release_time,
+                note: None,
             }
         })
         .collect()
@@ -350,7 +355,8 @@ fn fabric_items(entries: Vec<dmcl_mcmeta::fabric::FabricLoaderEntry>) -> Vec<Ver
                 label: entry.loader.version,
                 kind: String::new(),
                 badges,
-                detail: None,
+                release_time: None,
+                note: None,
             }
         })
         .collect()
@@ -370,7 +376,8 @@ fn neoforge_items(entries: Vec<dmcl_mcmeta::neoforge::NeoForgeListEntry>) -> Vec
             } else {
                 Vec::new()
             },
-            detail: None,
+            release_time: None,
+            note: None,
         })
         .collect()
 }
@@ -406,10 +413,21 @@ fn optifine_items(entries: Vec<dmcl_mcmeta::optifine::OptiFineVersionEntry>) -> 
                     "stable".to_string()
                 },
                 badges,
-                detail: entry.forge,
+                release_time: None,
+                note: optifine_forge_note(entry.forge),
             }
         })
         .collect()
+}
+
+/// OptiFine 的 `forge` 字段形如 `Forge 52.0.16` 或 `Forge N/A`；不可用时返回 `None`。
+fn optifine_forge_note(forge: Option<String>) -> Option<String> {
+    let value = forge?.trim().to_string();
+    if value.is_empty() || value == "N/A" || value.ends_with(" N/A") {
+        None
+    } else {
+        Some(value)
+    }
 }
 
 #[cfg(test)]
@@ -441,6 +459,7 @@ mod tests {
                 version: "47.1.0".to_string(),
                 branch: Some("recommended".to_string()),
                 build: 2,
+                modified: Some("2024-08-09T19:48:08.000Z".to_string()),
                 ..Default::default()
             },
         ];
@@ -450,10 +469,13 @@ mod tests {
         assert_eq!(items[0].id, "1.20.1-47.2.0");
         assert_eq!(items[0].label, "47.2.0");
         assert_eq!(labels(&items[0]), vec!["最新版本"]);
+        assert_eq!(items[0].release_time, None);
         assert_eq!(labels(&items[1]), vec!["推荐版本"]);
         assert_eq!(items[1].id, "1.20.1-47.1.0-recommended");
         assert_eq!(items[1].label, "47.1.0");
-        assert_eq!(items[1].detail.as_deref(), Some("构建 2"));
+        // 右侧小字取 modified 的日期部分；构建号不再展示。
+        assert_eq!(items[1].release_time.as_deref(), Some("2024-08-09"));
+        assert_eq!(items[1].note, None);
     }
 
     fn promotions(json: &str) -> ForgePromotions {
@@ -617,21 +639,30 @@ mod tests {
 
     #[test]
     fn optifine_items_badge_latest_stable_and_preview() {
+        let mut stable = optifine_entry("HD_U", "H9", "OptiFine_1.19_HD_U_H9.jar");
+        stable.forge = Some("Forge 52.0.16".to_string());
+        let mut preview =
+            optifine_entry("HD_U_H9", "pre2", "preview_OptiFine_1.19_HD_U_H9_pre2.jar");
+        preview.forge = Some("Forge N/A".to_string());
         let items = optifine_items(vec![
-            optifine_entry("HD_U", "H9", "OptiFine_1.19_HD_U_H9.jar"),
-            optifine_entry("HD_U_H9", "pre2", "preview_OptiFine_1.19_HD_U_H9_pre2.jar"),
+            stable,
+            preview,
             optifine_entry("HD_U", "H8", "OptiFine_1.19_HD_U_H8.jar"),
         ]);
 
         assert_eq!(items[0].id, "HD_U_H9");
         assert_eq!(items[0].kind, "stable");
         assert_eq!(labels(&items[0]), vec!["最新稳定版"]);
+        assert_eq!(items[0].note.as_deref(), Some("Forge 52.0.16"));
 
         assert_eq!(items[1].id, "HD_U_H9_pre2");
         assert_eq!(items[1].kind, "preview");
         assert_eq!(labels(&items[1]), vec!["最新预览版"]);
+        // N/A 不显示。
+        assert_eq!(items[1].note, None);
 
         // 旧稳定版不再带徽标。
         assert!(items[2].badges.is_empty());
+        assert_eq!(items[2].note, None);
     }
 }

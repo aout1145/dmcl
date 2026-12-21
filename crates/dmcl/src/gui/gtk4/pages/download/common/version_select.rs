@@ -6,8 +6,9 @@
 //!
 //! 形态：行 = `AdwExpanderRow`，标题 / 副标题显示当前状态，展开区里是可选搜索框、
 //! 可选筛选 chips 与版本列表（加载器可以两者都不显示）。选中某个版本后立即收起；MC 行
-//! 可由页面配置为首次可展开时自动展开。带 [`Badge`] 的条目全部进置顶区（可多条），徽标
-//! 只在置顶行显示；下方完整列表不重复标签。类型列直接复用 chip 文案，没有 chip 就不显示。
+//! 可由页面配置为首次可展开时自动展开。带 [`Badge`] 的条目全部进置顶区（可多条）；置顶行
+//! 在版本名右侧以小字显示徽标、不显示类型 chip，下方完整列表则在版本名右侧以小字显示类型
+//! （直接复用 chip 文案，没有 chip 就不显示）。每行最右侧以小字显示发布时间等信息。
 //! 搜索框非空时置顶区整体隐藏，只保留过滤后的完整列表。
 //!
 //! 状态机：
@@ -42,8 +43,10 @@ pub(crate) struct VersionItem {
     pub(crate) kind: String,
     /// 置顶徽标（开放词汇：key 用于区分，label 是界面文案）。非空就进置顶区。
     pub(crate) badges: Vec<Badge>,
-    /// 次要信息（发布日期 / build 号等），caption 字号，可空。
-    pub(crate) detail: Option<String>,
+    /// 发布时间（日期，`YYYY-MM-DD`），右侧小字；数据源没有时为空。
+    pub(crate) release_time: Option<String>,
+    /// 右侧补充小字（如 OptiFine 推荐搭配的 Forge 版本），可空。
+    pub(crate) note: Option<String>,
 }
 
 /// 一条显示用的徽标（不给枚举：适配层想要什么徽标就给什么，避免把
@@ -358,8 +361,13 @@ impl VersionSelect {
                 .filter(|item| !item.badges.is_empty())
                 .map(|item| VersionRowInit {
                     item: item.clone(),
-                    show_badges: true,
-                    kind_label: kind_label(item),
+                    tag: Some(
+                        item.badges
+                            .iter()
+                            .map(|badge| badge.label.as_str())
+                            .collect::<Vec<_>>()
+                            .join("、"),
+                    ),
                 })
                 .collect()
         } else {
@@ -370,8 +378,7 @@ impl VersionSelect {
                 .into_iter()
                 .map(|item| VersionRowInit {
                     item: item.clone(),
-                    show_badges: false,
-                    kind_label: kind_label(item),
+                    tag: kind_label(item),
                 })
                 .collect();
 
@@ -485,22 +492,19 @@ fn filter_items<'a>(
 /// 一行版本的工厂初始化参数。
 struct VersionRowInit {
     item: VersionItem,
-    /// 是否在文案后显示「最新 / 推荐」等徽标；只有置顶区为 true。
-    show_badges: bool,
-    /// 右侧的类型列（如「正式版」）；由 `VersionItem::kind` 对应的 chip 文案得出。
-    kind_label: Option<String>,
+    /// 版本名右侧小字：置顶行是「最新 / 推荐」等徽标文案，普通行是类型 chip 文案。
+    tag: Option<String>,
 }
 
-/// 一行版本（工厂组件）：主文案 + 徽标文字 + 次要信息；点击上报给 [`VersionSelect`]。
+/// 一行版本（工厂组件）：版本名 + 右侧小字 + 最右侧发布时间等小字；点击上报给
+/// [`VersionSelect`]。
 #[derive(Debug)]
 struct VersionRow {
     item: VersionItem,
     /// 选中标记（由 [`VersionSelect::refresh_selection_flags`] 维护）。
     selected: bool,
-    /// 是否显示徽标文字；下方完整列表不显示，避免重复标签。
-    show_badges: bool,
-    /// 右侧的类型列（如「正式版」）；无对应 chip 时为 `None`。
-    kind_label: Option<String>,
+    /// 版本名右侧小字；无对应徽标 / chip 时为 `None`。
+    tag: Option<String>,
 }
 
 impl VersionRow {
@@ -510,21 +514,6 @@ impl VersionRow {
             classes.push("dmcl-version-selected");
         }
         classes
-    }
-
-    /// 主文案：只有置顶区才把 badge 附在后面（`1.21.10（最新）`）；下方列表不显示标签。
-    fn main_text(&self) -> String {
-        if !self.show_badges || self.item.badges.is_empty() {
-            self.item.label.clone()
-        } else {
-            let badges: Vec<&str> = self
-                .item
-                .badges
-                .iter()
-                .map(|badge| badge.label.as_str())
-                .collect();
-            format!("{}（{}）", self.item.label, badges.join("、"))
-        }
     }
 }
 
@@ -553,24 +542,36 @@ impl FactoryComponent for VersionRow {
 
             gtk::Box {
                 set_orientation: gtk::Orientation::Horizontal,
-                set_spacing: 4,
+                set_spacing: 6,
 
-                gtk::Label {
-                    set_label: &self.main_text(),
-                    set_xalign: 0.0,
+                gtk::Box {
+                    set_orientation: gtk::Orientation::Horizontal,
+                    set_spacing: 6,
                     set_hexpand: true,
+
+                    gtk::Label {
+                        set_label: &self.item.label,
+                        set_xalign: 0.0,
+                    },
+
+                    gtk::Label {
+                        set_visible: self.tag.is_some(),
+                        set_label: self.tag.as_deref().unwrap_or(""),
+                        add_css_class: "dim-label",
+                        add_css_class: "caption",
+                    },
                 },
 
                 gtk::Label {
-                    set_visible: self.kind_label.is_some(),
-                    set_label: self.kind_label.as_deref().unwrap_or(""),
+                    set_visible: self.item.note.is_some(),
+                    set_label: self.item.note.as_deref().unwrap_or(""),
+                    add_css_class: "dim-label",
                     add_css_class: "caption",
                 },
 
                 gtk::Label {
-                    #[watch]
-                    set_visible: self.item.detail.is_some(),
-                    set_label: self.item.detail.as_deref().unwrap_or(""),
+                    set_visible: self.item.release_time.is_some(),
+                    set_label: self.item.release_time.as_deref().unwrap_or(""),
                     add_css_class: "dim-label",
                     add_css_class: "caption",
                 },
@@ -579,16 +580,11 @@ impl FactoryComponent for VersionRow {
     }
 
     fn init_model(init: Self::Init, _index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
-        let VersionRowInit {
-            item,
-            show_badges,
-            kind_label,
-        } = init;
+        let VersionRowInit { item, tag } = init;
         Self {
             item,
             selected: false,
-            show_badges,
-            kind_label,
+            tag,
         }
     }
 }
@@ -946,7 +942,8 @@ mod tests {
             label: id.to_string(),
             kind: kind.to_string(),
             badges: Vec::new(),
-            detail: None,
+            release_time: None,
+            note: None,
         }
     }
 

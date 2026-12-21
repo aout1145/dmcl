@@ -34,7 +34,8 @@ versions.rs   Minecraft 版本清单的取数器与 VersionItem 适配
   `conflicts_with`）。Forge 可与 OptiFine 叠加，Fabric / NeoForge 与两者都冲突；调整组合
   只改 `dmcl-install` 里的表。冲突行由公共的 `LoaderSelector` 禁用并提示「与 xx 冲突」。
 - **版本适配**：`versions.rs` 与公共加载器选择器里的纯函数把各数据源转成统一的
-  `VersionItem`，负责最新 / 推荐徽标、MC 类型合并、Forge 展示版本与安装 id 的区分等。
+  `VersionItem`，负责最新 / 推荐徽标、MC 类型合并、Forge 展示版本与安装 id 的区分、
+  右侧发布时间（MC 的 releaseTime / Forge 的 modified）与 OptiFine 推荐 Forge 版本等。
   Forge 的「最新 / 推荐版本」置顶徽标来自官方 promotions，与版本列表并行取；取不到时
   回退为列表第一条与 `branch == "recommended"`。空列表是常态，走「无可用版本」而不是错误。
 - **安装**：点击安装后按装配态组 `InstallSpec`，并按所选 Minecraft 版本的发布时间启用

@@ -953,7 +953,8 @@ fn current_item(loader: &CurrentLoader) -> VersionItem {
         label: loader.label.clone(),
         kind: String::new(),
         badges: Vec::new(),
-        detail: None,
+        release_time: None,
+        note: None,
     }
 }
 
