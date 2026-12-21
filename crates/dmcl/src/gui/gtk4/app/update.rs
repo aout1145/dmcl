@@ -1,14 +1,17 @@
 //! 启动器更新状态与提示：统一存储更新检查状态，发现新版本时弹窗并打开发布页面。
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use tokio::sync::watch;
 
+use super::config_store;
+use super::shell::Shell;
 use crate::config::UpdateChannel;
-use crate::update::{UpdateCheck, UpdateInfo};
+use crate::update::{OS_MANAGED_UPDATES, UpdateCheck, UpdateInfo};
 
 /// 更新检查状态；由启动器统一持有，启动检查和首选项页共用。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,9 +57,9 @@ impl UpdateStore {
         !self.started.get() && !self.in_flight.get()
     }
 
-    /// 开始一次检查；已有检查在途时返回 `None`。
+    /// 开始一次检查；已有检查在途或构建由操作系统管理更新时返回 `None`。
     pub fn begin_check(&self) -> Option<u64> {
-        if self.in_flight.get() {
+        if OS_MANAGED_UPDATES || self.in_flight.get() {
             return None;
         }
         self.in_flight.set(true);
@@ -99,25 +102,30 @@ impl UpdateStore {
 }
 
 /// 弹出发现新版本的提示；确认后打开发布页面。
-pub(crate) fn show_dialog(parent: &impl IsA<gtk::Window>, info: &UpdateInfo) {
-    let (heading, body) = match info.channel {
-        UpdateChannel::Stable => (
-            "发现新版本",
-            format!(
-                "Dacite {} 已发布（当前 {}）。\n可以前往发布页面查看更新说明并下载。",
-                info.version,
-                env!("DMCL_DISPLAY_VERSION")
-            ),
-        ),
-        UpdateChannel::Nightly => (
-            "发现新的 Nightly 构建",
-            format!(
-                "新的 Nightly 构建 {} 已发布。\n可以前往发布页面查看更新说明并下载。",
-                info.version
-            ),
-        ),
+///
+/// `allow_disable` 仅在启动时自动检查时开启：弹窗内显示「启动时不再提示」复选框，
+/// 勾选后无论是确认、稍后还是关闭弹窗都会关闭 `launcher.auto_check_updates`；
+/// 手动检查不显示该复选框。
+pub(crate) fn show_dialog(
+    parent: &impl IsA<gtk::Window>,
+    shell: &Rc<Shell>,
+    info: &UpdateInfo,
+    allow_disable: bool,
+) {
+    let heading = match info.channel {
+        UpdateChannel::Stable => "发现新版本",
+        UpdateChannel::Nightly => "发现新的 Nightly 构建",
     };
+    let body = format!("新版本：{}", info.version);
     let dialog = adw::AlertDialog::new(Some(heading), Some(&body));
+    // 默认在中窄宽度下会把响应按钮纵向堆叠；更新提示只有两个按钮，保持横向更紧凑。
+    dialog.set_prefer_wide_layout(true);
+    let disable_check = allow_disable.then(|| {
+        let check = gtk::CheckButton::with_label("启动时不再提示");
+        check.set_halign(gtk::Align::Center);
+        dialog.set_extra_child(Some(&check));
+        check
+    });
     dialog.add_response("later", "稍后");
     dialog.add_response("open", "打开发布页面");
     dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
@@ -127,7 +135,17 @@ pub(crate) fn show_dialog(parent: &impl IsA<gtk::Window>, info: &UpdateInfo) {
     let window: gtk::Window = parent.clone().upcast();
     let dialog_window = window.clone();
     let url = info.url.clone();
+    let shell = Rc::clone(shell);
     dialog.connect_response(None, move |dialog, response| {
+        if let Some(check) = &disable_check
+            && check.is_active()
+        {
+            let shell = Rc::clone(&shell);
+            config_store::store().update(
+                |config| config.launcher.auto_check_updates = false,
+                move |err| shell.global_toast(&format!("无法保存更新设置：{err:#}")),
+            );
+        }
         if response == "open" {
             open_uri(&dialog_window, &url);
         }

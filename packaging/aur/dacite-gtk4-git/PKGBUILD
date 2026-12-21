@@ -24,6 +24,8 @@ sha256sums=('SKIP')
 # 微软登录的公共客户端 ID，编译期嵌入二进制。不设置也能编译，只是微软登录不可用。
 _client_id='aff5936d-0fdf-42de-bfd3-c1303fc0ff15'
 export DMCL_MICROSOFT_CLIENT_ID="$_client_id"
+# 本包由 pacman 管理更新，禁用启动器内置的更新检查。
+export DMCL_OS_MANAGED_UPDATES=1
 
 pkgver() {
   cd "$pkgname"

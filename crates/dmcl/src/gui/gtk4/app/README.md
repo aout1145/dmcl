@@ -8,7 +8,7 @@
 ```text
 mod.rs            根组件：只做组装，连接标题栏、任务对话框与各页面
 background_tasks.rs      启动后运行的后台任务（目前是静默升级内置补丁）
-update.rs         更新状态仓库、发现新版本弹窗与打开链接
+update.rs         更新状态仓库、发现新版本弹窗（自动检查带不再提示复选框）与打开链接
 config_store.rs   整个前端唯一的共享配置
 config_warning.rs 配置恢复结果弹窗
 page_host.rs      一次性 / 常驻页面的宿主

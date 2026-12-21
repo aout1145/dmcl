@@ -499,7 +499,7 @@ impl SimpleComponent for AppModel {
             }
             AppMsg::Tasks(TaskCenterOut::Quit) => self.save_window_state_and_quit(),
             AppMsg::UpdateChecked(Ok(crate::update::UpdateCheck::Available(info))) => {
-                update::show_dialog(&self.window, &info);
+                update::show_dialog(&self.window, &self.shell, &info, true);
             }
             AppMsg::UpdateChecked(_) => {}
             AppMsg::TabClosed(page) => {

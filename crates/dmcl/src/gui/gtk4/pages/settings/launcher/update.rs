@@ -11,7 +11,7 @@ use relm4::prelude::*;
 use crate::config::{LauncherConfig, UpdateChannel};
 use crate::gui::gtk4::app::update as update_dialog;
 use crate::gui::gtk4::app::{ConfigRef, Shell, UpdateState, UpdateStore, config_store};
-use crate::update::UpdateCheck;
+use crate::update::{OS_MANAGED_UPDATES, UpdateCheck};
 
 const CHANNEL_LABELS: [&str; 2] = ["稳定版", "Nightly"];
 
@@ -62,6 +62,7 @@ impl SimpleComponent for UpdatePage {
     view! {
         adw::PreferencesPage {
             adw::PreferencesGroup {
+                set_visible: !OS_MANAGED_UPDATES,
                 set_title: "更新",
                 set_description: Some("检查 Dacite 的新版本并前往发布页面下载。"),
 
@@ -102,6 +103,17 @@ impl SimpleComponent for UpdatePage {
 
                 #[local_ref]
                 auto_check_row -> adw::SwitchRow {},
+            },
+
+            adw::PreferencesGroup {
+                set_visible: OS_MANAGED_UPDATES,
+                set_title: "更新",
+
+                adw::ActionRow {
+                    set_use_markup: false,
+                    set_title: "更新由操作系统管理",
+                    set_subtitle: env!("DMCL_DISPLAY_VERSION"),
+                },
             },
 
             adw::PreferencesGroup {
@@ -221,7 +233,7 @@ impl SimpleComponent for UpdatePage {
                     && let Ok(UpdateCheck::Available(info)) = result
                     && let Some(window) = relm4::main_adw_application().active_window()
                 {
-                    update_dialog::show_dialog(&window, &info);
+                    update_dialog::show_dialog(&window, &self.shell, &info, false);
                 }
             }
             UpdateMsg::About => {

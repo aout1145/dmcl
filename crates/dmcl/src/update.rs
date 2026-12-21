@@ -17,6 +17,11 @@ pub const RELEASES_URL: &str = "https://github.com/aout1145/dmcl/releases";
 /// nightly 预发布使用的 tag。
 const NIGHTLY_TAG: &str = "nightly";
 
+/// 构建时是否开启了由操作系统管理更新（`DMCL_OS_MANAGED_UPDATES=1`）。
+///
+/// 开启后启动器不做更新检查，界面改为说明更新由操作系统管理。
+pub const OS_MANAGED_UPDATES: bool = matches!(env!("DMCL_OS_MANAGED_UPDATES").as_bytes(), [b'1']);
+
 /// 一次检查的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateCheck {

@@ -166,6 +166,10 @@ DMCL_MICROSOFT_CLIENT_ID=<client-id> cargo build --release --features gtk4
 
 不设置也能编译，只是登录 Microsoft 账户时会提示缺少应用 ID；离线账户不受影响。
 
+设置 `DMCL_OS_MANAGED_UPDATES=1` 编译时禁用启动器内置的更新检查，界面显示「更新由操作系统
+管理」；适合由包管理器分发更新的包（`packaging/aur` 已启用）。未设置或为其他值时保持内置
+更新检查。
+
 `dmcl-lwjgl2-ime-fix` 的 build script 会从 lwjgl2-ime-fix 的 release（tag 为 `v` + 该 crate
 自己的版本，不跟 workspace）取回统一 installer jar 并整体嵌入二进制；首次构建需要联网，之后
 由 `OUT_DIR` 缓存。离线构建时把 `DMCL_LWJGL2_IME_FIX_DIR` 指向含该 installer jar 的目录。

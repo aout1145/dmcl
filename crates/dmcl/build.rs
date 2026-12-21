@@ -12,6 +12,7 @@ fn main() {
         "DMCL_BUILD_CHANNEL",
         "DMCL_COMMIT_TIME",
         "SOURCE_DATE_EPOCH",
+        "DMCL_OS_MANAGED_UPDATES",
     ] {
         println!("cargo:rerun-if-env-changed={var}");
     }
@@ -25,9 +26,21 @@ fn main() {
         "cargo:rustc-env=DMCL_DISPLAY_VERSION={}",
         display_version(channel, commit_time)
     );
+    println!(
+        "cargo:rustc-env=DMCL_OS_MANAGED_UPDATES={}",
+        if os_managed_updates() { "1" } else { "0" }
+    );
 
     #[cfg(windows)]
     windows_resources();
+}
+
+/// 是否由操作系统管理更新：只有显式设为 `1` 或 `true` 才启用。
+fn os_managed_updates() -> bool {
+    std::env::var("DMCL_OS_MANAGED_UPDATES").is_ok_and(|value| {
+        let value = value.trim();
+        value == "1" || value.eq_ignore_ascii_case("true")
+    })
 }
 
 /// 归一化构建渠道：只有显式 `stable` 才是稳定版，缺省及其他值都按 nightly。
