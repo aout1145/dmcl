@@ -613,8 +613,6 @@ impl Component for VersionSelect {
 
                 gtk::Stack {
                     set_vhomogeneous: false,
-                    #[watch]
-                    set_visible_child_name: model.state.stack_page(),
 
                     add_named[Some("content")] = &gtk::ScrolledWindow {
                         set_hscrollbar_policy: gtk::PolicyType::Never,
@@ -679,6 +677,10 @@ impl Component for VersionSelect {
                         #[watch]
                         set_label: &model.error_text(),
                     },
+
+                    // 放在 add_named 之后：初始化时三个页面已经存在。
+                    #[watch]
+                    set_visible_child_name: model.state.stack_page(),
                 },
             },
         }

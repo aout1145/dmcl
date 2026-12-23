@@ -4,6 +4,8 @@
 //! 通过版本历史 `.dmcl/patches.json` 重建；补丁在模态对话框里编辑，关闭后连同加载器选择一起
 //! 在本页「应用」。文件操作都走后台命令，Model 只保存展示状态和子组件控制器。
 
+mod adjust;
+mod icon;
 mod page;
 mod rename;
 
@@ -12,8 +14,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dmcl_game::{InstanceLock, VersionRef, detect_version};
-use dmcl_install::{InstallOutcome, LoaderKind, PatchUpdate, update_patches_task};
+use dmcl_game::{InstanceLock, VersionRef};
+use dmcl_install::{InstallOutcome, LoaderKind};
 use dmcl_mcmeta::layout::version_dir;
 use dmcl_task::TaskGraph;
 use relm4::adw;
@@ -27,19 +29,16 @@ use crate::config::{
     clear_instance_category, read_instance_category_sync, write_instance_category,
 };
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell};
-use crate::gui::gtk4::pages::download::common::loader_select::{
-    LOADER_KINDS, LoaderMcContext, LoaderSelector,
-};
+use crate::gui::gtk4::pages::download::common::loader_select::LoaderSelector;
 use crate::gui::gtk4::pages::download::common::version_select::VersionItem;
 use crate::gui::gtk4::widgets::category_picker::{CategoryPicker, CategoryPickerMsg};
-use crate::gui::gtk4::widgets::instance_icon::{IconKind, save_png};
+use crate::gui::gtk4::widgets::instance_icon::IconKind;
 
+use self::adjust::AdjustSupport;
+use self::icon::IconMode;
 use self::rename::{RenameDialog, RenameDialogInit, RenameDialogOut};
 use super::files::{delete_instance, rename_instance};
-use super::loaders::{
-    CurrentLoader, LoaderSupport, PatchSupport, loader_support, read_patch_support,
-};
-use super::patches::{PatchEditor, PatchesDialog, PatchesDialogInit};
+use super::patches::{PatchEditor, PatchesDialog};
 
 /// 分类输入防抖：用户连续打字时只写最后一次。
 const CATEGORY_FLUSH_DELAY: Duration = Duration::from_millis(500);
@@ -73,39 +72,6 @@ enum Busy {
 }
 
 /// 图标来源：自动按版本 / 加载器，或用户自定义 `logo.png`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IconMode {
-    Auto,
-    Custom,
-}
-
-/// 实例能否调整加载器 / 补丁；互斥状态放在一个 enum 里。
-#[derive(Debug, Clone)]
-enum AdjustSupport {
-    Supported { mc_version: String },
-    Unsupported { reason: String },
-}
-
-impl AdjustSupport {
-    fn is_supported(&self) -> bool {
-        matches!(self, Self::Supported { .. })
-    }
-
-    fn mc_version(&self) -> &str {
-        match self {
-            Self::Supported { mc_version } => mc_version,
-            Self::Unsupported { .. } => "",
-        }
-    }
-
-    fn reason(&self) -> &str {
-        match self {
-            Self::Supported { .. } => "",
-            Self::Unsupported { reason } => reason,
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(crate) enum GeneralMsg {
     /// 页面完成初始化后启动首次版本识别。
@@ -203,71 +169,8 @@ impl GeneralPage {
             .is_some_and(PatchEditor::is_dirty)
     }
 
-    fn loader_supported(&self) -> bool {
-        self.adjust_support.is_supported()
-    }
-
-    fn mc_version(&self) -> &str {
-        self.adjust_support.mc_version()
-    }
-
-    fn loader_reason(&self) -> &str {
-        self.adjust_support.reason()
-    }
-
-    fn can_apply_adjustments(&self) -> bool {
-        self.loader_supported() && !self.is_busy() && self.is_dirty()
-    }
-
-    fn adjust_hint(&self) -> String {
-        if self.busy == Some(Busy::Apply) {
-            "正在应用调整…".to_string()
-        } else if self.is_dirty() {
-            "有尚未应用的调整更改。".to_string()
-        } else {
-            "调整与当前实例一致。".to_string()
-        }
-    }
-
     fn finish_update(&self, sender: &ComponentSender<Self>) {
         let _ = sender.output(GeneralOut::Dirty(self.is_dirty()));
-    }
-
-    fn sync_editor_loaders(&mut self) {
-        let selected = self.loaders.selected();
-        if let Some(editor) = &mut self.patch_editor {
-            editor.sync_loaders(&selected);
-        }
-    }
-
-    fn reload_adjust_state(&mut self) {
-        let support = read_patch_support(&self.root_path, &self.name);
-        match support {
-            PatchSupport::Supported(state) => {
-                let loader_support = loader_support(&state);
-                let supported = matches!(loader_support, LoaderSupport::Supported { .. });
-                self.apply_loader_support(loader_support);
-                self.patch_editor = supported.then(|| PatchEditor::new(&state));
-            }
-            PatchSupport::Unsupported(reason) => {
-                self.apply_loader_support(LoaderSupport::Unsupported(reason));
-                self.patch_editor = None;
-            }
-        }
-        self.sync_editor_loaders();
-    }
-
-    fn refresh_auto_icon(&mut self, sender: &ComponentSender<Self>) {
-        self.auto_icon_generation += 1;
-        let generation = self.auto_icon_generation;
-        let reference = VersionRef::new(self.root_path.clone(), self.name.clone());
-        sender.oneshot_command(async move {
-            let kind = match detect_version(&reference).await {
-                Ok(detected) => IconKind::from_detected(&detected),
-                Err(_) => IconKind::Broken,
-            };
-            GeneralCmd::AutoIcon { generation, kind }
-        });
     }
 
     fn cancel_category_flush(&mut self) {
@@ -305,86 +208,6 @@ impl GeneralPage {
                 },
             }
         });
-    }
-
-    fn apply_loader_support(&mut self, support: LoaderSupport) {
-        match support {
-            LoaderSupport::Supported {
-                mc_version,
-                release_time,
-                loaders,
-            } => {
-                self.adjust_support = AdjustSupport::Supported {
-                    mc_version: mc_version.clone(),
-                };
-                self.loaders.set_minecraft(Some(LoaderMcContext {
-                    mc_version,
-                    release_time,
-                }));
-                for &kind in LOADER_KINDS {
-                    let item = loaders
-                        .iter()
-                        .find(|loader| loader.kind == kind)
-                        .map(current_item);
-                    self.loaders.set_selection(kind, item);
-                }
-            }
-            LoaderSupport::Unsupported(reason) => {
-                self.adjust_support = AdjustSupport::Unsupported { reason };
-                self.loaders.set_minecraft(None);
-            }
-        }
-    }
-
-    fn apply_adjustments(&mut self, sender: &ComponentSender<Self>) {
-        if !self.can_apply_adjustments() {
-            return;
-        }
-        self.sync_editor_loaders();
-        let Some(editor) = &self.patch_editor else {
-            return;
-        };
-        let patches = editor.requests();
-        let options = {
-            let config = self.config.read();
-            config.install_options(config.download_source(), &self.root_path)
-        };
-        let options = match options {
-            Ok(options) => Arc::new(options),
-            Err(err) => {
-                self.shell
-                    .page_toast(&self.page_toast, &format!("无法应用调整：{err:#}"));
-                return;
-            }
-        };
-        let update = PatchUpdate {
-            version_name: self.name.clone(),
-            patches,
-        };
-        self.busy = Some(Busy::Apply);
-        sender.oneshot_command(async move {
-            match update_patches_task(options, update).await {
-                Ok(graph) => GeneralCmd::AdjustTaskBuilt(Ok(AdjustGraph(graph))),
-                Err(err) => GeneralCmd::AdjustTaskBuilt(Err(format!("无法应用调整：{err:#}"))),
-            }
-        });
-    }
-
-    fn open_patches_dialog(&mut self, sender: &ComponentSender<Self>) {
-        if self.is_busy() || self.patches_dialog.is_some() || !self.loader_supported() {
-            return;
-        }
-        let Some(window) = relm4::main_adw_application().active_window() else {
-            return;
-        };
-        self.sync_editor_loaders();
-        let Some(editor) = self.patch_editor.clone() else {
-            return;
-        };
-        let controller = PatchesDialog::builder()
-            .launch(PatchesDialogInit { window, editor })
-            .forward(sender.input_sender(), GeneralMsg::PatchesDialogClosed);
-        self.patches_dialog = Some(controller);
     }
 
     fn show_rename_dialog(&mut self, sender: &ComponentSender<Self>) {
@@ -449,19 +272,6 @@ impl GeneralPage {
             .page_toast(&self.page_toast, &format!("保存实例分类失败：{detail}"));
     }
 
-    fn revert_icon_from_disk(&mut self) {
-        let logo = version_dir(&self.root_path, &self.name).join("logo.png");
-        if logo.is_file() {
-            self.icon_mode = IconMode::Custom;
-            self.texture = gdk::Texture::from_filename(&logo)
-                .ok()
-                .or_else(|| self.auto_icon.texture());
-        } else {
-            self.icon_mode = IconMode::Auto;
-            self.texture = self.auto_icon.texture();
-        }
-    }
-
     fn handle(&mut self, message: GeneralMsg, sender: &ComponentSender<Self>) {
         match message {
             GeneralMsg::Started => self.refresh_auto_icon(sender),
@@ -472,40 +282,8 @@ impl GeneralPage {
                     self.start_rename(new_name, sender);
                 }
             },
-            GeneralMsg::PickAutoIcon => {
-                if self.is_busy() || self.icon_mode != IconMode::Custom {
-                    return;
-                }
-                self.icon_mode = IconMode::Auto;
-                self.texture = self.auto_icon.texture();
-                let logo = version_dir(&self.root_path, &self.name).join("logo.png");
-                self.busy = Some(Busy::Icon);
-                sender.oneshot_command(async move {
-                    let result = match tokio::fs::remove_file(&logo).await {
-                        Ok(()) => Ok(()),
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                        Err(err) => Err(format!("无法删除自定义图标：{err}")),
-                    };
-                    GeneralCmd::AutoIconCleared(result)
-                });
-            }
-            GeneralMsg::IconPicked(path) => {
-                if self.is_busy() {
-                    return;
-                }
-                let Some(texture) = gdk::Texture::from_filename(&path).ok() else {
-                    self.shell.page_toast(&self.page_toast, "无法读取图标图片");
-                    return;
-                };
-                self.icon_mode = IconMode::Custom;
-                self.texture = Some(texture);
-                let destination = version_dir(&self.root_path, &self.name).join("logo.png");
-                self.busy = Some(Busy::Icon);
-                sender.spawn_oneshot_command(move || match save_png(&path, &destination) {
-                    Ok(()) => GeneralCmd::IconSaved,
-                    Err(err) => GeneralCmd::IconSaveFailed(err),
-                });
-            }
+            GeneralMsg::PickAutoIcon => self.pick_auto_icon(sender),
+            GeneralMsg::IconPicked(path) => self.pick_icon(path, sender),
             GeneralMsg::CategorySelected(category) => {
                 if self.is_busy() {
                     return;
@@ -547,15 +325,9 @@ impl GeneralPage {
                 });
             }
             GeneralMsg::DiscardChanges => self.reload_adjust_state(),
-            GeneralMsg::LoaderChanged { kind, item } => {
-                self.loaders.update_selection(kind, item);
-                self.sync_editor_loaders();
-            }
+            GeneralMsg::LoaderChanged { kind, item } => self.on_loader_changed(kind, item),
             GeneralMsg::OpenPatches => self.open_patches_dialog(sender),
-            GeneralMsg::PatchesDialogClosed(editor) => {
-                self.patches_dialog = None;
-                self.patch_editor = Some(editor);
-            }
+            GeneralMsg::PatchesDialogClosed(editor) => self.on_patches_dialog_closed(editor),
             GeneralMsg::ApplyAdjustments => self.apply_adjustments(sender),
         }
     }
@@ -605,13 +377,7 @@ impl GeneralPage {
         match message {
             GeneralCmd::CategoryWritten => {}
             GeneralCmd::AutoIcon { generation, kind } => {
-                if generation != self.auto_icon_generation {
-                    return;
-                }
-                self.auto_icon = kind;
-                if self.icon_mode == IconMode::Auto {
-                    self.texture = kind.texture();
-                }
+                self.apply_auto_icon(generation, kind);
             }
             GeneralCmd::CategoryWriteFailed { attempted, detail } => {
                 self.on_category_write_failed(attempted, detail);
@@ -653,64 +419,12 @@ impl GeneralPage {
                 self.shell
                     .page_toast(&self.page_toast, &format!("重命名实例失败：{error}"));
             }
-            GeneralCmd::IconSaved => {
-                self.busy = None;
-                self.icon_mode = IconMode::Custom;
-            }
-            GeneralCmd::IconSaveFailed(err) => {
-                self.busy = None;
-                self.revert_icon_from_disk();
-                self.shell
-                    .page_toast(&self.page_toast, &format!("写入实例图标失败：{err}"));
-            }
-            GeneralCmd::AutoIconCleared(Ok(())) => {
-                self.busy = None;
-                self.icon_mode = IconMode::Auto;
-                self.texture = self.auto_icon.texture();
-            }
-            GeneralCmd::AutoIconCleared(Err(err)) => {
-                self.busy = None;
-                self.revert_icon_from_disk();
-                self.shell.page_toast(&self.page_toast, &err);
-            }
-            GeneralCmd::AdjustTaskBuilt(Ok(graph)) => {
-                let task_name = format!("调整 {}", self.name);
-                let handle = self.shell.run(task_name, graph.0);
-                self.shell.open_tasks();
-                sender.oneshot_command(async move {
-                    let result = match handle.finished().await {
-                        Ok(_) => Ok(()),
-                        Err(err) => Err(format!("应用调整失败：{err}")),
-                    };
-                    GeneralCmd::AdjustFinished(result)
-                });
-            }
-            GeneralCmd::AdjustTaskBuilt(Err(err)) => {
-                self.busy = None;
-                self.shell.page_toast(&self.page_toast, &err);
-            }
-            GeneralCmd::AdjustFinished(Ok(())) => {
-                self.busy = None;
-                self.reload_adjust_state();
-                self.refresh_auto_icon(sender);
-                self.shell.page_toast(&self.page_toast, "已应用调整");
-            }
-            GeneralCmd::AdjustFinished(Err(err)) => {
-                self.busy = None;
-                self.shell.page_toast(&self.page_toast, &err);
-            }
+            GeneralCmd::IconSaved => self.on_icon_saved(),
+            GeneralCmd::IconSaveFailed(err) => self.on_icon_save_failed(err),
+            GeneralCmd::AutoIconCleared(result) => self.on_auto_icon_cleared(result),
+            GeneralCmd::AdjustTaskBuilt(result) => self.on_adjust_task_built(result, sender),
+            GeneralCmd::AdjustFinished(result) => self.on_adjust_finished(result, sender),
         }
-    }
-}
-
-fn current_item(loader: &CurrentLoader) -> VersionItem {
-    VersionItem {
-        id: loader.id.clone(),
-        label: loader.label.clone(),
-        kind: String::new(),
-        badges: Vec::new(),
-        release_time: None,
-        note: None,
     }
 }
 

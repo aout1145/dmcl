@@ -352,9 +352,11 @@ View（从模型声明式渲染）**。
 
 - 命名：`XxxMsg`（Input）、`XxxOut`（Output）、`XxxInit`、`XxxCmd`（`CommandOutput`）；
   状态机内部类型用领域名（`Notice`、`Detected`、`DialogPhase`），不全部塞进一个巨型 enum。
-- 单文件原则上 ≤ 600 行（复杂页面最多 700）；单个 `init` / `update` / `update_cmd` /
+- 单文件行数按 `#[cfg(test)]` 之前的生产代码计算（内联测试模块和同目录 `tests.rs` 不计入），
+  生产代码原则上 ≤ 600 行（复杂页面最多 700）；单个 `init` / `update` / `update_cmd` /
   handler ≤ 约 80 行。按职责和内聚性拆分，不为行数或模块数量制造空壳模块；本来应该在一起
-  的逻辑放在一起。大页面可拆目录，例如：
+  的逻辑放在一起。测试模块较长（约 300 行以上）时可移到同目录 `tests.rs`。大页面可拆目录，
+  例如：
 
   ```text
   pages/settings/launcher/java/
@@ -413,6 +415,7 @@ gtk4/
 ├── mod.rs                       # RelmApp 启动 + 全局 CSS
 ├── app/                         # 界面框架：服务 + 组装 + 首次向导 + 任务对话框
 │   ├── README.md
+│   ├── mod.rs / entry.rs / tabs.rs / pages.rs / lifecycle.rs
 │   ├── config_store.rs          # 全局共享配置
 │   ├── config_warning.rs        # 配置恢复结果弹窗
 │   ├── page_host.rs             # 一次性 / 常驻页面宿主与 TabTitle
@@ -442,7 +445,7 @@ gtk4/
 │   ├── account_avatar.rs        # 账户头像：默认皮肤、微软皮肤拉取与共享有界缓存
 │   ├── account_login.rs         # 微软设备代码登录窗口与流程（账户页 / 启动重试共用）
 │   ├── category_picker.rs       # 分类选择器（新建实例 / 实例设置）
-│   ├── content_list.rs          # 内容列表：行样式、徽章、开关与视口懒加载
+│   ├── content_list/            # 内容列表：列表组件与视口懒加载 / 行与徽章组件
 │   ├── instance_icon.rs         # 实例图标来源、自动规则与 PNG 编码
 │   └── online_icon.rs           # 在线图标：共享有界缓存与加载解码
 └── assets/                      # 内置素材
@@ -493,7 +496,9 @@ cargo test --workspace
 ```
 
 GTK 这层的单测不创建 widget，也不依赖 `DISPLAY`；relm4 组件里能抽出来的纯逻辑放在同文件的
-`#[cfg(test)]` 模块或同目录的 `tests.rs` 里，重点覆盖行为、边界和容易回归的逻辑。
+`#[cfg(test)]` 模块或同目录的 `tests.rs` 里，重点覆盖行为、边界和容易回归的逻辑。内联测试
+模块不计入文件行数上限；体量较大（约 300 行以上）或需要和页面实现分开维护时移入同目录的
+`tests.rs`。
 
 控件行为（输入光标、展开、hover、布局、焦点、动画、信号屏蔽等）无法用单测覆盖，以用户在
 真实桌面环境看到的 GTK 效果为准。需要自动检查界面时使用 Broadway + Chromium 做临时渲染

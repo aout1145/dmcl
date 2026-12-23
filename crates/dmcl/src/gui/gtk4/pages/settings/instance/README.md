@@ -12,7 +12,9 @@
 
 ```text
 mod.rs                    实例设置页：两组侧栏、内容切换、标签标题、页面输出与启动命令
-general/mod.rs            「实例」分类：模型、图标/分类/调整/删除的状态转换与后台命令
+general/mod.rs            「实例」分类：模型、名称 / 分类 / 重命名 / 删除与消息分发
+general/adjust.rs        加载器与补丁调整的状态转换、应用与后台命令
+general/icon.rs          实例图标状态、选择 / 保存 / 自动图标刷新与后台命令
 general/page.rs           「实例」分类的 view!、初始化与消息分发
 general/rename.rs        重命名实例对话框组件与名称校验
 files.rs                 实例目录重命名与删除

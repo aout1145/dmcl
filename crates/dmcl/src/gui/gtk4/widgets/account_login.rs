@@ -251,8 +251,6 @@ impl Component for LoginDialog {
                     gtk::Stack {
                         set_hhomogeneous: false,
                         set_vhomogeneous: false,
-                        #[watch]
-                        set_visible_child_name: model.page_name(),
 
                         add_named[Some("loading")] = &gtk::Box {
                             set_orientation: gtk::Orientation::Vertical,
@@ -325,6 +323,10 @@ impl Component for LoginDialog {
                                 },
                             },
                         },
+
+                        // 放在 add_named 之后：初始化时页面已经存在。
+                        #[watch]
+                        set_visible_child_name: model.page_name(),
                     },
                 },
             },

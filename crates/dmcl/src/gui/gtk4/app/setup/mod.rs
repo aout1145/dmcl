@@ -187,8 +187,6 @@ impl Component for SetupWizard {
                         set_vexpand: true,
                         // 按子页顺序自动决定左滑 / 右滑方向。
                         set_transition_type: gtk::StackTransitionType::SlideLeftRight,
-                        #[watch]
-                        set_visible_child_name: model.step.stack_name(),
 
                         add_named[Some("account")] = &gtk::Box {
                             set_orientation: gtk::Orientation::Vertical,
@@ -226,6 +224,10 @@ impl Component for SetupWizard {
                                 },
                             },
                         },
+
+                        // 放在 add_named 之后：初始化时页面已经存在。
+                        #[watch]
+                        set_visible_child_name: model.step.stack_name(),
                     },
                 },
 
