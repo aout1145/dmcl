@@ -122,8 +122,8 @@ impl Component for GeneralPage {
                 },
             },
 
-            #[local_ref]
-            loader_group -> adw::PreferencesGroup {
+            #[name(loader_group)]
+            adw::PreferencesGroup {
                 set_title: "调整",
                 set_description: Some("添加、更换加载器以及补丁。"),
                 #[watch]
@@ -140,6 +140,7 @@ impl Component for GeneralPage {
                     set_subtitle: model.mc_version(),
                 },
 
+                #[name(patch_row)]
                 adw::ActionRow {
                     set_title: "自定义补丁",
                     set_subtitle: "调整已有补丁顺序或添加自定义补丁",
@@ -154,6 +155,7 @@ impl Component for GeneralPage {
                     },
                 },
 
+                #[name(apply_row)]
                 adw::ActionRow {
                     set_title: "应用更改",
                     set_use_markup: false,
@@ -257,7 +259,6 @@ impl Component for GeneralPage {
             let _ = input.send(GeneralMsg::LoaderChanged { kind, item });
         });
 
-        let loader_group = adw::PreferencesGroup::new();
         let mut model = GeneralPage {
             shell,
             config,
@@ -280,15 +281,23 @@ impl Component for GeneralPage {
             rename_dialog: None,
             busy: None,
             auto_icon_generation: 0,
+            reported_dirty: false,
         };
-        for row in model.loaders.widgets() {
-            loader_group.add(&row);
-        }
         model.apply_loader_support(support);
         model.sync_editor_loaders();
 
         let category_widget = model.category_picker.widget().clone();
         let widgets = view_output!();
+        if supported {
+            for row in model.loaders.widgets() {
+                widgets.loader_group.add(&row);
+            }
+        }
+        // 加载器行在运行时才加入分组；把补丁入口与应用行重新挂到末尾。
+        widgets.loader_group.remove(&widgets.patch_row);
+        widgets.loader_group.remove(&widgets.apply_row);
+        widgets.loader_group.add(&widgets.patch_row);
+        widgets.loader_group.add(&widgets.apply_row);
 
         let input = sender.input_sender().clone();
         glib::idle_add_local_once(move || {

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use dmcl_account::{DeviceCodeLogin, DeviceCodePresenter, DeviceCodePrompt, device_code_login};
 use relm4::adw;
 use relm4::adw::prelude::*;
-use relm4::gtk::{self, gio, glib};
+use relm4::gtk::{self, gio};
 use relm4::prelude::*;
 
 use crate::config::KeyringTokenStore;
@@ -349,10 +349,9 @@ impl Component for LoginDialog {
             shell,
             state: LoginDialogState::Loading,
         };
-        let dialog = root.clone();
         let widgets = view_output!();
         let parent = relm4::main_adw_application().active_window();
-        glib::idle_add_local_once(move || dialog.present(parent.as_ref()));
+        root.present(parent.as_ref());
         ComponentParts { model, widgets }
     }
 

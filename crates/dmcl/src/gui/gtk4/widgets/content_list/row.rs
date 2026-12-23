@@ -4,6 +4,7 @@ use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::gtk::gdk;
+use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use super::{ContentAction, ContentListEntry};
@@ -28,6 +29,17 @@ fn visible_badges(badges: &[String]) -> Vec<String> {
     let mut shown: Vec<String> = badges[..MAX_BADGES].to_vec();
     shown.push(format!("+{}", badges.len() - MAX_BADGES));
     shown
+}
+
+fn title_markup(title: &str, suffix: Option<&str>) -> String {
+    let title = glib::markup_escape_text(title);
+    match suffix {
+        Some(suffix) => format!(
+            "{title} <span size=\"small\" alpha=\"60%\">{}</span>",
+            glib::markup_escape_text(suffix)
+        ),
+        None => title.into(),
+    }
 }
 #[derive(Debug)]
 pub(super) enum ContentRowMsg {
@@ -55,7 +67,6 @@ pub(super) struct ContentRowInit {
 
 pub(super) struct ContentListRow {
     title: String,
-    title_suffix: String,
     description: String,
     icon: Option<gdk::Texture>,
     /// 源条目的图标摘要；在线图标加载后不变，避免重扫时被误判为内容变化。
@@ -74,9 +85,8 @@ pub(super) struct ContentListRow {
 impl ContentListRow {
     pub(super) fn same_as(&self, entry: &ContentListEntry, activatable: bool) -> bool {
         let item = &entry.item;
-        self.title == item.title
-            && self.title_suffix == item.title_suffix.as_deref().unwrap_or("")
-            && self.description == single_line(&item.description)
+        self.title == title_markup(&item.title, item.title_suffix.as_deref())
+            && self.description == glib::markup_escape_text(&single_line(&item.description))
             && self.badges == item.badges
             && self.disabled == item.disabled
             && self.tooltip == item.tooltip
@@ -132,8 +142,8 @@ impl FactoryComponent for ContentListRow {
             set_activatable: self.activatable,
             #[watch]
             set_focusable: self.activatable,
-            // 用户输入与外部元数据都按纯文本显示。
-            set_use_markup: false,
+            // 标题和描述在构造时已经转义，这里的标记只有额外的小字后缀。
+            set_use_markup: true,
             #[watch]
             set_title: &self.title,
             set_title_lines: 1,
@@ -150,8 +160,8 @@ impl FactoryComponent for ContentListRow {
                 set_size_request: (40, 40),
 
                 adw::Clamp {
-                    set_maximum_size: 28,
-                    set_tightening_threshold: 28,
+                    set_maximum_size: 40,
+                    set_tightening_threshold: 40,
                     set_halign: gtk::Align::Center,
                     set_valign: gtk::Align::Center,
                     #[watch]
@@ -175,16 +185,6 @@ impl FactoryComponent for ContentListRow {
                     #[watch]
                     set_visible: self.icon.is_none(),
                 },
-            },
-
-            add_suffix = &gtk::Label {
-                #[watch]
-                set_label: &self.title_suffix,
-                #[watch]
-                set_visible: !self.title_suffix.is_empty(),
-                add_css_class: "caption",
-                add_css_class: "dim-label",
-                set_valign: gtk::Align::Center,
             },
 
             add_suffix = &gtk::Box {
@@ -250,9 +250,8 @@ impl FactoryComponent for ContentListRow {
             }
         }
         Self {
-            title: item.title,
-            title_suffix: item.title_suffix.unwrap_or_default(),
-            description: single_line(&item.description),
+            title: title_markup(&item.title, item.title_suffix.as_deref()),
+            description: glib::markup_escape_text(&single_line(&item.description)).into(),
             icon,
             source_icon_digest: icon_digest,
             icon_url: item.icon_url,
@@ -319,9 +318,14 @@ mod tests {
     }
 
     #[test]
-    fn description_is_collapsed_to_one_line() {
+    fn title_and_description_escape_plain_text() {
         assert_eq!(
-            single_line("第一行\n第二行  第三行"),
+            title_markup("A&B", Some("1<2")),
+            "A&amp;B <span size=\"small\" alpha=\"60%\">1&lt;2</span>"
+        );
+        assert_eq!(title_markup("Plain", None), "Plain");
+        assert_eq!(
+            glib::markup_escape_text(&single_line("第一行\n第二行  第三行")).as_str(),
             "第一行 第二行 第三行"
         );
         assert_eq!(single_line("普通描述"), "普通描述");

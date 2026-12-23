@@ -9,6 +9,7 @@ use dmcl_launch::GameSession;
 use relm4::prelude::*;
 
 use crate::config::{LaunchConfig, LoadedInstanceConfig};
+use crate::gui::gtk4::widgets::instance_icon::InstanceIcon;
 
 use super::category_section::{CategorySectionInit, group_instances};
 use super::crash_report::{CrashReport, CrashReportDialog, CrashReportInit, CrashReportOut};
@@ -70,7 +71,12 @@ impl HomePage {
                 for instance in instances {
                     self.categories.insert(instance.name, instance.category);
                 }
-                let icons_changed = old_icons != self.icons;
+                // 自定义图标覆盖写同一路径时枚举值仍相同，存在自定义图标就重建卡片。
+                let icons_changed = old_icons != self.icons
+                    || self
+                        .icons
+                        .values()
+                        .any(|icon| matches!(icon, InstanceIcon::File(_)));
                 self.sync_sections(icons_changed);
             }
             Err(err) => self
@@ -422,22 +428,18 @@ impl HomePage {
     }
 
     fn refresh_cards(&mut self) {
-        let selected = self.selected.clone();
-        let mut updates = Vec::new();
-        for (section_index, section) in self.sections.iter().enumerate() {
+        let selected = self.selected.as_deref();
+        for section in self.sections.iter() {
             for (card_index, card) in section.cards.iter().enumerate() {
                 let state = self.runtimes.state_of(&card.name);
-                let is_selected = selected.as_deref() == Some(card.name.as_str());
-                if card.state != state || card.selected != is_selected {
-                    updates.push((section_index, card_index, state, is_selected));
-                }
-            }
-        }
-        for (section_index, card_index, state, selected) in updates {
-            if let Some(section) = self.sections.get(section_index) {
-                section
-                    .cards
-                    .send(card_index, CardMsg::Sync { state, selected });
+                let is_selected = selected == Some(card.name.as_str());
+                section.cards.send(
+                    card_index,
+                    CardMsg::Sync {
+                        state,
+                        selected: is_selected,
+                    },
+                );
             }
         }
     }

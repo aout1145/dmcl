@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use relm4::adw::prelude::*;
 use relm4::prelude::*;
 
 use dmcl_cache::FILE_HASH_CACHE;
@@ -337,9 +338,9 @@ impl ContentDownloadPage {
         }
     }
 
-    fn close_pending_dialog(&self) {
-        if let Some(dialog) = &self.pending_dialog {
-            let _ = dialog.controller.sender().send(PendingMsg::Close);
+    fn close_pending_dialog(&mut self) {
+        if let Some(dialog) = self.pending_dialog.take() {
+            dialog.controller.widget().close();
         }
     }
 

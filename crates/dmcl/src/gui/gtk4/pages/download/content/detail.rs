@@ -1,5 +1,7 @@
 //! 项目详情对话框：项目信息、推荐下载项与按游戏版本分组的下载列表。
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use relm4::adw;
@@ -233,20 +235,24 @@ impl Component for DetailDialog {
         let browser_widget = model.browser.widget().clone();
         let widgets = view_output!();
 
+        let fit_title_row = widgets.title_row.clone();
+        let surface_watched = Rc::new(Cell::new(false));
         let input = sender.input_sender().clone();
-        widgets.title_row.connect_realize(move |title_row| {
-            if let Some(surface) = title_row.native().and_then(|native| native.surface()) {
-                let input = input.clone();
+        root.connect_map(move |_| {
+            if !surface_watched.replace(true)
+                && let Some(surface) = fit_title_row.native().and_then(|native| native.surface())
+            {
+                let width_input = input.clone();
                 surface.connect_width_notify(move |_| {
-                    let _ = input.send(DetailMsg::FitCategories);
+                    let _ = width_input.send(DetailMsg::FitCategories);
                 });
             }
+            let idle_input = input.clone();
+            glib::idle_add_local_once(move || {
+                let _ = idle_input.send(DetailMsg::FitCategories);
+            });
         });
-        let input = sender.input_sender().clone();
-        glib::idle_add_local_once(move || {
-            let _ = input.send(DetailMsg::FitCategories);
-        });
-        glib::idle_add_local_once(move || root.present(Some(&window)));
+        root.present(Some(&window));
 
         ComponentParts { model, widgets }
     }

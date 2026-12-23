@@ -503,8 +503,8 @@ impl super::ContentPage {
         self.upgrade.begin_running();
         self.shell.open_tasks();
         self.shell.page_toast(&self.page_toast, "已提交升级任务");
-        sender.oneshot_command(async move {
-            match handle.finished().await {
+        sender.command(move |out, _| async move {
+            let message = match handle.finished().await {
                 Ok(_) => {
                     let cleanup_error = super::files::remove_paths(&cleanup).await.err();
                     ContentPageCmd::UpgradeDone {
@@ -519,7 +519,8 @@ impl super::ContentPage {
                         rollback_error,
                     }
                 }
-            }
+            };
+            let _ = out.send(message);
         });
     }
 

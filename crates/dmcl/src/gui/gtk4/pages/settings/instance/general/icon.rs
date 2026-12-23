@@ -51,13 +51,13 @@ impl GeneralPage {
         self.texture = self.auto_icon.texture();
         let logo = version_dir(&self.root_path, &self.name).join("logo.png");
         self.busy = Some(Busy::Icon);
-        sender.oneshot_command(async move {
+        sender.command(move |out, _| async move {
             let result = match tokio::fs::remove_file(&logo).await {
                 Ok(()) => Ok(()),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(err) => Err(format!("无法删除自定义图标：{err}")),
             };
-            GeneralCmd::AutoIconCleared(result)
+            let _ = out.send(GeneralCmd::AutoIconCleared(result));
         });
     }
 

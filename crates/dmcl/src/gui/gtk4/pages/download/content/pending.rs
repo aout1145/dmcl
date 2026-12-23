@@ -70,7 +70,6 @@ pub(crate) enum PendingMsg {
     ChooserOut(ChooserOut),
     Submit,
     Present,
-    Close,
     Closed,
 }
 
@@ -296,9 +295,6 @@ impl Component for PendingDialog {
             }
             PendingMsg::Present => {
                 root.present(Some(&self.window));
-            }
-            PendingMsg::Close => {
-                root.close();
             }
             PendingMsg::Closed => {
                 let _ = sender.output(PendingOut::Closed(self.id));

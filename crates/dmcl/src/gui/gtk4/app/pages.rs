@@ -115,6 +115,7 @@ impl AppModel {
         root: &adw::ApplicationWindow,
         sender: &ComponentSender<Self>,
     ) {
+        let reload_home = !matches!(&out, InstanceOut::Dirty { .. });
         match out {
             InstanceOut::Renamed { old, new } => {
                 let old_key = (root_name.to_string(), old.clone());
@@ -227,7 +228,7 @@ impl AppModel {
                 }
             }
         }
-        if let Some(home) = self.homes.iter().find(|home| home.name == root_name) {
+        if reload_home && let Some(home) = self.homes.iter().find(|home| home.name == root_name) {
             let _ = home.page.controller.sender().send(HomeMsg::Reload);
         }
     }

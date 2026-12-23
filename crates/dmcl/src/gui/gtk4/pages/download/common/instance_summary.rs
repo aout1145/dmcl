@@ -75,6 +75,8 @@ pub(crate) struct InstanceSummary {
     name: String,
     /// 用户改过名称后，自动命名永不再应用；清空名称会重置为 `false`。
     name_user_modified: bool,
+    /// 名称错误提示（格式不合法或目录已存在）。
+    name_error: Option<String>,
     /// 安装根目录，用来检查 `versions/<名称>`。
     root_path: PathBuf,
     /// 名称之外的安装条件是否满足（由页面推）。
@@ -90,6 +92,7 @@ pub(crate) struct InstanceSummary {
     auto_icon: InstanceIcon,
     /// 当前图标装载出来的纹理。
     custom_image: Option<gdk::Texture>,
+    install_enabled: bool,
 }
 
 impl InstanceSummary {
@@ -101,24 +104,23 @@ impl InstanceSummary {
         self.icon = icon;
     }
 
-    /// 名称格式校验与目录冲突提示；空名称不提示错误。
-    fn name_error(&self) -> Option<String> {
+    /// 重新校验名称格式与目录冲突，更新提示和安装按钮可用性。
+    fn refresh_name_state(&mut self) {
         let empty = self.name.trim().is_empty();
-        if empty {
-            return None;
-        }
-        if let Err(err) = validate_version_name(&self.name) {
-            return Some(err.to_string());
-        }
+        let validation = if empty {
+            None
+        } else {
+            Some(validate_version_name(&self.name))
+        };
+        let invalid = matches!(validation, Some(Err(_)));
         // 名称不合法时不去探测磁盘，避免 `../` 之类拼出 versions/ 之外的路径。
-        version_dir(&self.root_path, &self.name)
-            .exists()
-            .then(|| "实例已经存在".to_string())
-    }
-
-    /// 安装按钮是否可用：页面条件满足、名称非空、合法且目录不存在。
-    fn can_install(&self) -> bool {
-        self.ready && !self.name.trim().is_empty() && self.name_error().is_none()
+        let exists = !empty && !invalid && version_dir(&self.root_path, &self.name).exists();
+        self.name_error = match validation {
+            Some(Err(err)) => Some(err.to_string()),
+            _ if exists => Some("实例已经存在".to_string()),
+            _ => None,
+        };
+        self.install_enabled = self.ready && !empty && !invalid && !exists;
     }
 }
 
@@ -226,16 +228,16 @@ impl SimpleComponent for InstanceSummary {
                             set_xalign: 1.0,
                             set_max_width_chars: 32,
                             #[watch]
-                            set_label: model.name_error().as_deref().unwrap_or_default(),
+                            set_label: model.name_error.as_deref().unwrap_or_default(),
                             #[watch]
-                            set_visible: model.name_error().is_some(),
+                            set_visible: model.name_error.is_some(),
                         },
 
                         gtk::Button {
                             set_label: "安装",
                             add_css_class: "suggested-action",
                             #[watch]
-                            set_sensitive: model.can_install(),
+                            set_sensitive: model.install_enabled,
                             connect_clicked[sender] => move |_| sender.input(SummaryIn::InstallClicked),
                         },
                     },
@@ -268,6 +270,7 @@ impl SimpleComponent for InstanceSummary {
         let model = InstanceSummary {
             name: String::new(),
             name_user_modified: false,
+            name_error: None,
             root_path,
             ready: false,
             _category_picker: category_picker,
@@ -276,6 +279,7 @@ impl SimpleComponent for InstanceSummary {
             icon_user_modified: false,
             auto_icon: InstanceIcon::Asset(IconKind::Release),
             custom_image: IconKind::Release.texture(),
+            install_enabled: false,
         };
         let widgets = view_output!();
         ComponentParts { model, widgets }
@@ -286,6 +290,7 @@ impl SimpleComponent for InstanceSummary {
             SummaryIn::SetAutoName(auto) => {
                 if !self.name_user_modified && auto != self.name {
                     self.name = auto;
+                    self.refresh_name_state();
                     let _ = sender.output(SummaryOut::NameChanged(self.name.clone()));
                 }
             }
@@ -297,6 +302,7 @@ impl SimpleComponent for InstanceSummary {
             }
             SummaryIn::SetReady(ready) => {
                 self.ready = ready;
+                self.refresh_name_state();
             }
             SummaryIn::PickCustomIcon(path) => {
                 self.icon_user_modified = true;
@@ -323,6 +329,7 @@ impl SimpleComponent for InstanceSummary {
                 } else {
                     String::new()
                 };
+                self.refresh_name_state();
                 let _ = sender.output(SummaryOut::NameChanged(self.name.clone()));
             }
             SummaryIn::CategoryChanged(category) => {

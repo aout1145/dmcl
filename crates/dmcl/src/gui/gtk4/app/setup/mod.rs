@@ -160,7 +160,7 @@ impl Component for SetupWizard {
             set_content_height: 600,
             // 关闭按钮与 Esc 都不能绕过「跳过」确认；保存成功进入 Closing 后才放开。
             #[watch]
-            set_can_close: model.phase != SetupPhase::Closing,
+            set_can_close: model.phase == SetupPhase::Closing,
 
             // `can-close=false` 时，Esc 等关闭尝试也走「跳过」确认。
             connect_close_attempt[sender] => move |_| {

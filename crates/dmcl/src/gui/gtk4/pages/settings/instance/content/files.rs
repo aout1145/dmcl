@@ -208,13 +208,13 @@ impl ContentPage {
         match self.files.handle_message(message) {
             FilesEffect::None => {}
             FilesEffect::StartDelete { path, title } => {
-                sender.oneshot_command(async move {
+                sender.command(move |out, _| async move {
                     let result = remove_paths(std::slice::from_ref(&path)).await;
-                    ContentPageCmd::Files(FilesOutcome::Deleted {
+                    let _ = out.send(ContentPageCmd::Files(FilesOutcome::Deleted {
                         path,
                         title,
                         result,
-                    })
+                    }));
                 });
             }
         }
@@ -294,7 +294,7 @@ impl ContentPage {
             .begin_toggle(row.path.clone(), row.title.clone(), row.disabled)
         {
             Ok(job) => {
-                sender.oneshot_command(async move {
+                sender.command(move |out, _| async move {
                     let result = async {
                         match tokio::fs::try_exists(&job.target).await {
                             Ok(true) => {
@@ -310,11 +310,11 @@ impl ContentPage {
                             .map_err(|err| format!("{}：{err}", job.path.display()))
                     }
                     .await;
-                    ContentPageCmd::Files(FilesOutcome::Toggled {
+                    let _ = out.send(ContentPageCmd::Files(FilesOutcome::Toggled {
                         action: job.action,
                         title: job.title,
                         result,
-                    })
+                    }));
                 });
             }
             Err(err) => {

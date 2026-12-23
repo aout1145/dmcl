@@ -156,6 +156,7 @@ pub(crate) struct GeneralPage {
     rename_dialog: Option<Controller<RenameDialog>>,
     busy: Option<Busy>,
     auto_icon_generation: u64,
+    reported_dirty: bool,
 }
 
 impl GeneralPage {
@@ -169,8 +170,12 @@ impl GeneralPage {
             .is_some_and(PatchEditor::is_dirty)
     }
 
-    fn finish_update(&self, sender: &ComponentSender<Self>) {
-        let _ = sender.output(GeneralOut::Dirty(self.is_dirty()));
+    fn finish_update(&mut self, sender: &ComponentSender<Self>) {
+        let dirty = self.is_dirty();
+        if dirty != self.reported_dirty {
+            self.reported_dirty = dirty;
+            let _ = sender.output(GeneralOut::Dirty(dirty));
+        }
     }
 
     fn cancel_category_flush(&mut self) {
@@ -196,17 +201,18 @@ impl GeneralPage {
         let root = self.root_path.clone();
         let name = self.name.clone();
         let lock = Arc::clone(&self.category_write_lock);
-        sender.oneshot_command(async move {
+        sender.command(move |out, _| async move {
             let _writing = lock.lock().await;
             let instance_lock =
                 InstanceLock::acquire(&VersionRef::new(root.clone(), name.clone())).await;
-            match write_category(&root, &name, &category, &instance_lock).await {
+            let message = match write_category(&root, &name, &category, &instance_lock).await {
                 Ok(()) => GeneralCmd::CategoryWritten,
                 Err(err) => GeneralCmd::CategoryWriteFailed {
                     attempted: category,
                     detail: format!("{err:#}"),
                 },
-            }
+            };
+            let _ = out.send(message);
         });
     }
 
@@ -315,13 +321,14 @@ impl GeneralPage {
                 self.busy = Some(Busy::Delete);
                 let root = self.root_path.clone();
                 let name = self.name.clone();
-                sender.oneshot_command(async move {
+                sender.command(move |out, _| async move {
                     let reference = VersionRef::new(root.clone(), name.clone());
                     let _instance = InstanceLock::acquire(&reference).await;
-                    match delete_instance(&root, &name).await {
+                    let message = match delete_instance(&root, &name).await {
                         Ok(()) => GeneralCmd::Deleted,
                         Err(err) => GeneralCmd::DeleteFailed(format!("{err:#}")),
-                    }
+                    };
+                    let _ = out.send(message);
                 });
             }
             GeneralMsg::DiscardChanges => self.reload_adjust_state(),
@@ -351,7 +358,7 @@ impl GeneralPage {
         let category = self.category.clone();
         let lock = Arc::clone(&self.category_write_lock);
         self.busy = Some(Busy::Rename);
-        sender.oneshot_command(async move {
+        sender.command(move |out, _| async move {
             let _writing = lock.lock().await;
             let reference = VersionRef::new(root.clone(), old.clone());
             let instance = InstanceLock::acquire(&reference).await;
@@ -359,7 +366,7 @@ impl GeneralPage {
                 .await
                 .err()
                 .map(|err| (category, format!("{err:#}")));
-            match rename_instance(&root, &old, &new_name).await {
+            let message = match rename_instance(&root, &old, &new_name).await {
                 Ok(()) => GeneralCmd::Renamed {
                     old,
                     new: new_name,
@@ -369,7 +376,8 @@ impl GeneralPage {
                     error: format!("{err:#}"),
                     category_error,
                 },
-            }
+            };
+            let _ = out.send(message);
         });
     }
 
