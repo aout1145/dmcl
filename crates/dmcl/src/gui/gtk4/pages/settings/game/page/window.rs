@@ -1,175 +1,224 @@
 //! 窗口分组：窗口化尺寸预设与全屏。
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::config::LaunchConfig;
-use crate::gui::gtk4::pages::settings::common::FixedRow;
+use crate::gui::gtk4::pages::settings::common::collapse_expander;
 
-use super::super::{GameOptionField, GameOptionGroup, WINDOW_PRESETS, window_preset};
-use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
+use super::super::{WINDOW_PRESETS, window_preset};
+use super::state::{group_subtitle, option_selected};
+
+/// 与 [`WINDOW_PRESETS`] 对应的下拉显示文字。
+const PRESET_LABELS: [&str; 6] = [
+    "854 × 480",
+    "1280 × 720",
+    "1600 × 900",
+    "1920 × 1080",
+    "2560 × 1440",
+    "3840 × 2160",
+];
+
+#[derive(Debug, Clone)]
+pub(super) struct WindowSync {
+    pub allow_inherit: bool,
+    pub inherited: bool,
+    pub fullscreen: bool,
+    pub width: u32,
+    pub height: u32,
+    pub global_fullscreen: bool,
+    pub global_width: u32,
+    pub global_height: u32,
+}
+
+#[derive(Debug)]
+pub(super) enum WindowMsg {
+    Sync(WindowSync),
+}
+
+#[derive(Debug)]
+pub(super) enum WindowOut {
+    Inherit,
+    PresetSelected(u32),
+    FullscreenSelected(bool),
+}
 
 pub(super) struct WindowGroup {
-    pub(super) expander: adw::ExpanderRow,
-    inherit: FixedRow,
-    preset_dropdown: gtk::DropDown,
-    windowed: FixedRow,
-    fullscreen: FixedRow,
-    /// 同步控件时临时屏蔽信号。
-    syncing: Rc<Cell<bool>>,
+    allow_inherit: bool,
+    inherited: bool,
+    fullscreen: bool,
+    width: u32,
+    height: u32,
+    global_fullscreen: bool,
+    global_width: u32,
+    global_height: u32,
 }
 
 impl WindowGroup {
-    pub(super) fn new(allow_inherit: bool, sender: &ComponentSender<GameOptionsPage>) -> Self {
-        let syncing = Rc::new(Cell::new(false));
-        let expander = adw::ExpanderRow::builder()
-            .title("窗口类型")
-            .use_markup(false)
-            .show_enable_switch(false)
-            .build();
-        let inherit = FixedRow::builder("使用全局配置").build();
-        inherit.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::Inherit(GameOptionGroup::Window))
-        });
-        if allow_inherit {
-            expander.add_row(inherit.row());
-        }
-
-        let preset_labels: Vec<String> = WINDOW_PRESETS
-            .iter()
-            .map(|preset| format!("{} × {}", preset.width, preset.height))
-            .collect();
-        let preset_labels: Vec<&str> = preset_labels.iter().map(String::as_str).collect();
-        let preset_dropdown = gtk::DropDown::from_strings(&preset_labels);
-        preset_dropdown.set_enable_search(false);
-        preset_dropdown.set_valign(gtk::Align::Center);
-        preset_dropdown.connect_selected_notify({
-            let sender = sender.clone();
-            let syncing = Rc::clone(&syncing);
-            move |dropdown| {
-                if syncing.get() {
-                    return;
-                }
-                notify(
-                    &sender,
-                    GameOptionsMsg::WindowPresetSelected(dropdown.selected()),
-                );
-            }
-        });
-
-        let windowed = FixedRow::builder("窗口化").suffix(&preset_dropdown).build();
-        windowed.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::WindowModeSelected(1))
-        });
-
-        let fullscreen = FixedRow::builder("全屏").build();
-        fullscreen.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::WindowModeSelected(2))
-        });
-        expander.add_row(windowed.row());
-        expander.add_row(fullscreen.row());
-
+    fn from_sync(sync: WindowSync) -> Self {
         Self {
-            expander,
-            inherit,
-            preset_dropdown,
-            windowed,
-            fullscreen,
-            syncing,
+            allow_inherit: sync.allow_inherit,
+            inherited: sync.inherited,
+            fullscreen: sync.fullscreen,
+            width: sync.width,
+            height: sync.height,
+            global_fullscreen: sync.global_fullscreen,
+            global_width: sync.global_width,
+            global_height: sync.global_height,
+        }
+    }
+
+    fn preset_index(&self) -> u32 {
+        window_preset(self.width, self.height).unwrap_or(0) as u32
+    }
+
+    fn preset_sensitive(&self) -> bool {
+        !self.inherited && !self.fullscreen
+    }
+
+    fn windowed_selected(&self) -> bool {
+        option_selected(self.inherited, !self.fullscreen)
+    }
+
+    fn fullscreen_selected(&self) -> bool {
+        option_selected(self.inherited, self.fullscreen)
+    }
+
+    fn subtitle(&self) -> String {
+        group_subtitle(
+            self.inherited,
+            window_label(self.fullscreen, self.width, self.height),
+        )
+    }
+
+    fn global_label(&self) -> String {
+        window_label(
+            self.global_fullscreen,
+            self.global_width,
+            self.global_height,
+        )
+    }
+}
+
+#[relm4::component(pub(super))]
+impl SimpleComponent for WindowGroup {
+    type Init = WindowSync;
+    type Input = WindowMsg;
+    type Output = WindowOut;
+
+    view! {
+        adw::ExpanderRow {
+            set_title: "窗口类型",
+            set_use_markup: false,
+            set_show_enable_switch: false,
+            #[watch]
+            set_subtitle: &model.subtitle(),
+
+            add_row = &adw::ActionRow {
+                set_title: "使用全局配置",
+                set_use_markup: false,
+                set_activatable: true,
+                #[watch]
+                set_visible: model.allow_inherit,
+                #[watch]
+                set_subtitle: &model.global_label(),
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.inherited,
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(WindowOut::Inherit);
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "窗口化",
+                set_use_markup: false,
+                set_activatable: true,
+                #[name(preset_dropdown)]
+                add_suffix = &gtk::DropDown::from_strings(&PRESET_LABELS) {
+                    set_enable_search: false,
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_sensitive: model.preset_sensitive(),
+                    #[track = "model.preset_index() != preset_dropdown.selected()"]
+                    #[block_signal(window_preset_handler)]
+                    set_selected: model.preset_index(),
+                    connect_selected_notify[sender] => move |dropdown| {
+                        let _ = sender.output(WindowOut::PresetSelected(dropdown.selected()));
+                    } @window_preset_handler,
+                },
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.windowed_selected(),
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(WindowOut::FullscreenSelected(false));
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "全屏",
+                set_use_markup: false,
+                set_activatable: true,
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.fullscreen_selected(),
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(WindowOut::FullscreenSelected(true));
+                },
+            },
+        }
+    }
+
+    fn init(
+        init: Self::Init,
+        _root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let model = Self::from_sync(init);
+        let widgets = view_output!();
+        ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, message: Self::Input, _sender: ComponentSender<Self>) {
+        match message {
+            WindowMsg::Sync(sync) => *self = Self::from_sync(sync),
         }
     }
 }
 
-/// 同步对勾、预设下拉框、继承状态与小字。
-pub(super) fn sync(group: &WindowGroup, view: GroupView<'_>) {
-    group.inherit.set_selected(view.inherited);
-    group
-        .windowed
-        .set_selected(!view.inherited && !view.launch.fullscreen);
-    group
-        .fullscreen
-        .set_selected(!view.inherited && view.launch.fullscreen);
-    group
-        .expander
-        .set_subtitle(&view.subtitle(window_label(view.launch)));
-    group.inherit.set_subtitle(&window_label(view.global));
-
-    let index =
-        window_preset(view.launch.window_width, view.launch.window_height).unwrap_or(0) as u32;
-    group.syncing.set(true);
-    if group.preset_dropdown.selected() != index {
-        group.preset_dropdown.set_selected(index);
-    }
-    group
-        .preset_dropdown
-        .set_sensitive(!view.inherited && !view.launch.fullscreen);
-    group.syncing.set(false);
-}
-
-/// 选中窗口化尺寸：写回宽高并切到窗口化。
-pub(super) fn preset_selected(
-    page: &mut GameOptionsPage,
-    index: u32,
-    sender: &ComponentSender<GameOptionsPage>,
-) {
-    let Some(preset) = WINDOW_PRESETS.get(index as usize) else {
-        return;
-    };
-    let inherited = page.inherited(GameOptionGroup::Window);
-    if !inherited
-        && !page.launch.fullscreen
-        && preset.width == page.launch.window_width
-        && preset.height == page.launch.window_height
-    {
-        return;
-    }
-    page.launch.fullscreen = false;
-    page.launch.window_width = preset.width;
-    page.launch.window_height = preset.height;
-    page.mark_override([
-        GameOptionField::Fullscreen,
-        GameOptionField::WindowWidth,
-        GameOptionField::WindowHeight,
-    ]);
-    page.sync_ui();
-    page.schedule_flush(sender);
-}
-
-/// 选中窗口化 / 全屏；0 表示恢复继承。
-pub(super) fn mode_selected(
-    page: &mut GameOptionsPage,
-    index: u32,
-    sender: &ComponentSender<GameOptionsPage>,
-) {
-    match index {
-        0 => page.inherit_group(GameOptionGroup::Window, sender),
-        1 | 2 => {
-            let fullscreen = index == 2;
-            if fullscreen == page.launch.fullscreen && !page.inherited(GameOptionGroup::Window) {
-                return;
-            }
-            page.launch.fullscreen = fullscreen;
-            page.mark_override([GameOptionField::Fullscreen]);
-            page.sync_ui();
-            page.schedule_flush(sender);
-        }
-        _ => {}
-    }
-}
-
-fn window_label(launch: &LaunchConfig) -> String {
-    if launch.fullscreen {
+fn window_label(fullscreen: bool, width: u32, height: u32) -> String {
+    if fullscreen {
         return "全屏".to_string();
     }
-    let index = window_preset(launch.window_width, launch.window_height).unwrap_or(0);
+    let index = window_preset(width, height).unwrap_or(0);
     let preset = &WINDOW_PRESETS[index];
     format!("窗口化（{} × {}）", preset.width, preset.height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_labels_match_window_presets() {
+        for (label, preset) in PRESET_LABELS.iter().zip(WINDOW_PRESETS) {
+            assert_eq!(*label, format!("{} × {}", preset.width, preset.height));
+        }
+    }
 }

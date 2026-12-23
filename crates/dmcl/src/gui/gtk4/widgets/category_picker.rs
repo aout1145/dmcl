@@ -27,6 +27,8 @@ pub(crate) enum CategoryPickerMsg {
     Clear,
     /// 程序设置分类（不产生输出）。
     SetCategory(String),
+    /// 展开状态随用户操作变化。
+    Expanded(bool),
 }
 
 /// 组件输出。
@@ -39,13 +41,43 @@ pub(crate) enum CategoryPickerOut {
 }
 
 pub(crate) struct CategoryPicker {
-    expander: adw::ExpanderRow,
-    entry: adw::EntryRow,
-    clear: gtk::Button,
     category: String,
-    /// 正在程序写输入框；忽略随之而来的 `changed`。
-    programmatic: bool,
+    expanded: bool,
     choices: FactoryVecDeque<CategoryChoice>,
+}
+
+impl CategoryPicker {
+    fn subtitle(&self) -> &str {
+        if self.category.trim().is_empty() {
+            UNCATEGORIZED
+        } else {
+            &self.category
+        }
+    }
+
+    fn has_category(&self) -> bool {
+        !self.category.trim().is_empty()
+    }
+
+    /// 把当前分类的选中标记同步给所有已有分类行。
+    fn refresh_selection(&self) {
+        let selected = self.category.trim();
+        for index in 0..self.choices.len() {
+            let is_selected = self
+                .choices
+                .get(index)
+                .is_some_and(|choice| choice.category.as_str() == selected);
+            self.choices.send(index, is_selected);
+        }
+    }
+
+    fn apply_category(&mut self, category: String) {
+        if self.category == category {
+            return;
+        }
+        self.category = category;
+        self.refresh_selection();
+    }
 }
 
 /// 展开区里的一条已有分类。
@@ -111,43 +143,6 @@ impl FactoryComponent for CategoryChoice {
     }
 }
 
-impl CategoryPicker {
-    fn subtitle(&self) -> &str {
-        if self.category.trim().is_empty() {
-            UNCATEGORIZED
-        } else {
-            &self.category
-        }
-    }
-
-    /// 分类文字变化后同步收起状态的副标题、取消按钮和对勾。
-    fn sync_view(&mut self) {
-        let selected = self.category.trim();
-        self.expander.set_subtitle(if selected.is_empty() {
-            UNCATEGORIZED
-        } else {
-            selected
-        });
-        self.clear.set_visible(!selected.is_empty());
-
-        let mut guard = self.choices.guard();
-        for choice in guard.iter_mut() {
-            choice.selected = choice.category.as_str() == selected;
-        }
-    }
-
-    /// 写回输入框并同步选择标记；写之前先改模型，避免 `changed` 被当成一次新编辑。
-    fn apply_category(&mut self, category: String) {
-        self.category = category;
-        if self.entry.text() != self.category {
-            self.programmatic = true;
-            self.entry.set_text(&self.category);
-            self.programmatic = false;
-        }
-        self.sync_view();
-    }
-}
-
 #[relm4::component(pub(crate))]
 impl SimpleComponent for CategoryPicker {
     type Init = CategoryPickerInit;
@@ -161,6 +156,35 @@ impl SimpleComponent for CategoryPicker {
             #[watch]
             set_subtitle: model.subtitle(),
             set_show_enable_switch: false,
+            #[watch]
+            #[block_signal(expander_handler)]
+            set_expanded: model.expanded,
+
+            connect_expanded_notify[input = sender.input_sender().clone()] => move |row| {
+                let _ = input.send(CategoryPickerMsg::Expanded(row.is_expanded()));
+            } @expander_handler,
+
+            add_suffix = &gtk::Button::from_icon_name("window-close-symbolic") {
+                add_css_class: "flat",
+                set_valign: gtk::Align::Center,
+                set_tooltip_text: Some("取消选择（未分类）"),
+                #[watch]
+                set_visible: model.has_category(),
+                connect_clicked[sender] => move |_| sender.input(CategoryPickerMsg::Clear),
+            },
+
+            #[name(entry_row)]
+            add_row = &adw::EntryRow {
+                set_title: "自定义分类",
+                set_tooltip_text: Some("留空表示未分类"),
+                #[track = "model.category != entry_row.text().as_str()"]
+                #[block_signal(entry_handler)]
+                set_text: &model.category,
+
+                connect_changed[sender] => move |row| {
+                    sender.input(CategoryPickerMsg::Edited(row.text().into()));
+                } @entry_handler,
+            },
         }
     }
 
@@ -174,46 +198,23 @@ impl SimpleComponent for CategoryPicker {
             category,
         } = init;
 
-        let clear = gtk::Button::from_icon_name("window-close-symbolic");
-        clear.add_css_class("flat");
-        clear.set_valign(gtk::Align::Center);
-        clear.set_tooltip_text(Some("取消选择（未分类）"));
-        clear.set_visible(false);
-        clear.connect_clicked({
-            let sender = sender.clone();
-            move |_| sender.input(CategoryPickerMsg::Clear)
-        });
-        root.add_suffix(&clear);
-
-        let entry = adw::EntryRow::builder().title("自定义分类").build();
-        entry.set_tooltip_text(Some("留空表示未分类"));
-        entry.set_text(&category);
-        entry.connect_changed({
-            let sender = sender.clone();
-            move |row| sender.input(CategoryPickerMsg::Edited(row.text().into()))
-        });
-
         let mut choices = FactoryVecDeque::builder()
             .launch(root.clone())
             .forward(sender.input_sender(), CategoryPickerMsg::Select);
         {
+            let selected = category.trim();
             let mut guard = choices.guard();
-            for category in categories {
-                guard.push_back((category, false));
+            for name in categories {
+                let is_selected = name.as_str() == selected;
+                guard.push_back((name, is_selected));
             }
         }
-        // 自定义输入放最下面：已有分类先排，最后才是自由输入。
-        root.add_row(&entry);
 
-        let mut model = Self {
-            expander: root.clone(),
-            entry,
-            clear,
+        let model = Self {
             category,
-            programmatic: false,
+            expanded: false,
             choices,
         };
-        model.sync_view();
 
         let widgets = view_output!();
         ComponentParts { model, widgets }
@@ -222,16 +223,16 @@ impl SimpleComponent for CategoryPicker {
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
         match message {
             CategoryPickerMsg::Edited(text) => {
-                if self.programmatic || text == self.category {
+                if text == self.category {
                     return;
                 }
                 self.category = text.clone();
-                self.sync_view();
+                self.refresh_selection();
                 let _ = sender.output(CategoryPickerOut::Edited(text));
             }
             CategoryPickerMsg::Select(category) => {
                 self.apply_category(category.clone());
-                self.expander.set_expanded(false);
+                self.expanded = false;
                 let _ = sender.output(CategoryPickerOut::Selected(category));
             }
             CategoryPickerMsg::Clear => {
@@ -239,6 +240,7 @@ impl SimpleComponent for CategoryPicker {
                 let _ = sender.output(CategoryPickerOut::Selected(String::new()));
             }
             CategoryPickerMsg::SetCategory(category) => self.apply_category(category),
+            CategoryPickerMsg::Expanded(expanded) => self.expanded = expanded,
         }
     }
 }

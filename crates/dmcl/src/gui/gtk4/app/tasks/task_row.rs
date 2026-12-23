@@ -11,16 +11,10 @@ pub(crate) struct TaskRow {
     view: TaskItemView,
 }
 
-impl TaskRow {
-    pub(crate) fn new(view: TaskItemView) -> Self {
-        Self { view }
-    }
-}
-
 #[relm4::factory(pub(crate))]
 impl FactoryComponent for TaskRow {
     type Init = TaskItemView;
-    type Input = ();
+    type Input = TaskItemView;
     type Output = ();
     type CommandOutput = ();
     type ParentWidget = gtk::Box;
@@ -56,5 +50,7 @@ impl FactoryComponent for TaskRow {
         Self { view }
     }
 
-    fn update(&mut self, _input: Self::Input, _sender: FactorySender<Self>) {}
+    fn update(&mut self, message: Self::Input, _sender: FactorySender<Self>) {
+        self.view = message;
+    }
 }

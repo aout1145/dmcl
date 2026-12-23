@@ -1,14 +1,14 @@
 //! 把游戏设置表单绑定到全局共享配置。
 //!
 //! 表单只发字段级改动，这里负责把改动写进 `Config::launch` 并异步落盘；保存失败用首选项
-//! 页的 toast 提示。实例管理页以后会实现另一个 `GameOptionsTarget`，表单本身不用改。
+//! 页的 toast 提示。
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 
-use super::{GameOptionsState, GameOptionsTarget, GameOptionsUpdate, apply_update};
+use super::{GameOptionsState, GameOptionsTarget, GameOptionsUpdate, SaveTask, apply_update};
 
 /// 「全局游戏选项」分类的落点。
 pub(crate) struct GlobalGameOptionsTarget {
@@ -35,12 +35,15 @@ impl GameOptionsTarget for GlobalGameOptionsTarget {
         }
     }
 
-    fn save(&self, update: GameOptionsUpdate) {
+    fn save(&self, update: GameOptionsUpdate) -> Option<SaveTask> {
         let shell = Rc::clone(&self.shell);
         let page_toast = self.page_toast.clone();
         config_store::store().update(
             move |config| apply_update(&mut config.launch, &update),
             move |err| shell.page_toast(&page_toast, &format!("保存配置失败：{err:#}")),
         );
+        None
     }
+
+    fn finish_save(&self, _result: Result<(), String>) {}
 }

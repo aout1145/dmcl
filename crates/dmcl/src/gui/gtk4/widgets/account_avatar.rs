@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use dmcl_account::{DefaultSkin, fetch_skin, offline_uuid};
 use dmcl_cache::BoundedCache;
 use relm4::adw::prelude::*;
-use relm4::gtk::{self, gdk, gdk_pixbuf, gio, glib};
+use relm4::gtk::{gdk, gdk_pixbuf, gio, glib};
 
 use crate::config::AccountConfig;
 
@@ -37,60 +37,31 @@ const AVATAR_CACHE_CAPACITY: usize = 64;
 static AVATAR_CACHE: LazyLock<BoundedCache<String, gdk::Texture>> =
     LazyLock::new(|| BoundedCache::new(AVATAR_CACHE_CAPACITY));
 
-/// 账户头像控件：直接作为行前缀显示方形皮肤头像。
-pub(crate) struct AccountAvatar {
-    image: gtk::Image,
+/// 初始头像与是否需要后台拉取微软皮肤。
+pub(crate) struct AvatarInitial {
+    pub(crate) texture: gdk::Texture,
+    /// 非空时表示当前只是离线占位，需要后台按该 UUID 拉取真实皮肤。
+    pub(crate) load_uuid: Option<String>,
 }
 
-impl AccountAvatar {
-    pub(crate) fn new(size: i32) -> Self {
-        let image = gtk::Image::builder()
-            .pixel_size(size)
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .build();
-        Self { image }
-    }
-
-    pub(crate) fn widget(&self) -> &gtk::Image {
-        &self.image
-    }
-
-    /// 加载结束：有纹理就替换成真实头像，失败时保持已经显示的离线占位。
-    pub(crate) fn show_loaded(&self, texture: Option<gdk::Texture>) {
-        if let Some(texture) = texture {
-            self.show_texture(&texture);
-        }
-    }
-
-    fn show_texture(&self, texture: &gdk::Texture) {
-        self.image.set_paintable(Some(texture));
-    }
-}
-
-/// 初始化一个账户的头像：离线账户立即显示原版默认皮肤；微软账户命中缓存立即显示，
-/// 否则先显示该 UUID 对应的离线默认皮肤，再在后台拉取真实皮肤并通过 `message` 发回。
-pub(crate) fn start_account_avatar<M: Send + 'static>(
-    account: &AccountConfig,
-    avatar: &AccountAvatar,
-    input: relm4::Sender<M>,
-    message: impl FnOnce(Option<gdk::Texture>) -> M + 'static,
-) {
+/// 初始化账户头像：离线账户与缓存命中的微软账户直接可用；微软账户缓存未命中时
+/// 先返回该 UUID 对应的离线默认皮肤，并提示调用方在后台拉取。
+pub(crate) fn initial_avatar(account: &AccountConfig) -> AvatarInitial {
     match account {
-        AccountConfig::Offline { username } => {
-            let texture = default_skin_texture(&offline_uuid(username));
-            avatar.show_texture(&texture);
-        }
-        AccountConfig::Microsoft { uuid, .. } => {
-            if let Some(texture) = cached_avatar(uuid) {
-                avatar.show_texture(&texture);
-            } else {
-                // 加载前先显示离线默认占位，真实皮肤到了再替换。
-                let placeholder = default_skin_texture(uuid);
-                avatar.show_texture(&placeholder);
-                spawn_microsoft_avatar(uuid.clone(), input, message);
-            }
-        }
+        AccountConfig::Offline { username } => AvatarInitial {
+            texture: default_skin_texture(&offline_uuid(username)),
+            load_uuid: None,
+        },
+        AccountConfig::Microsoft { uuid, .. } => match cached_avatar(uuid) {
+            Some(texture) => AvatarInitial {
+                texture,
+                load_uuid: None,
+            },
+            None => AvatarInitial {
+                texture: default_skin_texture(uuid),
+                load_uuid: Some(uuid.clone()),
+            },
+        },
     }
 }
 
@@ -126,40 +97,22 @@ fn cached_avatar(uuid: &str) -> Option<gdk::Texture> {
     AVATAR_CACHE.get(&cache_key(uuid))
 }
 
-fn insert_cached_avatar(uuid: &str, texture: &gdk::Texture) {
+pub(crate) fn cache_avatar(uuid: &str, texture: &gdk::Texture) {
     AVATAR_CACHE.insert(cache_key(uuid), texture.clone());
 }
 
-fn spawn_microsoft_avatar<M: Send + 'static>(
-    uuid: String,
-    input: relm4::Sender<M>,
-    message: impl FnOnce(Option<gdk::Texture>) -> M + 'static,
-) {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    relm4::spawn({
-        let uuid = uuid.clone();
-        async move {
-            let pixels = match fetch_skin(&uuid).await {
-                Ok(skin) => relm4::spawn_blocking(move || crop_face_pixels(skin))
-                    .await
-                    .ok()
-                    .flatten(),
-                Err(_) => None,
-            };
-            let _ = tx.send(pixels);
-        }
-    });
-    relm4::spawn_local(async move {
-        let texture = rx.await.ok().flatten().and_then(FacePixels::into_texture);
-        if let Some(texture) = &texture {
-            insert_cached_avatar(&uuid, texture);
-        }
-        let _ = input.send(message(texture));
-    });
+/// 拉取微软皮肤并裁出头部像素；只做网络与像素处理，纹理由主线程从返回值构造。
+pub(crate) async fn fetch_avatar_pixels(uuid: String) -> Option<FacePixels> {
+    let skin = fetch_skin(&uuid).await.ok()?;
+    tokio::task::spawn_blocking(move || crop_face_pixels(skin))
+        .await
+        .ok()
+        .flatten()
 }
 
-/// 裁好的头部像素，交给主线程构造纹理。
-struct FacePixels {
+/// 裁好的头部像素，用来构造头像纹理。
+#[derive(Debug)]
+pub(crate) struct FacePixels {
     bytes: Vec<u8>,
     width: i32,
     height: i32,
@@ -167,7 +120,7 @@ struct FacePixels {
 }
 
 impl FacePixels {
-    fn into_texture(self) -> Option<gdk::Texture> {
+    pub(crate) fn into_texture(self) -> Option<gdk::Texture> {
         let bytes = glib::Bytes::from_owned(self.bytes);
         let texture = gdk::MemoryTexture::new(
             self.width,

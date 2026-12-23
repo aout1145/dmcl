@@ -8,6 +8,7 @@
 mod confirm;
 mod detail;
 mod download;
+mod icon;
 mod pending;
 mod resolve;
 mod search;
@@ -15,7 +16,6 @@ mod versions;
 
 pub(crate) use download::event_changes_content;
 
-use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -41,10 +41,10 @@ use crate::gui::gtk4::widgets::online_icon::{IconCache, icon_cache};
 
 use detail::DetailDialog;
 pub(crate) use download::DownloadMsg;
-use download::{ActiveParse, PendingDialogHandle, PendingSelection, TaskGuard};
+use download::{ActiveParse, DownloadCmd, PendingDialogHandle, PendingSelection, WatchHandle};
 pub(crate) use resolve::{download_item, download_task};
 use search::{
-    SearchMsg, SearchState, filter_dropdown, game_version_label, load_game_versions, loader_label,
+    SearchCmd, SearchMsg, SearchState, dropdown_labels, enable_dropdown_search, string_list,
 };
 
 pub(crate) const CSS: &str = "\
@@ -74,8 +74,6 @@ pub(crate) struct ContentDownloadArgs {
     pub loader: Option<Loader>,
     /// 内容下载方式：打开页面时由首选项确定，之后不随首选项变化。
     pub mode: ContentDownloadMode,
-    /// 关闭前是否需要确认：仅「需要确认」模式下有待下载项或正在解析依赖时置 true。
-    pub pending_dirty: Rc<Cell<bool>>,
 }
 
 pub(crate) struct ContentDownloadPage {
@@ -105,21 +103,11 @@ pub(crate) struct ContentDownloadPage {
     sort_options: Vec<SortTag>,
     sort: String,
     text: String,
-
-    // 检索控件（用 syncing 屏蔽程序更新选项时的信号）。
-    syncing: Rc<Cell<bool>>,
-    provider_dropdown: gtk::DropDown,
-    game_version_dropdown: gtk::DropDown,
-    category_dropdown: gtk::DropDown,
-    sort_dropdown: gtk::DropDown,
-    loader_dropdown: gtk::DropDown,
-    name_entry: gtk::SearchEntry,
     options_gen: u64,
 
     // 搜索结果。
     search_gen: u64,
     search_state: SearchState,
-    error: Option<String>,
     results: Vec<ProjectSummary>,
     total: Option<u64>,
     has_more: bool,
@@ -134,26 +122,42 @@ pub(crate) struct ContentDownloadPage {
     pending: Vec<ResolvedContent>,
     /// 已选中但尚未解析依赖的根项目。
     unresolved: Vec<PendingSelection>,
-    pending_dirty: Rc<Cell<bool>>,
     mode: ContentDownloadMode,
     /// 进行中的依赖解析；只在待下载窗口打开时运行，关窗会取消。
     active_parse: Option<ActiveParse>,
-    watch_task: Option<TaskGuard>,
+    watch: Option<WatchHandle>,
     /// 待下载窗口与解析任务共用的代次来源。
     next_token: u64,
 }
 
+/// 内容下载页发给根组件的状态变化。
+#[derive(Debug)]
+pub(crate) enum ContentDownloadOut {
+    /// 关闭前是否需要确认；由待下载列表与在途解析派生。
+    PendingDirty(bool),
+}
+
 #[derive(Debug)]
 pub(crate) enum ContentMsg {
+    /// 页面初始化完成后的首轮数据加载（不放在 init 里直接启动异步任务）。
+    Started,
     Search(SearchMsg),
     Download(DownloadMsg),
 }
 
+/// 页面后台命令结果。
+#[derive(Debug)]
+pub(crate) enum ContentCmd {
+    Search(SearchCmd),
+    Download(DownloadCmd),
+}
+
 #[relm4::component(pub(crate))]
-impl SimpleComponent for ContentDownloadPage {
+impl Component for ContentDownloadPage {
     type Init = PageInit<(Rc<Shell>, adw::ApplicationWindow, ContentDownloadArgs)>;
     type Input = ContentMsg;
-    type Output = ();
+    type Output = ContentDownloadOut;
+    type CommandOutput = ContentCmd;
 
     view! {
         gtk::Overlay {
@@ -194,8 +198,22 @@ impl SimpleComponent for ContentDownloadPage {
                                         add_css_class: "dmcl-content-filter-title",
                                     },
 
-                                    #[local_ref]
-                                    provider_dropdown -> gtk::DropDown {},
+                                    #[name(provider_dropdown)]
+                                    gtk::DropDown {
+                                        set_hexpand: true,
+                                        set_valign: gtk::Align::Center,
+                                        #[track = "model.provider_labels() != dropdown_labels(&provider_dropdown)"]
+                                        #[block_signal(provider_handler)]
+                                        set_model: Some(&string_list(&model.provider_labels())),
+                                        #[track = "model.provider_selected() != provider_dropdown.selected()"]
+                                        #[block_signal(provider_handler)]
+                                        set_selected: model.provider_selected(),
+                                        connect_selected_notify[sender] => move |dropdown| {
+                                            sender.input(ContentMsg::Search(SearchMsg::ProviderSelected(
+                                                dropdown.selected(),
+                                            )));
+                                        } @provider_handler,
+                                    },
                                 },
 
                                 gtk::Box {
@@ -210,8 +228,22 @@ impl SimpleComponent for ContentDownloadPage {
                                         add_css_class: "dmcl-content-filter-title",
                                     },
 
-                                    #[local_ref]
-                                    game_version_dropdown -> gtk::DropDown {},
+                                    #[name(game_version_dropdown)]
+                                    gtk::DropDown {
+                                        set_hexpand: true,
+                                        set_valign: gtk::Align::Center,
+                                        #[track = "model.game_version_labels() != dropdown_labels(&game_version_dropdown)"]
+                                        #[block_signal(game_version_handler)]
+                                        set_model: Some(&string_list(&model.game_version_labels())),
+                                        #[track = "model.game_version_selected() != game_version_dropdown.selected()"]
+                                        #[block_signal(game_version_handler)]
+                                        set_selected: model.game_version_selected(),
+                                        connect_selected_notify[sender] => move |dropdown| {
+                                            sender.input(ContentMsg::Search(SearchMsg::GameVersionSelected(
+                                                dropdown.selected(),
+                                            )));
+                                        } @game_version_handler,
+                                    },
                                 },
 
                                 gtk::Box {
@@ -226,8 +258,22 @@ impl SimpleComponent for ContentDownloadPage {
                                         add_css_class: "dmcl-content-filter-title",
                                     },
 
-                                    #[local_ref]
-                                    category_dropdown -> gtk::DropDown {},
+                                    #[name(category_dropdown)]
+                                    gtk::DropDown {
+                                        set_hexpand: true,
+                                        set_valign: gtk::Align::Center,
+                                        #[track = "model.category_labels() != dropdown_labels(&category_dropdown)"]
+                                        #[block_signal(category_handler)]
+                                        set_model: Some(&string_list(&model.category_labels())),
+                                        #[track = "model.category_selected() != category_dropdown.selected()"]
+                                        #[block_signal(category_handler)]
+                                        set_selected: model.category_selected(),
+                                        connect_selected_notify[sender] => move |dropdown| {
+                                            sender.input(ContentMsg::Search(SearchMsg::CategorySelected(
+                                                dropdown.selected(),
+                                            )));
+                                        } @category_handler,
+                                    },
                                 },
 
                                 gtk::Box {
@@ -244,8 +290,22 @@ impl SimpleComponent for ContentDownloadPage {
                                         add_css_class: "dmcl-content-filter-title",
                                     },
 
-                                    #[local_ref]
-                                    loader_dropdown -> gtk::DropDown {},
+                                    #[name(loader_dropdown)]
+                                    gtk::DropDown {
+                                        set_hexpand: true,
+                                        set_valign: gtk::Align::Center,
+                                        #[track = "model.loader_labels() != dropdown_labels(&loader_dropdown)"]
+                                        #[block_signal(loader_handler)]
+                                        set_model: Some(&string_list(&model.loader_labels())),
+                                        #[track = "model.loader_selected() != loader_dropdown.selected()"]
+                                        #[block_signal(loader_handler)]
+                                        set_selected: model.loader_selected(),
+                                        connect_selected_notify[sender] => move |dropdown| {
+                                            sender.input(ContentMsg::Search(SearchMsg::LoaderSelected(
+                                                dropdown.selected(),
+                                            )));
+                                        } @loader_handler,
+                                    },
                                 },
                             },
                         },
@@ -269,8 +329,22 @@ impl SimpleComponent for ContentDownloadPage {
                                         add_css_class: "dmcl-content-filter-title",
                                     },
 
-                                    #[local_ref]
-                                    sort_dropdown -> gtk::DropDown {},
+                                    #[name(sort_dropdown)]
+                                    gtk::DropDown {
+                                        set_hexpand: false,
+                                        set_valign: gtk::Align::Center,
+                                        #[track = "model.sort_labels() != dropdown_labels(&sort_dropdown)"]
+                                        #[block_signal(sort_handler)]
+                                        set_model: Some(&string_list(&model.sort_labels())),
+                                        #[track = "model.sort_selected() != sort_dropdown.selected()"]
+                                        #[block_signal(sort_handler)]
+                                        set_selected: model.sort_selected(),
+                                        connect_selected_notify[sender] => move |dropdown| {
+                                            sender.input(ContentMsg::Search(SearchMsg::SortSelected(
+                                                dropdown.selected(),
+                                            )));
+                                        } @sort_handler,
+                                    },
                                 },
 
                                 gtk::Box {
@@ -290,9 +364,21 @@ impl SimpleComponent for ContentDownloadPage {
                                         set_spacing: 8,
                                         set_hexpand: true,
 
-                                        #[local_ref]
-                                        name_entry -> gtk::SearchEntry {
+                                        #[name(name_entry)]
+                                        gtk::SearchEntry {
+                                            set_placeholder_text: Some("名称"),
                                             set_hexpand: true,
+                                            #[track = "model.text != name_entry.text().as_str()"]
+                                            #[block_signal(name_handler)]
+                                            set_text: &model.text,
+                                            connect_search_changed[sender] => move |entry| {
+                                                sender.input(ContentMsg::Search(SearchMsg::NameChanged(
+                                                    entry.text().to_string(),
+                                                )));
+                                            } @name_handler,
+                                            connect_activate[sender] => move |_| {
+                                                sender.input(ContentMsg::Search(SearchMsg::Search));
+                                            },
                                         },
 
                                         gtk::Button::with_label("搜索") {
@@ -354,9 +440,9 @@ impl SimpleComponent for ContentDownloadPage {
                             },
 
                             gtk::Label {
-                                set_use_markup: true,
+                                set_use_markup: false,
                                 #[watch]
-                                set_label: model.error.as_deref().unwrap_or(""),
+                                set_label: model.error_text(),
                                 set_wrap: true,
                                 set_justify: gtk::Justification::Center,
                                 set_max_width_chars: 56,
@@ -378,7 +464,10 @@ impl SimpleComponent for ContentDownloadPage {
                             set_orientation: gtk::Orientation::Vertical,
 
                             #[local_ref]
-                            list_group -> adw::PreferencesGroup {},
+                            list_group -> adw::PreferencesGroup {
+                                #[watch]
+                                set_title: &model.results_title(),
+                            },
                         },
 
                         #[watch]
@@ -418,10 +507,7 @@ impl SimpleComponent for ContentDownloadPage {
                 add_css_class: "suggested-action",
                 add_css_class: "dmcl-content-download-fab",
                 #[watch]
-                set_visible: model.mode == ContentDownloadMode::Confirm
-                    && (!model.pending.is_empty()
-                        || !model.unresolved.is_empty()
-                        || model.active_parse.is_some()),
+                set_visible: model.has_pending_activity(),
                 connect_clicked[sender] => move |_| {
                     sender.input(ContentMsg::Download(DownloadMsg::FabClicked));
                 },
@@ -444,7 +530,6 @@ impl SimpleComponent for ContentDownloadPage {
             game_version,
             loader,
             mode,
-            pending_dirty,
         } = args;
         let window: gtk::Window = app_window.upcast();
         let page_toast = PageToast::new(&root_widget);
@@ -465,64 +550,10 @@ impl SimpleComponent for ContentDownloadPage {
         let provider = provider_ids[0];
         let instance_game_version = game_version.clone();
 
-        let syncing = Rc::new(Cell::new(false));
-
-        let provider_labels: Vec<String> = provider_ids
-            .iter()
-            .map(|id| id.display_name().to_string())
-            .collect();
-        let provider_dropdown = filter_dropdown(
-            &provider_labels,
-            0,
-            &sender,
-            &syncing,
-            SearchMsg::ProviderSelected,
-            false,
-        );
-
         let mut game_version_options = vec![None];
         if let Some(version) = &game_version {
             game_version_options.push(Some(version.clone()));
         }
-        let game_version_labels: Vec<String> = game_version_options
-            .iter()
-            .map(|value| game_version_label(value.as_deref()))
-            .collect();
-        let game_version_selected = game_version_options
-            .iter()
-            .position(|value| *value == game_version)
-            .unwrap_or(0) as u32;
-        let game_version_dropdown = filter_dropdown(
-            &game_version_labels,
-            game_version_selected,
-            &sender,
-            &syncing,
-            SearchMsg::GameVersionSelected,
-            true,
-        );
-
-        let category_dropdown = filter_dropdown(
-            &["全部".to_string()],
-            0,
-            &sender,
-            &syncing,
-            SearchMsg::CategorySelected,
-            true,
-        );
-
-        let sort_options = Vec::new();
-        let sort = String::new();
-        let sort_labels: Vec<String> = Vec::new();
-        let sort_dropdown = filter_dropdown(
-            &sort_labels,
-            0,
-            &sender,
-            &syncing,
-            SearchMsg::SortSelected,
-            false,
-        );
-        // 排序格按内容取宽，把第二行剩余空间留给名称搜索。
-        sort_dropdown.set_hexpand(false);
 
         let default_loader_tag = if kind == ContentType::Mod {
             loader.map(LoaderTag::from)
@@ -540,42 +571,6 @@ impl SimpleComponent for ContentDownloadPage {
         } else {
             vec![None]
         };
-        let loader_labels: Vec<String> = loader_options
-            .iter()
-            .map(|value| loader_label(value.as_ref()))
-            .collect();
-        let loader_selected = loader_options
-            .iter()
-            .position(|value| {
-                value
-                    .as_ref()
-                    .is_some_and(|tag| Some(&tag.id) == loader.as_ref())
-            })
-            .unwrap_or(0) as u32;
-        let loader_dropdown = filter_dropdown(
-            &loader_labels,
-            loader_selected,
-            &sender,
-            &syncing,
-            SearchMsg::LoaderSelected,
-            true,
-        );
-
-        let name_entry = gtk::SearchEntry::builder().placeholder_text("名称").build();
-        name_entry.connect_search_changed({
-            let sender = sender.clone();
-            move |entry| {
-                sender.input(ContentMsg::Search(SearchMsg::NameChanged(
-                    entry.text().to_string(),
-                )));
-            }
-        });
-        name_entry.connect_activate({
-            let sender = sender.clone();
-            move |_| {
-                sender.input(ContentMsg::Search(SearchMsg::Search));
-            }
-        });
 
         let icons = icon_cache();
         let concurrency = config.read().download.max_connections.max(1);
@@ -593,7 +588,7 @@ impl SimpleComponent for ContentDownloadPage {
                 ContentListOut::Action { .. } => ContentMsg::Search(SearchMsg::ListActionIgnored),
             });
 
-        let mut model = ContentDownloadPage {
+        let model = ContentDownloadPage {
             shell,
             config,
             page_toast,
@@ -604,7 +599,7 @@ impl SimpleComponent for ContentDownloadPage {
             kind,
             instance_game_version,
             instance_loader,
-            source: source.clone(),
+            source,
             providers: Arc::clone(&providers),
             provider_ids,
             provider,
@@ -614,20 +609,12 @@ impl SimpleComponent for ContentDownloadPage {
             category: None,
             loader_options,
             loader,
-            sort_options,
-            sort,
+            sort_options: Vec::new(),
+            sort: String::new(),
             text: String::new(),
-            syncing,
-            provider_dropdown,
-            game_version_dropdown,
-            category_dropdown,
-            sort_dropdown,
-            loader_dropdown,
-            name_entry,
             options_gen: 0,
             search_gen: 0,
             search_state: SearchState::Loading,
-            error: None,
             results: Vec::new(),
             total: None,
             has_more: false,
@@ -638,39 +625,63 @@ impl SimpleComponent for ContentDownloadPage {
             pending_dialog: None,
             pending: Vec::new(),
             unresolved: Vec::new(),
-            pending_dirty,
             mode,
             active_parse: None,
-            watch_task: None,
+            watch: None,
             next_token: 0,
         };
-        model.restart_watch();
         model
             .tab
             .set_title(&download_tab_title(model.kind, &model.reference.name));
         model.tab.set_icon_name(content_icon_name(model.kind));
 
-        let provider_dropdown = model.provider_dropdown.clone();
-        let game_version_dropdown = model.game_version_dropdown.clone();
-        let category_dropdown = model.category_dropdown.clone();
-        let sort_dropdown = model.sort_dropdown.clone();
-        let loader_dropdown = model.loader_dropdown.clone();
-        let name_entry = model.name_entry.clone();
         let list_group = model.list.widget().clone();
         let widgets = view_output!();
 
-        // 游戏版本清单与当前下载源的筛选 / 排序选项并行加载；选项到达后再发起首次搜索。
-        load_game_versions(source, sender.clone());
-        model.load_provider_options(&sender);
+        enable_dropdown_search(&widgets.game_version_dropdown);
+        enable_dropdown_search(&widgets.category_dropdown);
+        enable_dropdown_search(&widgets.loader_dropdown);
+
+        // 游戏版本清单、筛选选项与目录监听在首条消息里启动，避免 init 里直接跑异步任务。
+        sender.input(ContentMsg::Started);
 
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
+        let output = sender.clone();
         match message {
+            ContentMsg::Started => {
+                self.restart_watch(&sender);
+                self.load_game_versions(&sender);
+                self.load_provider_options(&sender);
+            }
             ContentMsg::Search(message) => self.handle_search(message, sender),
             ContentMsg::Download(message) => self.handle_download(message, sender),
         }
+        self.emit_pending_dirty(&output);
+    }
+
+    fn update_cmd(
+        &mut self,
+        message: Self::CommandOutput,
+        sender: ComponentSender<Self>,
+        _root: &Self::Root,
+    ) {
+        let output = sender.clone();
+        match message {
+            ContentCmd::Search(message) => self.handle_search_cmd(message, sender),
+            ContentCmd::Download(message) => self.handle_download_cmd(message, sender),
+        }
+        self.emit_pending_dirty(&output);
+    }
+}
+
+impl ContentDownloadPage {
+    fn emit_pending_dirty(&self, sender: &ComponentSender<Self>) {
+        let _ = sender.output(ContentDownloadOut::PendingDirty(
+            self.has_pending_activity(),
+        ));
     }
 }
 

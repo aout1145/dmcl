@@ -135,8 +135,10 @@ pub(crate) fn save_png(source: &Path, destination: &Path) -> Result<(), String> 
         .map_err(|err| format!("无法写入图标 PNG：{err}"))
 }
 
-/// 弹出「选择实例图标」对话框，选中后交给回调。
-pub(crate) fn choose_icon_file(on_pick: impl Fn(PathBuf) + 'static) {
+/// 弹出「选择实例图标」对话框，选中后在 GTK 主线程交给回调。
+///
+/// 调用方在回调里用克隆的 `input_sender().send(...)` 把选中的路径送回组件并忽略失败。
+pub(crate) fn choose_icon_file(on_pick: impl FnOnce(PathBuf) + 'static) {
     let Some(parent) = relm4::main_adw_application().active_window() else {
         return;
     };

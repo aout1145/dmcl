@@ -3,9 +3,9 @@
 //!
 //! 卡片的状态全在 [`TaskCard`] 里，视图用 `view!` 声明、`#[watch]` 刷新；父组件直接改模型
 //! 并让工厂重新渲染。日志用 `GtkTextView` 只追加新行，展开时滚到最后一行；不确定进度条
-//! 需要定时 `pulse()`，二者都在 `post_view` 里同步。
+//! 需要定时 `pulse()`，这两项 `view!` 表达不了，放在 `post_view` 里做最小同步。
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::time::Duration;
 
 use relm4::adw;
@@ -33,11 +33,20 @@ pub(crate) enum CardOut {
     Close(DynamicIndex),
 }
 
-/// 卡片自己的消息（只来自界面）。
+/// 卡片自己的消息（只来自界面）。`logs_rendered` / `scroll_request` / `pulse` 是
+/// `post_view` 的视图同步游标与定时器句柄，不是业务状态。
 #[derive(Debug)]
 pub(crate) enum CardMsg {
     /// 日志区的展开状态变了。
     LogsToggled(bool),
+}
+
+/// 一次性的滚动请求；由 `update` 记下、`post_view` 消费。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ScrollRequest {
+    #[default]
+    Idle,
+    Pending,
 }
 
 pub(crate) struct TaskCard {
@@ -47,13 +56,13 @@ pub(crate) struct TaskCard {
     /// 已经写进 `GtkTextView` 的日志条数，用来只追加新日志。
     logs_rendered: Cell<usize>,
     /// 展开日志区后，等布局完成再滚到最后一行。
-    scroll_to_end_pending: Cell<bool>,
+    scroll_request: Cell<ScrollRequest>,
     /// 不确定进度条的定时器。
-    pulse: RefCell<Option<glib::SourceId>>,
-    /// Step 行列表（懒创建；容器在 `view!` 里）。
-    steps: RefCell<Option<FactoryVecDeque<StepRow>>>,
+    pulse: Cell<Option<glib::SourceId>>,
+    /// Step 行列表。
+    steps: FactoryVecDeque<StepRow>,
     /// 上次同步到行控件的快照，避免进度事件也重画所有行。
-    step_snapshot: RefCell<Vec<StepView>>,
+    step_snapshot: Vec<StepView>,
 }
 
 #[relm4::factory(pub(crate))]
@@ -110,12 +119,8 @@ impl FactoryComponent for TaskCard {
                         },
                     },
 
-                    #[name(steps_box)]
-                    gtk::Box {
-                        set_orientation: gtk::Orientation::Vertical,
-                        set_spacing: 2,
-                        set_margin_top: 6,
-                    },
+                    #[local_ref]
+                    steps_box_widget -> gtk::Box {},
 
                     gtk::Label {
                         set_xalign: 0.0,
@@ -145,6 +150,8 @@ impl FactoryComponent for TaskCard {
                         set_margin_bottom: 4,
                         #[watch]
                         set_visible: self.progress_visible(),
+                        #[track = "self.state.global_fraction().is_some()"]
+                        set_fraction: self.state.global_fraction().unwrap_or(0.0),
                     },
 
                     gtk::Expander {
@@ -217,22 +224,37 @@ impl FactoryComponent for TaskCard {
         _index: &DynamicIndex,
         _sender: FactorySender<Self>,
     ) -> Self {
+        let steps_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        steps_box.set_margin_top(6);
+        let steps: FactoryVecDeque<StepRow> = FactoryVecDeque::builder().launch(steps_box).detach();
         Self {
             id,
             state: TaskState::new(name),
             logs_rendered: Cell::new(0),
-            scroll_to_end_pending: Cell::new(false),
-            pulse: RefCell::new(None),
-            steps: RefCell::new(None),
-            step_snapshot: RefCell::new(Vec::new()),
+            scroll_request: Cell::new(ScrollRequest::Idle),
+            pulse: Cell::new(None),
+            steps,
+            step_snapshot: Vec::new(),
         }
+    }
+
+    fn init_widgets(
+        &mut self,
+        index: &DynamicIndex,
+        root: Self::Root,
+        _returned_widget: &<Self::ParentWidget as relm4::factory::FactoryView>::ReturnedWidget,
+        sender: FactorySender<Self>,
+    ) -> Self::Widgets {
+        let steps_box_widget = self.steps.widget().clone();
+        let widgets = view_output!();
+        widgets
     }
 
     fn update(&mut self, message: Self::Input, _sender: FactorySender<Self>) {
         match message {
             CardMsg::LogsToggled(expanded) => {
                 if expanded {
-                    self.scroll_to_end_pending.set(true);
+                    self.scroll_request.set(ScrollRequest::Pending);
                 }
             }
         }
@@ -256,7 +278,7 @@ impl FactoryComponent for TaskCard {
         }
 
         // 展开时等布局完成再滚到最后一行。
-        if self.scroll_to_end_pending.replace(false) {
+        if self.scroll_request.replace(ScrollRequest::Idle) == ScrollRequest::Pending {
             let adjustment = widgets.log_scroll.vadjustment();
             glib::idle_add_local_once(move || {
                 adjustment.set_value(
@@ -265,42 +287,8 @@ impl FactoryComponent for TaskCard {
             });
         }
 
-        // Step 行用嵌套 FactoryVecDeque 同步；只有计数真的变化时才改行，
-        // 纯进度事件不会重画整块列表。
-        if self.steps.borrow().is_none() {
-            let factory = FactoryVecDeque::builder()
-                .launch(widgets.steps_box.clone())
-                .detach();
-            *self.steps.borrow_mut() = Some(factory);
-        }
-        let views = self.state.step_views();
-        if *self.step_snapshot.borrow() != views {
-            if let Some(factory) = self.steps.borrow_mut().as_mut() {
-                {
-                    let mut guard = factory.guard();
-                    while guard.len() > views.len() {
-                        guard.pop_back();
-                    }
-                    for view in views[guard.len()..].iter().cloned() {
-                        guard.push_back(view);
-                    }
-                }
-                // Step 行用消息更新，保留用户点击出来的展开状态。
-                for (index, view) in views.iter().cloned().enumerate() {
-                    factory.send(index, StepRowMsg::View(view));
-                }
-            }
-            *self.step_snapshot.borrow_mut() = views;
-        }
-
-        // 确定进度才更新 fraction；不确定时不要每来一个事件就重设 fraction，
-        // 否则会把 GTK 的 pulse 动画不断打断。
-        if let Some(fraction) = self.state.global_fraction() {
-            widgets.progress.set_fraction(fraction);
-        }
-
         // 只有「运行中 + 仍有任务 + 没有确定进度」才需要 pulse 定时器。
-        let mut pulse = self.pulse.borrow_mut();
+        let mut pulse = self.pulse.take();
         if self.state.wants_pulse() {
             if pulse.is_none() {
                 let progress = widgets.progress.clone();
@@ -308,28 +296,32 @@ impl FactoryComponent for TaskCard {
                     progress.pulse();
                     glib::ControlFlow::Continue
                 });
-                *pulse = Some(id);
+                pulse = Some(id);
             }
         } else if let Some(id) = pulse.take() {
             id.remove();
         }
+        self.pulse.set(pulse);
     }
 }
 
 impl TaskCard {
-    /// 应用一条事件。日志的控件同步统一放在 `post_view` 里，只追加新行。
+    /// 应用一条事件。
     pub fn apply(&mut self, event: &TaskEvent) {
         self.state.apply(event);
+        self.sync_steps();
     }
 
     /// 任务结束。
     pub fn finish(&mut self, outcome: TaskOutcome) {
         self.state.finish(outcome);
+        self.sync_steps();
     }
 
     /// 请求取消（运行中才生效）。
     pub fn request_cancel(&mut self) {
         self.state.request_cancel();
+        self.sync_steps();
     }
 
     /// 任务名。
@@ -345,6 +337,27 @@ impl TaskCard {
     /// 是否成功完成。
     pub fn is_succeeded(&self) -> bool {
         self.state.status == TaskStatus::Done
+    }
+
+    /// Step 行用嵌套 FactoryVecDeque 同步；只有计数真的变化时才改行。
+    fn sync_steps(&mut self) {
+        let views = self.state.step_views();
+        if self.step_snapshot == views {
+            return;
+        }
+        {
+            let mut guard = self.steps.guard();
+            while guard.len() > views.len() {
+                guard.pop_back();
+            }
+            for view in views[guard.len()..].iter().cloned() {
+                guard.push_back(view);
+            }
+        }
+        for (index, view) in views.iter().cloned().enumerate() {
+            self.steps.send(index, StepRowMsg::View(view));
+        }
+        self.step_snapshot = views;
     }
 
     fn reason_visible(&self) -> bool {

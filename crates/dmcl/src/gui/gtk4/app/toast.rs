@@ -1,6 +1,6 @@
 //! 自制的提示堆叠。
 //!
-//! `AdwToastOverlay` 一次只显示一条，新的会顶掉旧的。这里用一个竖直的层：新的加在
+//! `AdwToastOverlay` 一次只显示一条，新的会顶掉旧的。这里用一个竖直的提示层：新的加在
 //! 已有的**下面**，每条停留 `TOAST_SECONDS` 秒后淡出下滑消失；超过上限先让最老的淡出。
 //!
 //! 提示分两种作用域：应用级始终显示；页面级只在页面可见时显示，页面隐藏时直接丢弃。
@@ -10,14 +10,17 @@
 //!
 //! 每条提示只占一行，超长文字省略；颜色取自主题，深色 / 浅色模式都能跟着变。
 
+use std::time::Duration;
+
 use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
+use relm4::prelude::*;
 
 /// 最多同时显示几条（退场中的不算）。
 const MAX_TOASTS: usize = 4;
 /// 每条停留多久（秒）后开始退场。
-const TOAST_SECONDS: u32 = 4;
+const TOAST_SECONDS: u64 = 4;
 /// 进场动画时长（毫秒）：淡入 + 上滑。
 const ENTER_MS: u32 = 240;
 /// 退场动画时长（毫秒）：淡出 + 下滑。
@@ -29,26 +32,26 @@ const EXIT_MS: u32 = 180;
 pub(crate) const CSS: &str = "\
 .dmcl-toast { padding: 8px 14px; border-radius: 9999px; box-shadow: 0 2px 8px 0 rgba(0, 0, 0, 0.18); background-color: @card_bg_color; color: @card_fg_color; }";
 
-/// 提示服务：所有 toast 共用一个提示层，区别只在显示条件。
+/// 提示服务：向提示层组件发消息，自己只持有发送端。
 #[derive(Clone)]
 pub(crate) struct ToastService {
-    layer: gtk::Box,
+    input: relm4::Sender<ToastMsg>,
 }
 
 impl ToastService {
-    pub(crate) fn new(layer: gtk::Box) -> Self {
-        Self { layer }
+    pub(crate) fn new(input: relm4::Sender<ToastMsg>) -> Self {
+        Self { input }
     }
 
     /// 应用级提示：不检查页面，直接显示。
     pub(crate) fn global_toast(&self, text: &str) {
-        show(&self.layer, text);
+        let _ = self.input.send(ToastMsg::Show(text.to_string()));
     }
 
     /// 页面级提示：页面当前不可见时直接丢弃，不排队。
     pub(crate) fn page_toast(&self, page: &PageToast, text: &str) {
         if page.is_visible() {
-            show(&self.layer, text);
+            self.global_toast(text);
         }
     }
 }
@@ -73,96 +76,240 @@ impl PageToast {
     }
 }
 
-/// 往提示层里加一条。
-fn show(layer: &gtk::Box, text: &str) {
-    // 超过上限：让最老的开始退场。退场中的条目不再占名额，等动画结束再移除。
-    while active_count(layer) >= MAX_TOASTS {
-        let Some(oldest) = oldest_active(layer) else {
-            break;
-        };
-        dismiss(&oldest);
+/// 提示层组件收到的消息。
+#[derive(Debug)]
+pub(crate) enum ToastMsg {
+    /// 新增一条提示。
+    Show(String),
+    /// 某条提示退场动画结束，可以从列表里移除。
+    Finished(u64),
+}
+
+/// 提示层：用工厂列表维护同时显示的提示。
+pub(crate) struct ToastHost {
+    toasts: FactoryVecDeque<ToastRow>,
+    next_id: u64,
+}
+
+#[relm4::component(pub(crate))]
+impl SimpleComponent for ToastHost {
+    type Init = ();
+    type Input = ToastMsg;
+    type Output = ();
+
+    view! {
+        gtk::Box {
+            set_orientation: gtk::Orientation::Vertical,
+            set_spacing: 6,
+            set_halign: gtk::Align::Start,
+            set_valign: gtk::Align::End,
+            set_margin_start: 18,
+            set_margin_bottom: 18,
+            #[local_ref]
+            toasts_widget -> gtk::Box {
+                set_orientation: gtk::Orientation::Vertical,
+                set_spacing: 6,
+            },
+        }
     }
 
-    let label = gtk::Label::new(Some(text));
-    label.add_css_class("card");
-    label.add_css_class("dmcl-toast");
-    // 只占一行，超出宽度用省略号；`max_width_chars` 同时限制胶囊的自然宽度。
-    label.set_wrap(false);
-    label.set_lines(1);
-    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    label.set_max_width_chars(48);
-    label.set_xalign(0.0);
-    label.set_halign(gtk::Align::Start);
+    fn init(
+        _: Self::Init,
+        _root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let toasts: FactoryVecDeque<ToastRow> = FactoryVecDeque::builder()
+            .launch(gtk::Box::new(gtk::Orientation::Vertical, 6))
+            .forward(sender.input_sender(), |out| match out {
+                ToastRowOut::Finished(id) => ToastMsg::Finished(id),
+            });
+        let toasts_widget = toasts.widget().clone();
+        let model = ToastHost { toasts, next_id: 0 };
+        let widgets = view_output!();
+        ComponentParts { model, widgets }
+    }
 
-    // `GtkRevealer` 负责进场（淡入上滑）与退场（淡出下滑），并自动跟随系统的
-    // 减少动态效果 / 关闭动画设置。
-    let revealer = gtk::Revealer::builder()
-        .transition_type(gtk::RevealerTransitionType::FadeSlideUp)
-        .transition_duration(ENTER_MS)
-        .halign(gtk::Align::Start)
-        .child(&label)
-        .build();
-    // 等控件映射后再展开，避免第一帧之前设置时直接跳到终态、丢掉进场动画。
-    revealer.connect_map(|revealer| revealer.set_reveal_child(true));
-    // 退场动画结束后才真正从层里移除。
-    revealer.connect_child_revealed_notify(|revealer| {
-        if !revealer.is_child_revealed() {
-            revealer.unparent();
-        }
-    });
-    layer.append(&revealer);
-
-    // 到点开始退场（用弱引用，避免控件已经销毁）。
-    let weak_layer = layer.downgrade();
-    let weak = revealer.downgrade();
-    glib::timeout_add_seconds_local(TOAST_SECONDS, move || {
-        if let Some(revealer) = weak.upgrade() {
-            if revealer.reveals_child() {
-                dismiss(&revealer);
-            } else if !revealer.is_mapped()
-                && let Some(layer) = weak_layer.upgrade()
-            {
-                // 父层一直不可见时不会映射，也就没有退场动画，直接移除。
-                layer.remove(&revealer);
+    fn update(&mut self, message: Self::Input, _sender: ComponentSender<Self>) {
+        match message {
+            ToastMsg::Show(text) => {
+                let active: Vec<usize> = self
+                    .toasts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| row.is_active())
+                    .map(|(index, _)| index)
+                    .collect();
+                // 新提示会再占一个名额；先把最老的若干条送入退场。
+                let excess = (active.len() + 1).saturating_sub(MAX_TOASTS);
+                for index in active.into_iter().take(excess) {
+                    self.toasts.send(index, ToastRowMsg::Dismiss);
+                }
+                let id = self.next_id;
+                self.next_id += 1;
+                let index = self.toasts.guard().push_back((id, text));
+                self.toasts.send(index.current_index(), ToastRowMsg::Start);
+            }
+            ToastMsg::Finished(id) => {
+                let index = self.toasts.iter().position(|row| row.id == id);
+                if let Some(index) = index {
+                    self.toasts.guard().remove(index);
+                }
             }
         }
-        glib::ControlFlow::Break
-    });
-}
-
-/// 开始退场动画；已经在退场或还没进场时不做重复处理。
-fn dismiss(revealer: &gtk::Revealer) {
-    if !revealer.reveals_child() {
-        return;
     }
-    revealer.set_transition_duration(EXIT_MS);
-    revealer.set_reveal_child(false);
 }
 
-fn active_count(layer: &gtk::Box) -> usize {
-    let mut count = 0;
-    let mut child = layer.first_child();
-    while let Some(current) = child {
-        if current
-            .downcast_ref::<gtk::Revealer>()
-            .is_some_and(|revealer| revealer.reveals_child())
-        {
-            count += 1;
+/// 单条提示的阶段；互斥状态放在一个枚举里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToastPhase {
+    /// 还没映射，等待进场。
+    Entering,
+    /// 已展开显示。
+    Visible,
+    /// 正在退场。
+    Exiting,
+    /// 已经结束，等待父组件移除。
+    Finished,
+}
+
+pub(crate) struct ToastRow {
+    id: u64,
+    text: String,
+    phase: ToastPhase,
+}
+
+impl ToastRow {
+    fn is_active(&self) -> bool {
+        !matches!(self.phase, ToastPhase::Exiting | ToastPhase::Finished)
+    }
+
+    fn transition_ms(&self) -> u32 {
+        match self.phase {
+            ToastPhase::Entering | ToastPhase::Visible => ENTER_MS,
+            ToastPhase::Exiting | ToastPhase::Finished => EXIT_MS,
         }
-        child = current.next_sibling();
     }
-    count
 }
 
-fn oldest_active(layer: &gtk::Box) -> Option<gtk::Revealer> {
-    let mut child = layer.first_child();
-    while let Some(current) = child {
-        if let Some(revealer) = current.downcast_ref::<gtk::Revealer>()
-            && revealer.reveals_child()
-        {
-            return Some(revealer.clone());
+/// 单条提示发出的消息。
+#[derive(Debug)]
+pub(crate) enum ToastRowMsg {
+    Start,
+    Mapped,
+    Dismiss,
+    Exited,
+}
+
+#[derive(Debug)]
+pub(crate) enum ToastRowOut {
+    Finished(u64),
+}
+
+#[derive(Debug)]
+pub(crate) enum ToastRowCmd {
+    Timeout,
+}
+
+#[relm4::factory(pub(crate))]
+impl FactoryComponent for ToastRow {
+    type Init = (u64, String);
+    type Input = ToastRowMsg;
+    type Output = ToastRowOut;
+    type CommandOutput = ToastRowCmd;
+    type ParentWidget = gtk::Box;
+    type Index = DynamicIndex;
+
+    view! {
+        root = gtk::Revealer {
+            set_transition_type: gtk::RevealerTransitionType::FadeSlideUp,
+            set_halign: gtk::Align::Start,
+            #[watch]
+            set_transition_duration: self.transition_ms(),
+            #[watch]
+            set_reveal_child: self.phase == ToastPhase::Visible,
+
+            connect_map[sender] => move |_| {
+                let _ = sender.input_sender().send(ToastRowMsg::Mapped);
+            },
+
+            connect_child_revealed_notify[sender] => move |revealer| {
+                if !revealer.is_child_revealed() {
+                    let _ = sender.input_sender().send(ToastRowMsg::Exited);
+                }
+            },
+
+            #[wrap(Some)]
+            set_child = &gtk::Label {
+                set_label: &self.text,
+                add_css_class: "card",
+                add_css_class: "dmcl-toast",
+                // 只占一行，超出宽度用省略号；`max_width_chars` 同时限制胶囊的自然宽度。
+                set_wrap: false,
+                set_lines: 1,
+                set_ellipsize: gtk::pango::EllipsizeMode::End,
+                set_max_width_chars: 48,
+                set_xalign: 0.0,
+                set_halign: gtk::Align::Start,
+            },
         }
-        child = current.next_sibling();
     }
-    None
+
+    fn init_model(
+        (id, text): Self::Init,
+        _index: &DynamicIndex,
+        _sender: FactorySender<Self>,
+    ) -> Self {
+        Self {
+            id,
+            text,
+            phase: ToastPhase::Entering,
+        }
+    }
+
+    fn update(&mut self, message: Self::Input, sender: FactorySender<Self>) {
+        match message {
+            ToastRowMsg::Start => {
+                if self.phase == ToastPhase::Entering {
+                    sender.oneshot_command(async {
+                        tokio::time::sleep(Duration::from_secs(TOAST_SECONDS)).await;
+                        ToastRowCmd::Timeout
+                    });
+                }
+            }
+            ToastRowMsg::Mapped => {
+                if self.phase == ToastPhase::Entering {
+                    self.phase = ToastPhase::Visible;
+                }
+            }
+            ToastRowMsg::Dismiss => match self.phase {
+                ToastPhase::Entering => {
+                    // 父层不可见时不会映射，也没有退场动画，直接结束。
+                    self.phase = ToastPhase::Finished;
+                    let _ = sender.output(ToastRowOut::Finished(self.id));
+                }
+                ToastPhase::Visible => self.phase = ToastPhase::Exiting,
+                ToastPhase::Exiting | ToastPhase::Finished => {}
+            },
+            ToastRowMsg::Exited => {
+                if self.phase == ToastPhase::Exiting {
+                    self.phase = ToastPhase::Finished;
+                    let _ = sender.output(ToastRowOut::Finished(self.id));
+                }
+            }
+        }
+    }
+
+    fn update_cmd(&mut self, message: Self::CommandOutput, sender: FactorySender<Self>) {
+        match message {
+            ToastRowCmd::Timeout => match self.phase {
+                ToastPhase::Entering => {
+                    // 父层一直不可见时不会映射，也就没有退场动画，直接移除。
+                    self.phase = ToastPhase::Finished;
+                    let _ = sender.output(ToastRowOut::Finished(self.id));
+                }
+                ToastPhase::Visible => self.phase = ToastPhase::Exiting,
+                ToastPhase::Exiting | ToastPhase::Finished => {}
+            },
+        }
+    }
 }

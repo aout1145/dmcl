@@ -11,17 +11,15 @@ mod general;
 mod loaders;
 mod patches;
 
-use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use dmcl_content::{ContentType, Loader};
+use dmcl_game::{DetectedLoaderKind, VersionRef, detect_version, resolve_version};
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
-
-use dmcl_content::{ContentType, Loader};
-use dmcl_game::{DetectedLoaderKind, VersionRef, detect_version, resolve_version};
 
 use crate::config::ConfigError;
 use crate::gui::gtk4::app::config_warning::{backup_and_writeback_summary, warning_message};
@@ -31,7 +29,7 @@ use crate::gui::gtk4::pages::settings::JavaProbeCache;
 
 use super::game::{GameOptionsInit, GameOptionsMsg, GameOptionsPage, InstanceGameOptionsTarget};
 pub(crate) use content::effective_game_dir;
-use content::{ContentInit, ContentMsg, ContentOut, ContentPage, ContentSpec, ScanMsg};
+use content::{ContentInit, ContentMsg, ContentOut, ContentPage, ContentSpec};
 use general::{GeneralInit, GeneralMsg, GeneralOut, GeneralPage};
 
 /// 实例设置页发给根组件的动作。
@@ -41,6 +39,8 @@ pub(crate) enum InstanceOut {
     Renamed { old: String, new: String },
     /// 实例目录已经删除，根组件要关掉这个标签。
     Deleted { name: String },
+    /// 未应用的补丁 / 加载器改动状态变化，根组件据此决定关闭标签时是否确认。
+    Dirty { name: String, dirty: bool },
     /// 打开某类内容的下载页。
     DownloadContent {
         reference: VersionRef,
@@ -53,6 +53,8 @@ pub(crate) enum InstanceOut {
 /// 实例设置页收到的消息。
 #[derive(Debug)]
 pub(crate) enum InstanceMsg {
+    /// 页面初始化后启动配置检查与版本解析。
+    Started,
     /// 全局配置改过了：让表单重新读取实例覆盖。
     ConfigChanged,
     /// 左侧分类被点击。
@@ -63,6 +65,22 @@ pub(crate) enum InstanceMsg {
     General(GeneralOut),
     /// 打开某类内容的下载页。
     DownloadContent { kind: ContentType },
+}
+
+/// 实例设置页的后台命令结果。
+#[derive(Debug)]
+pub(crate) enum InstanceCmd {
+    ConfigChecked {
+        notice: Option<String>,
+        repaired: bool,
+    },
+    RequiredJava(Option<u32>),
+    ContentDetected {
+        reference: VersionRef,
+        kind: ContentType,
+        game_version: Option<String>,
+        loader: Option<Loader>,
+    },
 }
 
 /// 实例设置页左侧的分类。
@@ -85,10 +103,21 @@ impl Category {
             Self::ShaderPacks => "shader-packs",
         }
     }
+
+    fn sidebar_indices(self) -> (Option<i32>, Option<i32>) {
+        match self {
+            Self::General => (Some(0), None),
+            Self::Game => (Some(1), None),
+            Self::Mods => (None, Some(0)),
+            Self::ResourcePacks => (None, Some(1)),
+            Self::ShaderPacks => (None, Some(2)),
+        }
+    }
 }
 
 pub(crate) struct InstancePage {
     tab: TabTitle,
+    shell: Rc<Shell>,
     root_path: PathBuf,
     name: String,
     target: Rc<InstanceGameOptionsTarget>,
@@ -97,20 +126,18 @@ pub(crate) struct InstancePage {
     mods: Controller<ContentPage>,
     resource_packs: Controller<ContentPage>,
     shader_packs: Controller<ContentPage>,
-    instance_list: gtk::ListBox,
-    tools_list: gtk::ListBox,
-    content_stack: gtk::Stack,
+    page_toast: PageToast,
     current_page: Category,
     general_dirty: bool,
-    /// 共享给根组件：关闭标签时用来判断是否需要确认。
-    dirty_flag: Rc<Cell<bool>>,
+    started: bool,
 }
 
 #[relm4::component(pub(crate))]
-impl SimpleComponent for InstancePage {
-    type Init = PageInit<(Rc<Shell>, PathBuf, String, Vec<String>, Rc<Cell<bool>>)>;
+impl Component for InstancePage {
+    type Init = PageInit<(Rc<Shell>, PathBuf, String, Vec<String>)>;
     type Input = InstanceMsg;
     type Output = InstanceOut;
+    type CommandOutput = InstanceCmd;
 
     view! {
         adw::NavigationSplitView {
@@ -150,6 +177,15 @@ impl SimpleComponent for InstancePage {
                                 add_prefix = &gtk::Image {
                                     set_icon_name: Some("media-playback-start-symbolic"),
                                 },
+                            },
+
+                            connect_row_activated[sender] => move |_, row| {
+                                let category = match row.index() {
+                                    0 => Category::General,
+                                    1 => Category::Game,
+                                    _ => return,
+                                };
+                                sender.input(InstanceMsg::SelectCategory(category));
                             },
                         },
 
@@ -196,6 +232,16 @@ impl SimpleComponent for InstancePage {
                                     set_icon_name: Some("document-save-symbolic"),
                                 },
                             },
+
+                            connect_row_activated[sender] => move |_, row| {
+                                let category = match row.index() {
+                                    0 => Category::Mods,
+                                    1 => Category::ResourcePacks,
+                                    2 => Category::ShaderPacks,
+                                    _ => return,
+                                };
+                                sender.input(InstanceMsg::SelectCategory(category));
+                            },
                         },
                     },
                 },
@@ -210,9 +256,11 @@ impl SimpleComponent for InstancePage {
                     set_orientation: gtk::Orientation::Vertical,
                     set_vexpand: true,
 
-                    #[name(content_stack)]
-                    gtk::Stack {
+                    #[local_ref]
+                    content_stack -> gtk::Stack {
                         set_vexpand: true,
+                        #[track = "model.current_page.stack_name() != content_stack.visible_child_name().as_deref().unwrap_or(\"\")"]
+                        set_visible_child_name: model.current_page.stack_name(),
                     },
                 },
             },
@@ -226,33 +274,11 @@ impl SimpleComponent for InstancePage {
     ) -> ComponentParts<Self> {
         let PageInit {
             tab,
-            args: (shell, root_path, name, categories, dirty_flag),
+            args: (shell, root_path, name, categories),
         } = init;
         let config = config_store::store().config();
         let cache = Rc::new(JavaProbeCache::new());
         let page_toast = PageToast::new(&root_widget);
-        // 实例设置页异步读取实例配置：发现可恢复问题会先备份并写回，完成后让子页面重新读取。
-        {
-            let snapshot = config.read().clone();
-            let repair_root = root_path.clone();
-            let repair_name = name.clone();
-            let repair_shell = Rc::clone(&shell);
-            let repair_toast = page_toast.clone();
-            let repair_sender = sender.clone();
-            relm4::spawn_local(async move {
-                let loaded = snapshot.load_instance(&repair_root, &repair_name).await;
-                let Some(error) = loaded.error else {
-                    return;
-                };
-                let repaired = error.write_back.as_ref().is_some_and(Result::is_ok);
-                if let Some(text) = recovery_notice(&error) {
-                    repair_shell.page_toast(&repair_toast, &text);
-                }
-                if repaired {
-                    repair_sender.input(InstanceMsg::ConfigChanged);
-                }
-            });
-        }
         let target = Rc::new(InstanceGameOptionsTarget::new(
             config.clone(),
             Rc::clone(&shell),
@@ -269,8 +295,7 @@ impl SimpleComponent for InstancePage {
                 required_java_major: None,
             })
             .detach();
-        let game_widget = game.widget().clone();
-        game_widget.set_vexpand(true);
+        game.widget().set_vexpand(true);
 
         let general = GeneralPage::builder()
             .launch(GeneralInit {
@@ -281,14 +306,13 @@ impl SimpleComponent for InstancePage {
                 categories,
             })
             .forward(sender.input_sender(), InstanceMsg::General);
-        let general_widget = general.widget().clone();
-        general_widget.set_vexpand(true);
+        general.widget().set_vexpand(true);
 
         let content_root = root_path.clone();
         let content_name = name.clone();
         let content_sender = sender.input_sender().clone();
         let content_shell = Rc::clone(&shell);
-        let content_toast = page_toast;
+        let content_toast = page_toast.clone();
         let content_page = move |spec: ContentSpec| {
             let page = ContentPage::builder()
                 .launch(ContentInit {
@@ -326,59 +350,9 @@ impl SimpleComponent for InstancePage {
         tab.set_title(&instance_tab_title(&name));
         tab.set_icon_name("document-properties-symbolic");
 
-        // 版本 JSON 可能带 `inheritsFrom`，用和启动流程相同的解析结果取 Java 要求。
-        let version = VersionRef::new(root_path.clone(), name.clone());
-        let game_sender = game.sender().clone();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        relm4::spawn(async move {
-            let required = resolve_version(&version)
-                .await
-                .ok()
-                .map(|resolved| resolved.json.required_java_major());
-            let _ = tx.send(required);
-        });
-        relm4::spawn_local(async move {
-            if let Ok(required) = rx.await {
-                let _ = game_sender.send(GameOptionsMsg::RequiredJavaMajor(required));
-            }
-        });
-
-        let widgets = view_output!();
-        widgets
-            .content_stack
-            .add_named(general.widget(), Some("general"));
-        widgets.content_stack.add_named(game.widget(), Some("game"));
-        widgets.content_stack.add_named(mods.widget(), Some("mods"));
-        widgets
-            .content_stack
-            .add_named(resource_packs.widget(), Some("resource-packs"));
-        widgets
-            .content_stack
-            .add_named(shader_packs.widget(), Some("shader-packs"));
-        {
-            let sender = sender.clone();
-            widgets.instance_list.connect_row_activated(move |_, row| {
-                let category = match row.index() {
-                    0 => Category::General,
-                    1 => Category::Game,
-                    _ => return,
-                };
-                sender.input(InstanceMsg::SelectCategory(category));
-            });
-        }
-        {
-            widgets.tools_list.connect_row_activated(move |_, row| {
-                let category = match row.index() {
-                    0 => Category::Mods,
-                    1 => Category::ResourcePacks,
-                    2 => Category::ShaderPacks,
-                    _ => return,
-                };
-                sender.input(InstanceMsg::SelectCategory(category));
-            });
-        }
-        let mut model = Self {
+        let model = Self {
             tab,
+            shell,
             root_path,
             name,
             target,
@@ -387,33 +361,50 @@ impl SimpleComponent for InstancePage {
             mods,
             resource_packs,
             shader_packs,
-            instance_list: widgets.instance_list.clone(),
-            tools_list: widgets.tools_list.clone(),
-            content_stack: widgets.content_stack.clone(),
+            page_toast,
             current_page: Category::General,
             general_dirty: false,
-            dirty_flag,
+            started: false,
         };
-        model.show_category(Category::General);
-        model.sync_dirty();
 
+        // 先把子页面挂进 Stack，再创建视图，避免初始化时设置一个尚不存在的子页名。
+        let content_stack_value = gtk::Stack::new();
+        content_stack_value.add_named(model.general.widget(), Some("general"));
+        content_stack_value.add_named(model.game.widget(), Some("game"));
+        content_stack_value.add_named(model.mods.widget(), Some("mods"));
+        content_stack_value.add_named(model.resource_packs.widget(), Some("resource-packs"));
+        content_stack_value.add_named(model.shader_packs.widget(), Some("shader-packs"));
+        let content_stack = &content_stack_value;
+        let widgets = view_output!();
+
+        let input = sender.input_sender().clone();
+        gtk::glib::idle_add_local_once(move || {
+            let _ = input.send(InstanceMsg::Started);
+        });
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
         match message {
-            InstanceMsg::ConfigChanged => {
-                let _ = self.game.sender().send(GameOptionsMsg::Reload);
-                for page in [&self.mods, &self.resource_packs, &self.shader_packs] {
-                    let _ = page.sender().send(ContentMsg::Scan(ScanMsg::Reload));
+            InstanceMsg::Started => {
+                if self.started {
+                    return;
                 }
+                self.started = true;
+                self.start_initial_tasks(&sender);
             }
+            InstanceMsg::ConfigChanged => self.notify_config_changed(),
             InstanceMsg::SelectCategory(target) => self.request_category(target, &sender),
-            InstanceMsg::DiscardAndNavigate(target) => self.discard_and_navigate(target),
+            InstanceMsg::DiscardAndNavigate(target) => {
+                let _ = self.general.sender().send(GeneralMsg::DiscardChanges);
+                self.general_dirty = false;
+                self.emit_dirty(&sender);
+                self.navigate(target);
+            }
             InstanceMsg::General(out) => match out {
                 GeneralOut::Dirty(dirty) => {
                     self.general_dirty = dirty;
-                    self.sync_dirty();
+                    self.emit_dirty(&sender);
                 }
                 GeneralOut::Renamed { old, new } => {
                     self.target.rename(&new);
@@ -430,10 +421,9 @@ impl SimpleComponent for InstancePage {
             },
             InstanceMsg::DownloadContent { kind } => {
                 let reference = VersionRef::new(self.root_path.clone(), self.name.clone());
-                let detect_reference = reference.clone();
-                let sender = sender.clone();
-                relm4::spawn(async move {
-                    let detected = detect_version(&detect_reference).await.ok();
+                let request = reference.clone();
+                sender.oneshot_command(async move {
+                    let detected = detect_version(&request).await.ok();
                     let game_version = detected
                         .as_ref()
                         .and_then(|version| version.minecraft.clone());
@@ -449,63 +439,111 @@ impl SimpleComponent for InstancePage {
                     } else {
                         None
                     };
-                    let _ = sender.output(InstanceOut::DownloadContent {
+                    InstanceCmd::ContentDetected {
                         reference,
                         kind,
                         game_version,
                         loader,
-                    });
+                    }
                 });
             }
         }
     }
+
+    fn update_cmd(
+        &mut self,
+        message: Self::CommandOutput,
+        sender: ComponentSender<Self>,
+        _root: &Self::Root,
+    ) {
+        match message {
+            InstanceCmd::ConfigChecked { notice, repaired } => {
+                if let Some(text) = notice {
+                    self.shell.page_toast(&self.page_toast, &text);
+                }
+                if repaired {
+                    self.notify_config_changed();
+                }
+            }
+            InstanceCmd::RequiredJava(required) => {
+                let _ = self
+                    .game
+                    .sender()
+                    .send(GameOptionsMsg::RequiredJavaMajor(required));
+            }
+            InstanceCmd::ContentDetected {
+                reference,
+                kind,
+                game_version,
+                loader,
+            } => {
+                if reference.root != self.root_path || reference.name != self.name {
+                    return;
+                }
+                let _ = sender.output(InstanceOut::DownloadContent {
+                    reference,
+                    kind,
+                    game_version,
+                    loader,
+                });
+            }
+        }
+    }
+
+    fn post_view() {
+        // ListBox 的选中行是控件侧状态，view! 无法用模型属性直接表达；这里按当前分类
+        // 比较后幂等同步。
+        let (instance_index, tools_index) = model.current_page.sidebar_indices();
+        sync_list_selection(&widgets.instance_list, instance_index);
+        sync_list_selection(&widgets.tools_list, tools_index);
+    }
 }
 
 impl InstancePage {
-    fn sync_dirty(&self) {
-        self.dirty_flag.set(self.general_dirty);
+    fn notify_config_changed(&self) {
+        let _ = self.game.sender().send(GameOptionsMsg::Reload);
+        for page in [&self.mods, &self.resource_packs, &self.shader_packs] {
+            let _ = page.sender().send(ContentMsg::Reload);
+        }
     }
 
-    fn show_category(&mut self, category: Category) {
-        self.content_stack
-            .set_visible_child_name(category.stack_name());
-        let select = |list: &gtk::ListBox, index: i32| {
-            if let Some(row) = list.row_at_index(index) {
-                list.select_row(Some(&row));
-            }
-        };
-        match category {
-            Category::General => {
-                self.tools_list.unselect_all();
-                select(&self.instance_list, 0);
-            }
-            Category::Game => {
-                self.tools_list.unselect_all();
-                select(&self.instance_list, 1);
-            }
-            Category::Mods => {
-                self.instance_list.unselect_all();
-                select(&self.tools_list, 0);
-            }
-            Category::ResourcePacks => {
-                self.instance_list.unselect_all();
-                select(&self.tools_list, 1);
-            }
-            Category::ShaderPacks => {
-                self.instance_list.unselect_all();
-                select(&self.tools_list, 2);
-            }
-        }
+    fn start_initial_tasks(&mut self, sender: &ComponentSender<Self>) {
+        let snapshot = config_store::store().config().read().clone();
+        let repair_root = self.root_path.clone();
+        let repair_name = self.name.clone();
+        sender.oneshot_command(async move {
+            let loaded = snapshot.load_instance(&repair_root, &repair_name).await;
+            let (notice, repaired) = match loaded.error {
+                Some(error) => {
+                    let repaired = error.write_back.as_ref().is_some_and(Result::is_ok);
+                    (recovery_notice(&error), repaired)
+                }
+                None => (None, false),
+            };
+            InstanceCmd::ConfigChecked { notice, repaired }
+        });
+
+        let reference = VersionRef::new(self.root_path.clone(), self.name.clone());
+        sender.oneshot_command(async move {
+            let required = resolve_version(&reference)
+                .await
+                .ok()
+                .map(|resolved| resolved.json.required_java_major());
+            InstanceCmd::RequiredJava(required)
+        });
+    }
+
+    fn emit_dirty(&self, sender: &ComponentSender<Self>) {
+        let _ = sender.output(InstanceOut::Dirty {
+            name: self.name.clone(),
+            dirty: self.general_dirty,
+        });
     }
 
     fn request_category(&mut self, target: Category, sender: &ComponentSender<Self>) {
         if target == self.current_page {
-            self.show_category(target);
             return;
         }
-        // 弹确认框期间先恢复原来的选中项，确认放弃后再切。
-        let source = self.current_page;
-        self.show_category(source);
         if !self.general_dirty {
             self.navigate(target);
             return;
@@ -522,33 +560,40 @@ impl InstancePage {
         dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
-        let sender = sender.clone();
+        let input = sender.input_sender().clone();
         dialog.connect_response(None, move |dialog, response| {
             if response == "discard" {
-                let _ = sender
-                    .input_sender()
-                    .send(InstanceMsg::DiscardAndNavigate(target));
+                let _ = input.send(InstanceMsg::DiscardAndNavigate(target));
             }
             dialog.close();
         });
         dialog.present(Some(&window));
     }
 
-    fn discard_and_navigate(&mut self, target: Category) {
-        let _ = self.general.sender().send(GeneralMsg::DiscardChanges);
-        self.general_dirty = false;
-        self.sync_dirty();
-        self.navigate(target);
-    }
-
     fn navigate(&mut self, target: Category) {
         self.current_page = target;
-        self.show_category(target);
     }
 }
 
 impl Page for InstancePage {
-    type Args = (Rc<Shell>, PathBuf, String, Vec<String>, Rc<Cell<bool>>);
+    type Args = (Rc<Shell>, PathBuf, String, Vec<String>);
+}
+
+fn sync_list_selection(list: &gtk::ListBox, desired: Option<i32>) {
+    let current = list.selected_row().map(|row| row.index());
+    if current == desired {
+        return;
+    }
+    match desired {
+        Some(index) => {
+            if let Some(row) = list.row_at_index(index) {
+                list.select_row(Some(&row));
+            } else {
+                list.unselect_all();
+            }
+        }
+        None => list.unselect_all(),
+    }
 }
 
 fn instance_tab_title(name: &str) -> String {

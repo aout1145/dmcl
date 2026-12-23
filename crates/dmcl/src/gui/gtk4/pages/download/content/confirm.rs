@@ -1,13 +1,15 @@
 //! 添加下载项前的确认对话框：展示当前下载项与直接声明的依赖分组；与当前实例不兼容时
 //! 显示警告，依赖只作为手动安装提示。
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
+use relm4::gtk::glib;
 use relm4::prelude::*;
+
+use std::collections::{HashMap, HashSet};
 
 use dmcl_content::{
     ProjectRef, ProjectSummary, ProjectVersion, Providers, Relation, RelationKind, VersionSummary,
@@ -18,7 +20,8 @@ use super::detail::{
     channel_icon_class, channel_letter, download_title, download_title_markup, is_downloadable,
     published_label,
 };
-use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
+use super::icon::{RemoteIcon, RemoteIconInit};
+use crate::gui::gtk4::widgets::online_icon::IconCache;
 use crate::gui::gtk4::{dialog_scroll_content, set_dialog_bottom_margins};
 
 /// 确认对话框初始化参数。
@@ -44,32 +47,20 @@ pub(crate) enum ConfirmOut {
     Closed,
 }
 
-type LoadedDependencies = (
-    ProjectVersion,
-    Vec<DependencyItem>,
-    Vec<(DependencyItem, Relation)>,
-);
-
 #[derive(Debug)]
 pub(crate) enum ConfirmMsg {
     Fetch,
-    Loaded {
-        result: Result<Box<LoadedDependencies>, String>,
-    },
     DependencyRow(DependencyRowOut),
     OpenItem,
     Add,
     Closed,
 }
 
-/// 一条依赖项的展示数据。
-#[derive(Debug, Clone)]
-pub(crate) struct DependencyItem {
-    name: String,
-    version: Option<String>,
-    icon_url: Option<String>,
-    icon_name: &'static str,
-    url: Option<String>,
+#[derive(Debug)]
+pub(crate) enum ConfirmCmd {
+    Loaded {
+        result: Result<Box<LoadedDependencies>, String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -94,7 +85,8 @@ pub(crate) struct DependencyRowInit {
 
 #[derive(Debug)]
 pub(crate) enum DependencyRowMsg {
-    Icon(Option<gtk::gdk::Texture>),
+    Open,
+    ToggleAction,
 }
 
 /// 一条依赖项行。
@@ -102,29 +94,8 @@ pub(crate) struct DependencyRow {
     name: String,
     version: Option<String>,
     url: Option<String>,
-    icon_url: Option<String>,
-    icon: OnlineIcon,
-    source: Source,
-    icons: IconCache,
     action: Option<DependencyRowAction>,
-}
-
-impl DependencyRow {
-    fn action_icon_name(&self) -> &'static str {
-        match self.action {
-            Some(DependencyRowAction::Add(_)) => "list-add-symbolic",
-            Some(DependencyRowAction::Remove(_)) => "list-remove-symbolic",
-            None => "",
-        }
-    }
-
-    fn action_tooltip(&self) -> &'static str {
-        match self.action {
-            Some(DependencyRowAction::Add(_)) => "一并安装",
-            Some(DependencyRowAction::Remove(_)) => "恢复为可选",
-            None => "",
-        }
-    }
+    icon: Controller<RemoteIcon>,
 }
 
 #[relm4::factory(pub(crate))]
@@ -154,41 +125,41 @@ impl FactoryComponent for DependencyRow {
             add_suffix = &gtk::Button {
                 add_css_class: "flat",
                 set_valign: gtk::Align::Center,
+                #[watch]
                 set_icon_name: self.action_icon_name(),
+                #[watch]
                 set_tooltip_text: Some(self.action_tooltip()),
+                #[watch]
                 set_visible: self.action.is_some(),
-                connect_clicked[sender, action] => move |_| {
-                    match action {
-                        Some(DependencyRowAction::Add(index)) => {
-                            let _ = sender.output(DependencyRowOut::Include(index));
-                        }
-                        Some(DependencyRowAction::Remove(index)) => {
-                            let _ = sender.output(DependencyRowOut::Exclude(index));
-                        }
-                        None => {}
-                    }
+                connect_clicked[sender] => move |_| {
+                    sender.input(DependencyRowMsg::ToggleAction);
                 },
             },
 
-            connect_activated[url] => move |_| {
-                if let Some(url) = &url {
-                    open_uri(url);
-                }
+            connect_activated[sender] => move |_| {
+                sender.input(DependencyRowMsg::Open);
             },
         }
     }
 
     fn init_model(init: Self::Init, _index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
-        let icon = OnlineIcon::new(32, 32, init.item.icon_name, 24);
+        let icon = RemoteIcon::builder()
+            .launch(RemoteIconInit {
+                container_size: 32,
+                icon_size: 32,
+                fallback_icon: init.item.icon_name,
+                fallback_pixel_size: 24,
+                source: init.source,
+                icons: init.icons,
+                url: init.item.icon_url,
+            })
+            .detach();
         Self {
             name: init.item.name,
             version: init.item.version,
             url: init.item.url,
-            icon_url: init.item.icon_url,
-            icon,
-            source: init.source,
-            icons: init.icons,
             action: init.action,
+            icon,
         }
     }
 
@@ -200,26 +171,44 @@ impl FactoryComponent for DependencyRow {
         sender: FactorySender<Self>,
     ) -> Self::Widgets {
         let icon_widget = self.icon.widget().clone();
-        let url = self.url.clone();
-        let action = self.action;
-        if let Some(icon_url) = self.icon_url.clone() {
-            let sender = sender.clone();
-            spawn_icon_load(
-                self.source.clone(),
-                Arc::clone(&self.icons),
-                icon_url,
-                move |icon| {
-                    let _ = sender.input_sender().send(DependencyRowMsg::Icon(icon));
-                },
-            );
-        }
         let widgets = view_output!();
         widgets
     }
 
-    fn update(&mut self, message: Self::Input, _sender: FactorySender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: FactorySender<Self>) {
         match message {
-            DependencyRowMsg::Icon(icon) => self.icon.set_icon(icon.as_ref()),
+            DependencyRowMsg::Open => {
+                if let Some(url) = &self.url {
+                    open_uri(url);
+                }
+            }
+            DependencyRowMsg::ToggleAction => match self.action {
+                Some(DependencyRowAction::Add(index)) => {
+                    let _ = sender.output(DependencyRowOut::Include(index));
+                }
+                Some(DependencyRowAction::Remove(index)) => {
+                    let _ = sender.output(DependencyRowOut::Exclude(index));
+                }
+                None => {}
+            },
+        }
+    }
+}
+
+impl DependencyRow {
+    fn action_icon_name(&self) -> &'static str {
+        match self.action {
+            Some(DependencyRowAction::Add(_)) => "list-add-symbolic",
+            Some(DependencyRowAction::Remove(_)) => "list-remove-symbolic",
+            None => "",
+        }
+    }
+
+    fn action_tooltip(&self) -> &'static str {
+        match self.action {
+            Some(DependencyRowAction::Add(_)) => "一并安装",
+            Some(DependencyRowAction::Remove(_)) => "恢复为可选",
+            None => "",
         }
     }
 }
@@ -239,11 +228,42 @@ fn open_uri(uri: &str) {
     );
 }
 
+#[derive(Debug)]
+enum ConfirmState {
+    Loading,
+    Ready { full_version: ProjectVersion },
+    Failed(String),
+}
+
+impl ConfirmState {
+    fn ready(&self) -> bool {
+        matches!(self, Self::Ready { .. })
+    }
+
+    fn stack_page(&self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Ready { .. } => "content",
+            Self::Failed(_) => "failed",
+        }
+    }
+
+    fn error(&self) -> Option<&str> {
+        match self {
+            Self::Failed(err) => Some(err),
+            Self::Loading | Self::Ready { .. } => None,
+        }
+    }
+
+    fn error_markup(&self) -> Option<String> {
+        self.error()
+            .map(|text| glib::markup_escape_text(text).to_string())
+    }
+}
+
 pub(crate) struct ConfirmDialog {
-    dialog: adw::Dialog,
     summary: ProjectSummary,
-    version: VersionSummary,
-    full_version: Option<ProjectVersion>,
+    version_id: String,
     providers: Arc<Providers>,
     source: Source,
     icons: IconCache,
@@ -255,10 +275,9 @@ pub(crate) struct ConfirmDialog {
     item_url: Option<String>,
     icon_letter: &'static str,
     icon_class: &'static str,
-    loading: bool,
     fetch_started: bool,
     incompatible_warning: Option<String>,
-    error: Option<String>,
+    state: ConfirmState,
     required_items: Vec<DependencyItem>,
     optional_items: Vec<OptionalDependency>,
     required: FactoryVecDeque<DependencyRow>,
@@ -266,20 +285,6 @@ pub(crate) struct ConfirmDialog {
 }
 
 impl ConfirmDialog {
-    fn stack_page(&self) -> &'static str {
-        if self.loading {
-            "loading"
-        } else if self.error.is_some() {
-            "failed"
-        } else {
-            "content"
-        }
-    }
-
-    fn ready(&self) -> bool {
-        !self.loading && self.error.is_none() && self.full_version.is_some()
-    }
-
     fn sync_dependency_rows(&mut self) {
         {
             let mut guard = self.required.guard();
@@ -327,10 +332,11 @@ impl ConfirmDialog {
 }
 
 #[relm4::component(pub(crate))]
-impl SimpleComponent for ConfirmDialog {
+impl Component for ConfirmDialog {
     type Init = ConfirmInit;
     type Input = ConfirmMsg;
     type Output = ConfirmOut;
+    type CommandOutput = ConfirmCmd;
 
     view! {
         adw::Dialog {
@@ -419,7 +425,7 @@ impl SimpleComponent for ConfirmDialog {
                                     set_icon_name: Some("dialog-error-symbolic"),
                                     set_title: "获取依赖信息失败",
                                     #[watch]
-                                    set_description: model.error.as_deref(),
+                                    set_description: model.state.error_markup().as_deref(),
                                 },
 
                                 add_named[Some("content")] = &gtk::Box {
@@ -450,7 +456,7 @@ impl SimpleComponent for ConfirmDialog {
                                 },
 
                                 #[watch]
-                                set_visible_child_name: model.stack_page(),
+                                set_visible_child_name: model.state.stack_page(),
                             },
                         },
                     },
@@ -463,7 +469,7 @@ impl SimpleComponent for ConfirmDialog {
                         gtk::Button::with_label("添加") {
                             add_css_class: "suggested-action",
                             #[watch]
-                            set_sensitive: model.ready(),
+                            set_sensitive: model.state.ready(),
                             connect_clicked[sender] => move |_| {
                                 sender.input(ConfirmMsg::Add);
                             },
@@ -516,6 +522,7 @@ impl SimpleComponent for ConfirmDialog {
             .or_else(|| (!summary.page_url.is_empty()).then(|| summary.page_url.clone()));
         let icon_letter = channel_letter(version.channel);
         let icon_class = channel_icon_class(version.channel);
+        let version_id = version.id;
         let required = FactoryVecDeque::builder()
             .launch(adw::PreferencesGroup::builder().build())
             .forward(sender.input_sender(), ConfirmMsg::DependencyRow);
@@ -523,10 +530,8 @@ impl SimpleComponent for ConfirmDialog {
             .launch(adw::PreferencesGroup::builder().build())
             .forward(sender.input_sender(), ConfirmMsg::DependencyRow);
         let model = ConfirmDialog {
-            dialog: root.clone(),
             summary,
-            version,
-            full_version: None,
+            version_id,
             providers,
             source,
             icons,
@@ -538,10 +543,9 @@ impl SimpleComponent for ConfirmDialog {
             item_url,
             icon_letter,
             icon_class,
-            loading: true,
             fetch_started: false,
             incompatible_warning,
-            error: None,
+            state: ConfirmState::Loading,
             required_items: Vec::new(),
             optional_items: Vec::new(),
             required,
@@ -552,14 +556,15 @@ impl SimpleComponent for ConfirmDialog {
         let widgets = view_output!();
         set_dialog_bottom_margins(&widgets.add_actions);
 
-        model.dialog.connect_map(move |_| {
-            let _ = sender.input_sender().send(ConfirmMsg::Fetch);
+        let input = sender.input_sender().clone();
+        root.connect_map(move |_| {
+            let _ = input.send(ConfirmMsg::Fetch);
         });
-        model.dialog.present(Some(&window));
+        glib::idle_add_local_once(move || root.present(Some(&window)));
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, root: &Self::Root) {
         match message {
             ConfirmMsg::Fetch => {
                 if self.fetch_started {
@@ -567,43 +572,15 @@ impl SimpleComponent for ConfirmDialog {
                 }
                 self.fetch_started = true;
                 let summary = self.summary.clone();
-                let version_id = self.version.id.clone();
+                let version_id = self.version_id.clone();
                 let providers = Arc::clone(&self.providers);
                 let concurrency = self.concurrency;
-                relm4::spawn(async move {
+                sender.oneshot_command(async move {
                     let result = fetch_dependencies(&providers, &summary, &version_id, concurrency)
                         .await
                         .map(Box::new);
-                    let _ = sender.input_sender().send(ConfirmMsg::Loaded { result });
+                    ConfirmCmd::Loaded { result }
                 });
-            }
-            ConfirmMsg::Loaded { result } => {
-                self.loading = false;
-                match result {
-                    Ok(loaded) => {
-                        let (version, required, optional) = *loaded;
-                        self.error = None;
-                        self.version = version.summary.clone();
-                        self.full_version = Some(version);
-                        self.required_items = required;
-                        self.optional_items = if self.incompatible_warning.is_some() {
-                            Vec::new()
-                        } else {
-                            optional
-                                .into_iter()
-                                .map(|(item, relation)| OptionalDependency {
-                                    item,
-                                    relation,
-                                    selected: false,
-                                })
-                                .collect()
-                        };
-                        self.sync_dependency_rows();
-                    }
-                    Err(err) => {
-                        self.error = Some(err);
-                    }
-                }
             }
             ConfirmMsg::DependencyRow(out) => match out {
                 DependencyRowOut::Include(index) => {
@@ -629,10 +606,7 @@ impl SimpleComponent for ConfirmDialog {
                 }
             }
             ConfirmMsg::Add => {
-                if !self.ready() {
-                    return;
-                }
-                let Some(version) = self.full_version.clone() else {
+                let ConfirmState::Ready { full_version } = &self.state else {
                     return;
                 };
                 let optional = self
@@ -642,17 +616,68 @@ impl SimpleComponent for ConfirmDialog {
                     .map(|optional| optional.relation.clone())
                     .collect();
                 let _ = sender.output(ConfirmOut::Add {
-                    version: Box::new(version),
+                    version: Box::new(full_version.clone()),
                     optional,
                 });
-                self.dialog.close();
+                root.close();
             }
             ConfirmMsg::Closed => {
                 let _ = sender.output(ConfirmOut::Closed);
             }
         }
     }
+
+    fn update_cmd(
+        &mut self,
+        message: Self::CommandOutput,
+        _sender: ComponentSender<Self>,
+        _root: &Self::Root,
+    ) {
+        match message {
+            ConfirmCmd::Loaded { result } => match result {
+                Ok(loaded) => {
+                    let (version, required, optional) = *loaded;
+                    self.state = ConfirmState::Ready {
+                        full_version: version,
+                    };
+                    self.required_items = required;
+                    self.optional_items = if self.incompatible_warning.is_some() {
+                        Vec::new()
+                    } else {
+                        optional
+                            .into_iter()
+                            .map(|(item, relation)| OptionalDependency {
+                                item,
+                                relation,
+                                selected: false,
+                            })
+                            .collect()
+                    };
+                    self.sync_dependency_rows();
+                }
+                Err(err) => {
+                    self.state = ConfirmState::Failed(err);
+                }
+            },
+        }
+    }
 }
+
+/// 一条依赖项的展示数据。
+#[derive(Debug, Clone)]
+pub(crate) struct DependencyItem {
+    name: String,
+    version: Option<String>,
+    icon_url: Option<String>,
+    icon_name: &'static str,
+    url: Option<String>,
+}
+
+type LoadedDependencies = (
+    ProjectVersion,
+    Vec<DependencyItem>,
+    Vec<(DependencyItem, Relation)>,
+);
 
 async fn fetch_dependencies(
     providers: &Providers,
@@ -791,23 +816,6 @@ fn dependency_items(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn published_label_includes_seconds() {
-        let timestamp = time::OffsetDateTime::from_unix_timestamp(1_700_000_123).unwrap();
-        let version = VersionSummary {
-            project: ProjectRef::new(dmcl_content::ProviderId::Modrinth, "p"),
-            id: "v".to_string(),
-            version: Some("1.0".to_string()),
-            display_name: "Example 1.0".to_string(),
-            channel: dmcl_content::Channel::Release,
-            published: timestamp,
-            game_versions: Vec::new(),
-            loaders: Vec::new(),
-            files: Vec::new(),
-        };
-        assert_eq!(published_label(&version), "2023-11-14 22:15:23");
-    }
 
     #[test]
     fn display_relations_put_required_first_and_dedup_projects() {

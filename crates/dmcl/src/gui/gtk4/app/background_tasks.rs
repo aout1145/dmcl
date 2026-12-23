@@ -12,8 +12,8 @@ use dmcl_mcmeta::layout::installed_versions;
 
 use super::ConfigRef;
 
-/// 在后台扫描所有 root 并静默处理内置补丁。
-pub(crate) fn spawn(config: ConfigRef) {
+/// 扫描所有 root 并静默处理内置补丁。
+pub(crate) async fn run(config: ConfigRef) {
     let roots: Vec<_> = config
         .read()
         .roots()
@@ -23,27 +23,25 @@ pub(crate) fn spawn(config: ConfigRef) {
     if roots.is_empty() {
         return;
     }
-    relm4::spawn(async move {
-        for root in roots {
-            let options = {
-                let config = config.read();
-                config.install_options(config.download_source(), &root)
-            };
-            let Ok(options) = options else {
+    for root in roots {
+        let options = {
+            let config = config.read();
+            config.install_options(config.download_source(), &root)
+        };
+        let Ok(options) = options else {
+            continue;
+        };
+        let options = Arc::new(options);
+        let Ok(versions) = installed_versions(&root).await else {
+            continue;
+        };
+        for version in versions {
+            let Ok(Some(graph)) =
+                upgrade_builtin_patches_task(Arc::clone(&options), version.name).await
+            else {
                 continue;
             };
-            let options = Arc::new(options);
-            let Ok(versions) = installed_versions(&root).await else {
-                continue;
-            };
-            for version in versions {
-                let Ok(Some(graph)) =
-                    upgrade_builtin_patches_task(Arc::clone(&options), version.name).await
-                else {
-                    continue;
-                };
-                let _ = graph.run(|_| {}).await;
-            }
+            let _ = graph.run(|_| {}).await;
         }
-    });
+    }
 }

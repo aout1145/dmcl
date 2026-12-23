@@ -48,3 +48,47 @@ impl JavaProbeCache {
         self.entries.borrow().retain(|path, _| keep.contains(path));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use dmcl_java::{JavaDetails, JavaOption};
+    use dmcl_mcmeta::os::Arch;
+
+    use super::*;
+
+    fn details(version: &str) -> JavaDetails {
+        JavaDetails {
+            option: JavaOption {
+                path: PathBuf::from("java"),
+                major: 17,
+                arch: Arch::X86_64,
+            },
+            type_: "openjdk".to_string(),
+            version_str: version.to_string(),
+            vendor: String::new(),
+            is_jdk: true,
+        }
+    }
+
+    #[test]
+    fn cache_normalizes_keys_and_retains_only_live_entries() {
+        let base = std::env::temp_dir().join(format!("dmcl-java-cache-{}", std::process::id()));
+        let kept = base.join("kept");
+        let stale = base.join("stale");
+        let cache = JavaProbeCache::new();
+        cache.insert(kept.clone(), details("17.0.2"));
+        cache.insert(stale.clone(), details("21.0.1"));
+
+        let messy = kept.join("nested").join("..");
+        assert_eq!(
+            cache.get(&messy).map(|details| details.version_str),
+            Some("17.0.2".to_string())
+        );
+
+        cache.retain(std::slice::from_ref(&kept));
+        assert!(cache.get(&kept).is_some());
+        assert!(cache.get(&stale).is_none());
+    }
+}

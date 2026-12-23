@@ -1,13 +1,10 @@
-//! 在线图标：全局 LRU 缓存、加载解码与共用显示控件。
+//! 在线图标：全局 LRU 缓存与加载解码。
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
 use dmcl_cache::BoundedCache;
 use dmcl_mirror::Source;
-use relm4::adw;
-use relm4::adw::prelude::*;
-use relm4::gtk;
 use relm4::gtk::gdk;
 use relm4::gtk::glib;
 
@@ -66,10 +63,12 @@ async fn download_icon(source: &Source, url: &str) -> Option<Vec<u8>> {
 }
 
 async fn decode_online_icon(bytes: Vec<u8>) -> Option<gdk::Texture> {
-    relm4::spawn_blocking(move || gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok())
-        .await
-        .ok()
-        .flatten()
+    tokio::task::spawn_blocking(move || {
+        gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// 按 URL 取在线图标，命中缓存时直接返回已解码纹理；失败不写入缓存。
@@ -85,80 +84,4 @@ pub(crate) async fn load_icon(
     let texture = decode_online_icon(bytes).await?;
     cache.insert(url, texture.clone());
     Some(texture)
-}
-
-/// 后台加载在线图标并把结果回调给界面。
-pub(crate) fn spawn_icon_load(
-    source: Source,
-    icons: IconCache,
-    url: String,
-    on_loaded: impl FnOnce(Option<gdk::Texture>) + Send + 'static,
-) {
-    relm4::spawn(async move {
-        let icon = load_icon(&source, &icons, &url).await;
-        on_loaded(icon);
-    });
-}
-
-/// 在线图标显示控件：有图标时居中显示图片，否则显示占位图标。
-pub(crate) struct OnlineIcon {
-    root: gtk::Box,
-    clamp: adw::Clamp,
-    picture: gtk::Picture,
-    fallback: gtk::Image,
-}
-
-impl OnlineIcon {
-    pub(crate) fn new(
-        container_size: i32,
-        icon_size: i32,
-        fallback_icon: &'static str,
-        fallback_pixel_size: i32,
-    ) -> Self {
-        let picture = gtk::Picture::builder()
-            .content_fit(gtk::ContentFit::Contain)
-            .can_shrink(true)
-            .build();
-        let clamp = adw::Clamp::builder()
-            .maximum_size(icon_size)
-            .tightening_threshold(icon_size)
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .visible(false)
-            .child(&picture)
-            .build();
-        let fallback = gtk::Image::builder()
-            .icon_name(fallback_icon)
-            .pixel_size(fallback_pixel_size)
-            .valign(gtk::Align::Center)
-            .halign(gtk::Align::Center)
-            .build();
-        fallback.set_size_request(container_size, container_size);
-        fallback.add_css_class("dim-label");
-
-        let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        root.set_size_request(container_size, container_size);
-        root.set_halign(gtk::Align::Center);
-        root.set_valign(gtk::Align::Center);
-        root.append(&clamp);
-        root.append(&fallback);
-
-        Self {
-            root,
-            clamp,
-            picture,
-            fallback,
-        }
-    }
-
-    pub(crate) fn widget(&self) -> &gtk::Box {
-        &self.root
-    }
-
-    pub(crate) fn set_icon(&self, icon: Option<&gdk::Texture>) {
-        let has_icon = icon.is_some();
-        self.picture.set_paintable(icon);
-        self.clamp.set_visible(has_icon);
-        self.fallback.set_visible(!has_icon);
-    }
 }

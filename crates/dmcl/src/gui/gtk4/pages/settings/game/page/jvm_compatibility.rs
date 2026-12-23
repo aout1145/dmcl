@@ -2,123 +2,166 @@
 
 use relm4::adw;
 use relm4::adw::prelude::*;
+use relm4::gtk;
 use relm4::prelude::*;
 
 use crate::config::JvmCompatibility;
-use crate::gui::gtk4::pages::settings::common::FixedRow;
+use crate::gui::gtk4::pages::settings::common::collapse_expander;
 
-use super::super::{GameOptionField, GameOptionGroup};
-use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
+use super::state::{group_subtitle, option_selected};
+
+#[derive(Debug, Clone)]
+pub(super) struct JvmCompatibilitySync {
+    pub allow_inherit: bool,
+    pub inherited: bool,
+    pub value: JvmCompatibility,
+    pub global: JvmCompatibility,
+}
+
+#[derive(Debug)]
+pub(super) enum JvmCompatibilityMsg {
+    Sync(JvmCompatibilitySync),
+}
+
+#[derive(Debug)]
+pub(super) enum JvmCompatibilityOut {
+    Inherit,
+    Select(JvmCompatibility),
+}
 
 pub(super) struct JvmCompatibilityGroup {
-    pub(super) expander: adw::ExpanderRow,
-    inherit: FixedRow,
-    ignore: FixedRow,
-    check: FixedRow,
-    complete: FixedRow,
+    allow_inherit: bool,
+    inherited: bool,
+    value: JvmCompatibility,
+    global: JvmCompatibility,
 }
 
 impl JvmCompatibilityGroup {
-    pub(super) fn new(allow_inherit: bool, sender: &ComponentSender<GameOptionsPage>) -> Self {
-        let expander = adw::ExpanderRow::builder()
-            .title("JVM 兼容性")
-            .use_markup(false)
-            .show_enable_switch(false)
-            .build();
-        let inherit = FixedRow::builder("使用全局配置").build();
-        inherit.row().connect_activated({
-            let sender = sender.clone();
-            move |_| {
-                notify(
-                    &sender,
-                    GameOptionsMsg::Inherit(GameOptionGroup::JvmCompatibility),
-                )
-            }
-        });
-        if allow_inherit {
-            expander.add_row(inherit.row());
-        }
-
-        let ignore = FixedRow::builder("忽略").build();
-        ignore.set_subtitle("不检查 Java 版本与架构");
-        ignore.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::JvmCompatibilitySelected(1))
-        });
-        let check = FixedRow::builder("仅检查").build();
-        check.set_subtitle("在不匹配时提示");
-        check.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::JvmCompatibilitySelected(2))
-        });
-        let complete = FixedRow::builder("检查并补全").build();
-        complete.set_subtitle("自动选择且没有合适的 Java 时下载；手动选择时只检查");
-        complete.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::JvmCompatibilitySelected(3))
-        });
-        expander.add_row(ignore.row());
-        expander.add_row(check.row());
-        expander.add_row(complete.row());
-
+    fn from_sync(sync: JvmCompatibilitySync) -> Self {
         Self {
-            expander,
-            inherit,
-            ignore,
-            check,
-            complete,
+            allow_inherit: sync.allow_inherit,
+            inherited: sync.inherited,
+            value: sync.value,
+            global: sync.global,
         }
+    }
+
+    fn subtitle(&self) -> String {
+        group_subtitle(self.inherited, compatibility_label(self.value))
+    }
+
+    fn selected(&self, value: JvmCompatibility) -> bool {
+        option_selected(self.inherited, self.value == value)
     }
 }
 
-/// 同步对勾、继承状态与小字。
-pub(super) fn sync(group: &JvmCompatibilityGroup, view: GroupView<'_>) {
-    group.inherit.set_selected(view.inherited);
-    let compatibility = view.launch.jvm_compatibility;
-    group
-        .ignore
-        .set_selected(!view.inherited && compatibility == JvmCompatibility::Ignore);
-    group
-        .check
-        .set_selected(!view.inherited && compatibility == JvmCompatibility::Check);
-    group
-        .complete
-        .set_selected(!view.inherited && compatibility == JvmCompatibility::Complete);
-    group
-        .expander
-        .set_subtitle(&view.subtitle(compatibility_label(compatibility)));
-    if view.allow_inherit {
-        group
-            .inherit
-            .set_subtitle(&compatibility_label(view.global.jvm_compatibility));
-    }
-}
+#[relm4::component(pub(super))]
+impl SimpleComponent for JvmCompatibilityGroup {
+    type Init = JvmCompatibilitySync;
+    type Input = JvmCompatibilityMsg;
+    type Output = JvmCompatibilityOut;
 
-/// 选中兼容性检查方式；0 表示恢复继承。
-pub(super) fn selected(
-    page: &mut GameOptionsPage,
-    index: u32,
-    sender: &ComponentSender<GameOptionsPage>,
-) {
-    match index {
-        0 => page.inherit_group(GameOptionGroup::JvmCompatibility, sender),
-        1..=3 => {
-            let compatibility = match index {
-                1 => JvmCompatibility::Ignore,
-                2 => JvmCompatibility::Check,
-                _ => JvmCompatibility::Complete,
-            };
-            if compatibility == page.launch.jvm_compatibility
-                && !page.inherited(GameOptionGroup::JvmCompatibility)
-            {
-                return;
-            }
-            page.launch.jvm_compatibility = compatibility;
-            page.mark_override([GameOptionField::JvmCompatibility]);
-            page.sync_ui();
-            page.schedule_flush(sender);
+    view! {
+        adw::ExpanderRow {
+            set_title: "JVM 兼容性",
+            set_use_markup: false,
+            set_show_enable_switch: false,
+            #[watch]
+            set_subtitle: &model.subtitle(),
+
+            add_row = &adw::ActionRow {
+                set_title: "使用全局配置",
+                set_use_markup: false,
+                set_activatable: true,
+                #[watch]
+                set_visible: model.allow_inherit,
+                #[watch]
+                set_subtitle: &compatibility_label(model.global),
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.inherited,
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(JvmCompatibilityOut::Inherit);
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "忽略",
+                set_subtitle: "不检查 Java 版本与架构",
+                set_use_markup: false,
+                set_activatable: true,
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.selected(JvmCompatibility::Ignore),
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender
+                        .output(JvmCompatibilityOut::Select(JvmCompatibility::Ignore));
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "仅检查",
+                set_subtitle: "在不匹配时提示",
+                set_use_markup: false,
+                set_activatable: true,
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.selected(JvmCompatibility::Check),
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(JvmCompatibilityOut::Select(JvmCompatibility::Check));
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "检查并补全",
+                set_subtitle: "自动选择且没有合适的 Java 时下载；手动选择时只检查",
+                set_use_markup: false,
+                set_activatable: true,
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.selected(JvmCompatibility::Complete),
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender
+                        .output(JvmCompatibilityOut::Select(JvmCompatibility::Complete));
+                },
+            },
         }
-        _ => {}
+    }
+
+    fn init(
+        init: Self::Init,
+        _root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let model = Self::from_sync(init);
+        let widgets = view_output!();
+        ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, message: Self::Input, _sender: ComponentSender<Self>) {
+        match message {
+            JvmCompatibilityMsg::Sync(sync) => *self = Self::from_sync(sync),
+        }
     }
 }
 

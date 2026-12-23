@@ -5,7 +5,8 @@ use std::rc::Rc;
 use dmcl_account::{DeviceCodeLogin, DeviceCodePresenter, DeviceCodePrompt, device_code_login};
 use relm4::adw;
 use relm4::adw::prelude::*;
-use relm4::gtk;
+use relm4::gtk::{self, gio, glib};
+use relm4::prelude::*;
 
 use crate::config::KeyringTokenStore;
 use crate::gui::gtk4::app::Shell;
@@ -18,6 +19,15 @@ pub(crate) enum LoginPurpose {
     Add,
     /// 覆盖已有账户键的凭据与配置。
     Relogin(String),
+}
+
+impl LoginPurpose {
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Add => "登录 Microsoft 账户",
+            Self::Relogin(_) => "重新登录 Microsoft 账户",
+        }
+    }
 }
 
 /// 登录窗口发回页面组件的消息。
@@ -39,10 +49,7 @@ pub(crate) enum LoginMsg {
 
 /// 登录窗口与后台设备代码登录任务。
 pub(crate) struct MicrosoftLogin {
-    dialog: Option<adw::Dialog>,
-    content: Option<adw::ToolbarView>,
-    shell: Option<Rc<Shell>>,
-    task: Option<tokio::task::JoinHandle<()>>,
+    dialog: Option<Controller<LoginDialog>>,
     generation: u64,
     purpose: Option<LoginPurpose>,
 }
@@ -51,9 +58,6 @@ impl MicrosoftLogin {
     pub(crate) fn new() -> Self {
         Self {
             dialog: None,
-            content: None,
-            shell: None,
-            task: None,
             generation: 0,
             purpose: None,
         }
@@ -78,66 +82,15 @@ impl MicrosoftLogin {
         }
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let title = match &purpose {
-            LoginPurpose::Add => "登录 Microsoft 账户",
-            LoginPurpose::Relogin(_) => "重新登录 Microsoft 账户",
-        };
-
-        let dialog = adw::Dialog::new();
-        dialog.set_title(title);
-        dialog.set_content_width(420);
-        // 内容从加载提示换成设备代码后高度会变化，让窗口跟着内容走，
-        // 不要留下固定高度带来的空白。
-        dialog.set_follows_content_size(true);
-
-        relm4::view! {
-            toolbar = adw::ToolbarView {
-                add_top_bar = &adw::HeaderBar {},
-
-                #[wrap(Some)]
-                set_content = &dialog_content(12) {
-                    set_valign: gtk::Align::Center,
-
-                    adw::Spinner {
-                        set_halign: gtk::Align::Center,
-                    },
-
-                    gtk::Label {
-                        set_label: "正在获取登录代码…",
-                        add_css_class: "dim-label",
-                    },
-                },
-            }
-        }
-
-        dialog.set_child(Some(&toolbar));
-        let closed_sender = sender.clone();
-        dialog.connect_closed(move |_| {
-            let _ = closed_sender.send(wrap(LoginMsg::Closed { generation }));
-        });
-        self.dialog = Some(dialog.clone());
-        self.content = Some(toolbar);
-        self.shell = Some(shell.clone());
-        self.purpose = Some(purpose);
-
-        let parent = relm4::main_adw_application().active_window();
-        dialog.present(parent.as_ref());
-
-        let presenter = GuiPresenter {
-            sender: sender.clone(),
-            wrap,
+        let init = LoginDialogInit {
             generation,
+            title: purpose.title(),
+            shell: Rc::clone(shell),
         };
-        let task = relm4::spawn(async move {
-            let result = async {
-                KeyringTokenStore::ensure_available().await?;
-                device_code_login(&presenter).await
-            }
-            .await
-            .map_err(|err| format!("{err:#}"));
-            let _ = sender.send(wrap(LoginMsg::Done { generation, result }));
-        });
-        self.task = Some(task);
+        let dialog = LoginDialog::builder().launch(init).forward(&sender, wrap);
+        let _ = dialog.sender().send(LoginDialogMsg::Start);
+        self.dialog = Some(dialog);
+        self.purpose = Some(purpose);
     }
 
     /// 更新设备代码提示内容；过期代际的提示直接丢弃。
@@ -145,10 +98,13 @@ impl MicrosoftLogin {
         if generation != self.generation {
             return;
         }
-        let (Some(content), Some(shell)) = (&self.content, &self.shell) else {
+        let Some(dialog) = &self.dialog else {
             return;
         };
-        content.set_content(Some(&prompt_content(prompt, shell.clone())));
+        let _ = dialog.sender().send(LoginDialogMsg::SetPrompt {
+            generation,
+            prompt: prompt.clone(),
+        });
     }
 
     /// 结束本次登录：关闭窗口并取回目的与结果；过期代际返回 `None`。
@@ -161,13 +117,10 @@ impl MicrosoftLogin {
             return None;
         }
         let purpose = self.purpose.take()?;
-        self.task = None;
-        self.content = None;
-        self.shell = None;
         // 关窗会触发 Closed 消息；先递增代际让它被当作过期消息忽略。
         self.generation = self.generation.wrapping_add(1);
         if let Some(dialog) = self.dialog.take() {
-            dialog.close();
+            dialog.widget().close();
         }
         Some((purpose, result))
     }
@@ -178,11 +131,6 @@ impl MicrosoftLogin {
             return false;
         }
         self.generation = self.generation.wrapping_add(1);
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-        self.content = None;
-        self.shell = None;
         self.purpose = None;
         true
     }
@@ -190,94 +138,315 @@ impl MicrosoftLogin {
 
 impl Drop for MicrosoftLogin {
     fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
         if let Some(dialog) = self.dialog.take() {
-            dialog.close();
+            dialog.widget().close();
         }
     }
 }
 
-/// 设备代码说明页：所有文字居中，底部是复制与打开按钮。
-///
-/// 展示时自动复制一次设备代码，并在提示文案里说明；手动再点「复制代码」会重新复制
-/// 并通过应用级 toast 给出反馈。
-fn prompt_content(prompt: &DeviceCodePrompt, shell: Rc<Shell>) -> gtk::Box {
-    let uri = prompt.verification_uri.clone();
-    let user_code = prompt.user_code.clone();
-    let open_uri = prompt.verification_uri.clone();
-    let copy_code = prompt.user_code.clone();
-    let expires = format!(
-        "代码 {} 秒内有效，登录完成后会自动继续。",
-        prompt.expires_in
-    );
+struct LoginDialogInit {
+    generation: u64,
+    title: &'static str,
+    shell: Rc<Shell>,
+}
 
-    relm4::view! {
-        content = dialog_content(12) {
-            set_valign: gtk::Align::Center,
+#[derive(Debug)]
+enum LoginDialogMsg {
+    Start,
+    SetPrompt {
+        generation: u64,
+        prompt: DeviceCodePrompt,
+    },
+    CopyCode,
+    OpenVerification,
+    Closed,
+}
 
-            gtk::Label {
-                set_label: "代码已自动复制到剪贴板，请在浏览器打开下面的验证页面并粘贴。",
-                set_justify: gtk::Justification::Center,
-                set_wrap: true,
+#[derive(Debug)]
+enum LoginDialogCmd {
+    Prompt {
+        generation: u64,
+        prompt: DeviceCodePrompt,
+    },
+    Done {
+        generation: u64,
+        result: Result<DeviceCodeLogin, String>,
+    },
+}
+
+enum LoginDialogState {
+    Loading,
+    Prompt { prompt: DeviceCodePrompt },
+}
+
+struct LoginDialog {
+    generation: u64,
+    title: &'static str,
+    shell: Rc<Shell>,
+    state: LoginDialogState,
+}
+
+impl LoginDialog {
+    fn page_name(&self) -> &'static str {
+        match self.state {
+            LoginDialogState::Loading => "loading",
+            LoginDialogState::Prompt { .. } => "prompt",
+        }
+    }
+
+    fn verification_uri(&self) -> &str {
+        match &self.state {
+            LoginDialogState::Loading => "",
+            LoginDialogState::Prompt { prompt } => &prompt.verification_uri,
+        }
+    }
+
+    fn user_code(&self) -> &str {
+        match &self.state {
+            LoginDialogState::Loading => "",
+            LoginDialogState::Prompt { prompt } => &prompt.user_code,
+        }
+    }
+
+    fn expires_text(&self) -> String {
+        match &self.state {
+            LoginDialogState::Loading => String::new(),
+            LoginDialogState::Prompt { prompt } => {
+                format!(
+                    "代码 {} 秒内有效，登录完成后会自动继续。",
+                    prompt.expires_in
+                )
+            }
+        }
+    }
+}
+
+#[relm4::component]
+impl Component for LoginDialog {
+    type Init = LoginDialogInit;
+    type Input = LoginDialogMsg;
+    type Output = LoginMsg;
+    type CommandOutput = LoginDialogCmd;
+
+    view! {
+        adw::Dialog {
+            set_title: model.title,
+            set_content_width: 420,
+            // 内容从加载提示换成设备代码后高度会变化，让窗口跟着内容走，
+            // 不要留下固定高度带来的空白。
+            set_follows_content_size: true,
+
+            connect_closed[input = sender.input_sender().clone()] => move |_| {
+                let _ = input.send(LoginDialogMsg::Closed);
             },
 
-            gtk::Label {
-                set_label: &uri,
-                set_justify: gtk::Justification::Center,
-                set_selectable: true,
-                set_wrap: true,
-                add_css_class: "dim-label",
-            },
+            #[wrap(Some)]
+            set_child = &adw::ToolbarView {
+                add_top_bar = &adw::HeaderBar {},
 
-            gtk::Label {
-                set_label: &user_code,
-                set_selectable: true,
-                add_css_class: "title-1",
-                add_css_class: "monospace",
-            },
+                #[wrap(Some)]
+                set_content = &dialog_content(12) {
+                    set_valign: gtk::Align::Center,
 
-            gtk::Label {
-                set_label: &expires,
-                set_justify: gtk::Justification::Center,
-                set_wrap: true,
-                add_css_class: "caption",
-                add_css_class: "dim-label",
-            },
+                    gtk::Stack {
+                        set_hhomogeneous: false,
+                        set_vhomogeneous: false,
+                        #[watch]
+                        set_visible_child_name: model.page_name(),
 
-            gtk::Box {
-                set_orientation: gtk::Orientation::Horizontal,
-                set_spacing: 8,
-                set_halign: gtk::Align::Center,
+                        add_named[Some("loading")] = &gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 12,
 
-                gtk::Button::with_label("复制代码") {
-                    add_css_class: "pill",
-                    connect_clicked[copy_code, shell] => move |_| {
-                        if copy_to_clipboard(&copy_code) {
-                            shell.global_toast("已复制到剪贴板");
-                        }
-                    },
-                },
+                            adw::Spinner {
+                                set_halign: gtk::Align::Center,
+                            },
 
-                gtk::Button::with_label("打开验证页面") {
-                    add_css_class: "pill",
-                    add_css_class: "suggested-action",
-                    connect_clicked[open_uri] => move |_| {
-                        let launcher = gtk::UriLauncher::new(&open_uri);
-                        launcher.launch(
-                            relm4::main_adw_application().active_window().as_ref(),
-                            None::<&gtk::gio::Cancellable>,
-                            |_| {},
-                        );
+                            gtk::Label {
+                                set_label: "正在获取登录代码…",
+                                add_css_class: "dim-label",
+                            },
+                        },
+
+                        add_named[Some("prompt")] = &gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 12,
+
+                            gtk::Label {
+                                set_label: "代码已自动复制到剪贴板，请在浏览器打开下面的验证页面并粘贴。",
+                                set_justify: gtk::Justification::Center,
+                                set_wrap: true,
+                            },
+
+                            gtk::Label {
+                                #[watch]
+                                set_label: model.verification_uri(),
+                                set_justify: gtk::Justification::Center,
+                                set_selectable: true,
+                                set_wrap: true,
+                                add_css_class: "dim-label",
+                            },
+
+                            gtk::Label {
+                                #[watch]
+                                set_label: model.user_code(),
+                                set_selectable: true,
+                                add_css_class: "title-1",
+                                add_css_class: "monospace",
+                            },
+
+                            gtk::Label {
+                                #[watch]
+                                set_label: &model.expires_text(),
+                                set_justify: gtk::Justification::Center,
+                                set_wrap: true,
+                                add_css_class: "caption",
+                                add_css_class: "dim-label",
+                            },
+
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+                                set_halign: gtk::Align::Center,
+
+                                gtk::Button::with_label("复制代码") {
+                                    add_css_class: "pill",
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(LoginDialogMsg::CopyCode);
+                                    },
+                                },
+
+                                gtk::Button::with_label("打开验证页面") {
+                                    add_css_class: "pill",
+                                    add_css_class: "suggested-action",
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(LoginDialogMsg::OpenVerification);
+                                    },
+                                },
+                            },
+                        },
                     },
                 },
             },
         }
     }
 
-    copy_to_clipboard(&prompt.user_code);
-    content
+    fn init(
+        init: Self::Init,
+        root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let LoginDialogInit {
+            generation,
+            title,
+            shell,
+        } = init;
+        let model = Self {
+            generation,
+            title,
+            shell,
+            state: LoginDialogState::Loading,
+        };
+        let dialog = root.clone();
+        let widgets = view_output!();
+        let parent = relm4::main_adw_application().active_window();
+        glib::idle_add_local_once(move || dialog.present(parent.as_ref()));
+        ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
+        match message {
+            LoginDialogMsg::Start => {
+                let generation = self.generation;
+                sender.command(move |out, shutdown| async move {
+                    let presenter = CommandPresenter {
+                        output: out.clone(),
+                        generation,
+                    };
+                    shutdown
+                        .register(async move {
+                            let result = async {
+                                KeyringTokenStore::ensure_available().await?;
+                                device_code_login(&presenter).await
+                            }
+                            .await
+                            .map_err(|err| format!("{err:#}"));
+                            let _ = out.send(LoginDialogCmd::Done { generation, result });
+                        })
+                        .drop_on_shutdown()
+                        .await;
+                });
+            }
+            LoginDialogMsg::SetPrompt { generation, prompt } => {
+                if generation != self.generation {
+                    return;
+                }
+                let first_prompt = matches!(self.state, LoginDialogState::Loading);
+                if first_prompt {
+                    // 展示时自动复制一次，提示文案里已经说明。
+                    let _ = copy_to_clipboard(&prompt.user_code);
+                }
+                self.state = LoginDialogState::Prompt { prompt };
+            }
+            LoginDialogMsg::CopyCode => {
+                if let LoginDialogState::Prompt { prompt } = &self.state
+                    && copy_to_clipboard(&prompt.user_code)
+                {
+                    self.shell.global_toast("已复制到剪贴板");
+                }
+            }
+            LoginDialogMsg::OpenVerification => {
+                if let LoginDialogState::Prompt { prompt } = &self.state {
+                    let launcher = gtk::UriLauncher::new(&prompt.verification_uri);
+                    launcher.launch(
+                        relm4::main_adw_application().active_window().as_ref(),
+                        None::<&gio::Cancellable>,
+                        |_| {},
+                    );
+                }
+            }
+            LoginDialogMsg::Closed => {
+                let _ = sender.output(LoginMsg::Closed {
+                    generation: self.generation,
+                });
+            }
+        }
+    }
+
+    fn update_cmd(
+        &mut self,
+        message: Self::CommandOutput,
+        sender: ComponentSender<Self>,
+        _root: &Self::Root,
+    ) {
+        match message {
+            LoginDialogCmd::Prompt { generation, prompt } => {
+                if generation == self.generation {
+                    let _ = sender.output(LoginMsg::Prompt { generation, prompt });
+                }
+            }
+            LoginDialogCmd::Done { generation, result } => {
+                if generation == self.generation {
+                    let _ = sender.output(LoginMsg::Done { generation, result });
+                }
+            }
+        }
+    }
+}
+
+/// 把后台设备代码登录的提示事件转成窗口命令。
+struct CommandPresenter {
+    output: relm4::Sender<LoginDialogCmd>,
+    generation: u64,
+}
+
+impl DeviceCodePresenter for CommandPresenter {
+    fn present(&self, prompt: &DeviceCodePrompt) {
+        let _ = self.output.send(LoginDialogCmd::Prompt {
+            generation: self.generation,
+            prompt: prompt.clone(),
+        });
+    }
 }
 
 /// 把设备代码写入剪贴板；没有可用显示服务时返回 `false`。
@@ -287,20 +456,4 @@ fn copy_to_clipboard(code: &str) -> bool {
     };
     display.clipboard().set_text(code);
     true
-}
-
-/// 把设备代码交给主线程上的页面组件。
-struct GuiPresenter<M> {
-    sender: relm4::Sender<M>,
-    wrap: fn(LoginMsg) -> M,
-    generation: u64,
-}
-
-impl<M: Send + 'static> DeviceCodePresenter for GuiPresenter<M> {
-    fn present(&self, prompt: &DeviceCodePrompt) {
-        let _ = self.sender.send((self.wrap)(LoginMsg::Prompt {
-            generation: self.generation,
-            prompt: prompt.clone(),
-        }));
-    }
 }

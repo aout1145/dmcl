@@ -13,6 +13,7 @@
 //! 读 guard 要短命：`std::sync::RwLock` 不可重入，持着 guard 调 `update` 会自锁。用
 //! `#[watch]` 读配置时一条语句内读完，不要让 guard 活到会写配置的回调里。
 
+use std::future::Future;
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard};
 
 use tokio::sync::watch;
@@ -85,17 +86,9 @@ impl ConfigStore {
         on_error: impl FnOnce(anyhow::Error) + 'static,
     ) {
         let saving = self.update_async(f);
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        relm4::spawn(async move {
-            let _ = tx.send(saving.await);
-        });
-        relm4::spawn_local(async move {
-            match rx.await {
-                Ok(Err(err)) => on_error(err),
-                Ok(Ok(())) => {}
-                // 保存任务在回传结果之前结束：不能静默当成成功。
-                Err(_) => on_error(anyhow::anyhow!("保存配置任务意外结束")),
+        deliver_on_main(saving, move |result| {
+            if let Err(err) = result {
+                on_error(err);
             }
         });
     }
@@ -121,25 +114,17 @@ impl ConfigStore {
 
     /// 把当前配置原样落盘，不修改值、不通知订阅者。
     ///
-    /// 保存结束后回到 GLib 主线程调用 `on_done`。必须在 GTK 主线程调用。
-    pub fn save(&self, on_done: impl FnOnce(anyhow::Result<()>) + 'static) {
+    /// 返回的 future 只负责拿保存锁、克隆快照并写文件，调用方可以放进组件命令里 await。
+    pub fn save(&self) -> impl Future<Output = anyhow::Result<()>> + 'static + use<> {
         let config = Arc::clone(&self.config);
         let save_lock = Arc::clone(&self.save_lock);
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        relm4::spawn(async move {
+        async move {
             let _saving = save_lock.lock().await;
             // 写盘不能跨 `await` 持读锁：先 clone 一份序列化用的快照。共享的那份配置
             // 没有变，这里只是给异步写文件用的临时副本。
             let snapshot = config.read().expect("配置锁已中毒").clone();
-            let _ = tx.send(snapshot.save().await);
-        });
-        relm4::spawn_local(async move {
-            match rx.await {
-                Ok(result) => on_done(result),
-                // 保存任务在回传结果之前结束：不能静默当成成功。
-                Err(_) => on_done(Err(anyhow::anyhow!("保存配置任务意外结束"))),
-            }
-        });
+            snapshot.save().await
+        }
     }
 
     /// 只改内存并通知，不落盘。
@@ -151,6 +136,25 @@ impl ConfigStore {
         // 连续修改只推进版本号；监听者读到的是最新配置，不需要逐条处理。
         self.changes.send_modify(|version| *version += 1);
     }
+}
+
+/// 把后台落盘的 future 接到 GLib 主线程，并把结果交给非 `Send` 的回调。
+///
+/// `ConfigStore` 是进程级服务、回调来自各页面且捕获单线程状态，不能改成组件命令；
+/// 这里保留唯一的最小桥接：tokio 任务只负责落盘，主线程 future 只负责回调。
+fn deliver_on_main<F>(saving: F, on_done: impl FnOnce(anyhow::Result<()>) + 'static)
+where
+    F: Future<Output = anyhow::Result<()>> + Send + 'static,
+{
+    let handle = relm4::spawn(saving);
+    relm4::spawn_local(async move {
+        let result = match handle.await {
+            Ok(result) => result,
+            // 保存任务在回传结果之前结束：不能静默当成成功。
+            Err(_) => Err(anyhow::anyhow!("保存配置任务意外结束")),
+        };
+        on_done(result);
+    });
 }
 
 #[cfg(test)]

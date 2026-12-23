@@ -6,8 +6,6 @@
 //! 上限由 [`super::task_view`] 控制，超出部分用一行「还有 N 个任务未显示」概括；展开区
 //! 限高，任务多时内部滚动。
 
-use std::cell::RefCell;
-
 use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
@@ -20,22 +18,13 @@ pub(crate) struct StepRow {
     view: StepView,
     /// 由用户点击标题切换。
     expanded: bool,
-    /// 任务明细列表（懒创建；容器在 `view!` 里）。
-    tasks: RefCell<Option<FactoryVecDeque<TaskRow>>>,
+    /// 任务明细列表。
+    tasks: FactoryVecDeque<TaskRow>,
     /// 上次同步到任务行的快照。
-    task_snapshot: RefCell<Vec<TaskItemView>>,
+    task_snapshot: Vec<TaskItemView>,
 }
 
 impl StepRow {
-    pub(crate) fn new(view: StepView) -> Self {
-        Self {
-            view,
-            expanded: false,
-            tasks: RefCell::new(None),
-            task_snapshot: RefCell::new(Vec::new()),
-        }
-    }
-
     fn arrow_icon(&self) -> &'static str {
         if self.expanded {
             "pan-down-symbolic"
@@ -50,6 +39,30 @@ impl StepRow {
         } else {
             String::new()
         }
+    }
+
+    /// 折叠时不创建任务行；展开后按快照补齐。
+    fn sync_tasks(&mut self) {
+        if !self.expanded {
+            return;
+        }
+        let tasks = self.view.tasks.clone();
+        if self.task_snapshot == tasks {
+            return;
+        }
+        {
+            let mut guard = self.tasks.guard();
+            while guard.len() > tasks.len() {
+                guard.pop_back();
+            }
+            for task in tasks[guard.len()..].iter().cloned() {
+                guard.push_back(task);
+            }
+        }
+        for (index, task) in tasks.iter().cloned().enumerate() {
+            self.tasks.send(index, task);
+        }
+        self.task_snapshot = tasks;
     }
 }
 
@@ -70,7 +83,7 @@ impl FactoryComponent for StepRow {
     type Index = DynamicIndex;
 
     view! {
-        gtk::Box {
+        root = gtk::Box {
             set_orientation: gtk::Orientation::Vertical,
 
             gtk::Button {
@@ -145,11 +158,8 @@ impl FactoryComponent for StepRow {
                         gtk::Box {
                             set_orientation: gtk::Orientation::Vertical,
 
-                            #[name(tasks_box)]
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Vertical,
-                                set_spacing: 2,
-                            },
+                            #[local_ref]
+                            tasks_box_widget -> gtk::Box {},
 
                             // 放在滚动内容的末尾：滚到最底下才看得到。
                             gtk::Label {
@@ -170,43 +180,39 @@ impl FactoryComponent for StepRow {
     }
 
     fn init_model(view: Self::Init, _index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
-        Self::new(view)
+        let tasks: FactoryVecDeque<TaskRow> = FactoryVecDeque::builder()
+            .launch(gtk::Box::new(gtk::Orientation::Vertical, 2))
+            .detach();
+        Self {
+            view,
+            expanded: false,
+            tasks,
+            task_snapshot: Vec::new(),
+        }
+    }
+
+    fn init_widgets(
+        &mut self,
+        _index: &DynamicIndex,
+        root: Self::Root,
+        _returned_widget: &<Self::ParentWidget as relm4::factory::FactoryView>::ReturnedWidget,
+        sender: FactorySender<Self>,
+    ) -> Self::Widgets {
+        let tasks_box_widget = self.tasks.widget().clone();
+        let widgets = view_output!();
+        widgets
     }
 
     fn update(&mut self, message: Self::Input, _sender: FactorySender<Self>) {
         match message {
-            StepRowMsg::Toggle => self.expanded = !self.expanded,
-            StepRowMsg::View(view) => self.view = view,
-        }
-    }
-
-    fn post_view() {
-        // 折叠时不创建任务行；展开后再按快照补齐。
-        if !self.expanded {
-            return;
-        }
-        if self.tasks.borrow().is_none() {
-            let factory = FactoryVecDeque::builder()
-                .launch(widgets.tasks_box.clone())
-                .detach();
-            *self.tasks.borrow_mut() = Some(factory);
-        }
-        let tasks = self.view.tasks.clone();
-        if *self.task_snapshot.borrow() != tasks {
-            if let Some(factory) = self.tasks.borrow_mut().as_mut() {
-                let mut guard = factory.guard();
-                while guard.len() > tasks.len() {
-                    guard.pop_back();
-                }
-                for (index, task) in tasks.iter().cloned().enumerate() {
-                    if let Some(row) = guard.get_mut(index) {
-                        *row = TaskRow::new(task);
-                    } else {
-                        guard.push_back(task);
-                    }
-                }
+            StepRowMsg::Toggle => {
+                self.expanded = !self.expanded;
+                self.sync_tasks();
             }
-            *self.task_snapshot.borrow_mut() = tasks;
+            StepRowMsg::View(view) => {
+                self.view = view;
+                self.sync_tasks();
+            }
         }
     }
 }

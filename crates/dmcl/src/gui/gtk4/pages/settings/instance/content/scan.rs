@@ -12,25 +12,11 @@ use dmcl_content::{
 };
 use dmcl_watch::{Event, WatchSpec, WatchTarget, Watcher};
 
-use super::Emit;
-use super::TaskGuard;
 use crate::gui::gtk4::pages::download::content::{content_icon_name, event_changes_content};
 use crate::gui::gtk4::widgets::content_list::{ContentListEntry, ContentListItem};
 
 /// 内容目录的事件通常一串到达，合并成一次重新扫描。
 const RELOAD_DELAY: Duration = Duration::from_millis(200);
-
-/// 本地内容库收到的消息。
-#[derive(Debug)]
-pub(crate) enum ScanMsg {
-    /// 内容目录发生变化，待重扫。
-    Reload,
-    /// 后台扫描完成；`generation` 用于丢弃旧请求的结果。
-    Loaded {
-        generation: u64,
-        result: Result<Rows, String>,
-    },
-}
 
 /// 一次扫描的结果，行已经按展示顺序排好。
 #[derive(Debug)]
@@ -68,7 +54,6 @@ pub(super) struct ContentLibrary {
     content_dir: PathBuf,
     kind: ContentType,
     rows: Vec<RowInfo>,
-    has_items: bool,
     /// 首次扫描还没完成；列表为空时用它显示载入状态。
     loading: bool,
     /// 页面当前是否显示；隐藏时忽略后台触发的重扫。
@@ -77,9 +62,8 @@ pub(super) struct ContentLibrary {
     stale: bool,
     error: Option<String>,
     generation: u64,
-    watch_task: Option<TaskGuard>,
-    /// 当前扫描任务；重扫或页面销毁时中止。
-    reload_task: Option<TaskGuard>,
+    /// 当前是否已有扫描在进行；结果按 generation 丢弃。
+    scanning: bool,
 }
 
 impl ContentLibrary {
@@ -88,14 +72,12 @@ impl ContentLibrary {
             content_dir,
             kind,
             rows: Vec::new(),
-            has_items: false,
             loading: true,
             visible: false,
             stale: true,
             error: None,
             generation: 0,
-            watch_task: None,
-            reload_task: None,
+            scanning: false,
         }
     }
 
@@ -120,7 +102,7 @@ impl ContentLibrary {
     }
 
     pub(super) fn has_items(&self) -> bool {
-        self.has_items
+        !self.rows.is_empty()
     }
 
     pub(super) fn error(&self) -> Option<&str> {
@@ -136,142 +118,148 @@ impl ContentLibrary {
     }
 
     pub(super) fn wants_reload(&self, blocked: bool) -> bool {
-        self.stale && self.visible && !blocked && self.reload_task.is_none()
+        self.stale && self.visible && !blocked && !self.scanning
     }
 
-    /// 切换目标内容目录；目录变化时换监听目标。
-    pub(super) fn set_content_dir(&mut self, content_dir: PathBuf, emit: Emit<ScanMsg>) {
+    /// 切换目标内容目录；旧目录的扫描结果会因代次变化被丢弃。
+    pub(super) fn set_content_dir(&mut self, content_dir: PathBuf) {
         if content_dir == self.content_dir {
             return;
         }
         self.content_dir = content_dir;
-        self.restart_watch(emit);
+        self.generation += 1;
+        self.scanning = false;
+        self.stale = true;
     }
 
-    pub(super) fn restart_watch(&mut self, emit: Emit<ScanMsg>) {
-        self.watch_task = Some(TaskGuard(relm4::spawn(watch_content(
-            self.content_dir.clone(),
-            self.kind,
-            emit,
-        ))));
-    }
-
-    pub(super) fn start_reload(&mut self, providers: Arc<Providers>, emit: Emit<ScanMsg>) {
+    /// 开始一次扫描：作废旧结果并返回后台扫描所需的快照。
+    pub(super) fn begin_reload(&mut self, providers: Arc<Providers>) -> Option<ScanRequest> {
+        if self.scanning {
+            return None;
+        }
         self.stale = false;
         self.generation += 1;
+        self.scanning = true;
         self.loading = true;
         self.error = None;
-        let generation = self.generation;
-        let content_dir = self.content_dir.clone();
-        let kind = self.kind;
-
-        let task = relm4::spawn(async move {
-            // 哈希识别和项目摘要在载入阶段一次取完；列表出现时名称、描述和版本已是最终值，
-            // 只有图标随后按可视范围补。重复请求由 `dmcl-mirror::Source` 的响应缓存复用。
-            let contents = match LocalContent::scan(&content_dir, kind).await {
-                Ok(contents) => contents,
-                Err(err) => {
-                    emit(ScanMsg::Loaded {
-                        generation,
-                        result: Err(format!("{err:#}")),
-                    });
-                    return;
-                }
-            };
-            let paths: Vec<PathBuf> = contents
-                .iter()
-                .filter(|content| !content.sha1.is_empty())
-                .map(|content| content.path.clone())
-                .collect();
-            let mut identified = providers.identify(&providers.ids(), &paths).await;
-            let installed: Vec<InstalledContent> = contents
-                .into_iter()
-                .map(|content| {
-                    let identified = if content.sha1.is_empty() {
-                        Vec::new()
-                    } else {
-                        identified.remove(&content.path).unwrap_or_default()
-                    };
-                    InstalledContent {
-                        content,
-                        identified,
-                    }
-                })
-                .collect();
-            let mut missing_projects = Vec::new();
-            for item in &installed {
-                for version in &item.identified {
-                    if !missing_projects.contains(&version.project) {
-                        missing_projects.push(version.project.clone());
-                    }
-                }
-            }
-            let summaries = providers.projects(&missing_projects).await;
-
-            let mut entries = Vec::with_capacity(installed.len());
-            let mut infos = Vec::with_capacity(installed.len());
-            for item in installed {
-                let primary = item.identified.first();
-                let summary = primary
-                    .and_then(|version| summaries.get(&version.project))
-                    .cloned();
-                let version = primary.and_then(|version| version.version.clone());
-                let entry =
-                    ContentEntry::from_content(&item.content, summary.as_ref(), version.as_deref());
-                let links = platform_links(&item.identified, &summaries);
-                infos.push(RowInfo {
-                    path: item.content.path.clone(),
-                    disabled: item.content.disabled(),
-                    identified: item.identified,
-                    summary,
-                    title: entry.title.clone(),
-                    version: entry.version.clone(),
-                    description: entry.description.clone(),
-                    icon: entry.icon.clone(),
-                    icon_url: entry.icon_url.clone(),
-                    links,
-                });
-                entries.push(entry);
-            }
-
-            let result = decode_entries(entries)
-                .await
-                .map(|items| Rows { items, infos });
-            emit(ScanMsg::Loaded { generation, result });
-        });
-        self.reload_task = Some(TaskGuard(task));
+        Some(ScanRequest {
+            generation: self.generation,
+            content_dir: self.content_dir.clone(),
+            kind: self.kind,
+            providers,
+        })
     }
 
-    /// 处理扫描消息；新扫描结果返回需要交给列表的行。
-    pub(super) fn handle(&mut self, message: ScanMsg) -> Option<Vec<ContentListEntry>> {
-        match message {
-            ScanMsg::Reload => {
-                self.stale = true;
+    /// 处理后台扫描结果；新结果返回需要交给列表的行，过期代次直接丢弃。
+    pub(super) fn handle_loaded(
+        &mut self,
+        generation: u64,
+        result: Result<Rows, String>,
+    ) -> Option<Vec<ContentListEntry>> {
+        if generation != self.generation {
+            return None;
+        }
+        self.scanning = false;
+        self.loading = false;
+        match result {
+            Ok(rows) => {
+                let Rows { items, infos } = rows;
+                self.error = None;
+                self.rows = infos;
+                Some(items)
+            }
+            // StatusPage 的描述按 Pango 标记解析，错误里的路径可能含 `&`。
+            Err(err) => {
+                self.stale = false;
+                self.error = Some(relm4::gtk::glib::markup_escape_text(&err).to_string());
                 None
             }
-            ScanMsg::Loaded { generation, result } => {
-                if generation != self.generation {
-                    return None;
+        }
+    }
+}
+
+/// 一次扫描快照；在后台命令里执行。
+pub(super) struct ScanRequest {
+    generation: u64,
+    content_dir: PathBuf,
+    kind: ContentType,
+    providers: Arc<Providers>,
+}
+
+impl ScanRequest {
+    pub(super) async fn run(self) -> (u64, Result<Rows, String>) {
+        let Self {
+            generation,
+            content_dir,
+            kind,
+            providers,
+        } = self;
+        // 哈希识别和项目摘要在载入阶段一次取完；列表出现时名称、描述和版本已是最终值，
+        // 只有图标随后按可视范围补。重复请求由 `dmcl-mirror::Source` 的响应缓存复用。
+        let contents = match LocalContent::scan(&content_dir, kind).await {
+            Ok(contents) => contents,
+            Err(err) => return (generation, Err(format!("{err:#}"))),
+        };
+        let paths: Vec<PathBuf> = contents
+            .iter()
+            .filter(|content| !content.sha1.is_empty())
+            .map(|content| content.path.clone())
+            .collect();
+        let mut identified = providers.identify(&providers.ids(), &paths).await;
+        let installed: Vec<InstalledContent> = contents
+            .into_iter()
+            .map(|content| {
+                let identified = if content.sha1.is_empty() {
+                    Vec::new()
+                } else {
+                    identified.remove(&content.path).unwrap_or_default()
+                };
+                InstalledContent {
+                    content,
+                    identified,
                 }
-                self.reload_task = None;
-                self.loading = false;
-                match result {
-                    Ok(rows) => {
-                        let Rows { items, infos } = rows;
-                        self.error = None;
-                        self.has_items = !items.is_empty();
-                        self.rows = infos;
-                        Some(items)
-                    }
-                    // StatusPage 的描述按 Pango 标记解析，错误里的路径可能含 `&`。
-                    Err(err) => {
-                        self.stale = false;
-                        self.error = Some(relm4::gtk::glib::markup_escape_text(&err).to_string());
-                        None
-                    }
+            })
+            .collect();
+        let mut missing_projects = Vec::new();
+        for item in &installed {
+            for version in &item.identified {
+                if !missing_projects.contains(&version.project) {
+                    missing_projects.push(version.project.clone());
                 }
             }
         }
+        let summaries = providers.projects(&missing_projects).await;
+
+        let mut entries = Vec::with_capacity(installed.len());
+        let mut infos = Vec::with_capacity(installed.len());
+        for item in installed {
+            let primary = item.identified.first();
+            let summary = primary
+                .and_then(|version| summaries.get(&version.project))
+                .cloned();
+            let version = primary.and_then(|version| version.version.clone());
+            let entry =
+                ContentEntry::from_content(&item.content, summary.as_ref(), version.as_deref());
+            let links = platform_links(&item.identified, &summaries);
+            infos.push(RowInfo {
+                path: item.content.path.clone(),
+                disabled: item.content.disabled(),
+                identified: item.identified,
+                summary,
+                title: entry.title.clone(),
+                version: entry.version.clone(),
+                description: entry.description.clone(),
+                icon: entry.icon.clone(),
+                icon_url: entry.icon_url.clone(),
+                links,
+            });
+            entries.push(entry);
+        }
+
+        let result = decode_entries(entries)
+            .await
+            .map(|items| Rows { items, infos });
+        (generation, result)
     }
 }
 
@@ -422,7 +410,7 @@ fn decode_rows(entries: Vec<ContentEntry>) -> Vec<ContentListEntry> {
 
 /// 解码行图标。
 async fn decode_entries(entries: Vec<ContentEntry>) -> Result<Vec<ContentListEntry>, String> {
-    relm4::spawn_blocking(move || decode_rows(entries))
+    tokio::task::spawn_blocking(move || decode_rows(entries))
         .await
         .map_err(|err| format!("图标解码任务崩溃：{err}"))
 }
@@ -470,24 +458,47 @@ impl WatchSpec for ContentWatch {
     }
 }
 
-/// 监听内容目录；目录还不存在时监听最近存在的祖先，等它出现后再换过去。
-async fn watch_content(content_dir: PathBuf, kind: ContentType, emit: Emit<ScanMsg>) {
-    let policy = ContentWatch {
-        dir: content_dir,
-        kind,
-    };
-    let mut watcher = match Watcher::new(RELOAD_DELAY, policy) {
-        Ok(watcher) => watcher,
-        Err(_) => return,
-    };
-
+/// 监听内容目录；目录变化时重建 watcher，事件回调通知页面标记待重扫。
+pub(super) async fn watch_content(
+    initial_dir: PathBuf,
+    kind: ContentType,
+    mut dirs: tokio::sync::watch::Receiver<PathBuf>,
+    shutdown: relm4::ShutdownReceiver,
+    mut on_change: impl FnMut() + Send,
+) {
+    let shutdown = shutdown.wait();
+    tokio::pin!(shutdown);
+    let mut dir = initial_dir;
     loop {
-        match watcher.next_change().await {
-            Ok(paths) => {
-                FILE_HASH_CACHE.invalidate_changed(&paths);
-                emit(ScanMsg::Reload);
-            }
+        let policy = ContentWatch {
+            dir: dir.clone(),
+            kind,
+        };
+        let mut watcher = match Watcher::new(RELOAD_DELAY, policy) {
+            Ok(watcher) => watcher,
             Err(_) => return,
+        };
+        loop {
+            tokio::select! {
+                _ = &mut shutdown => return,
+                changed = dirs.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let next = dirs.borrow_and_update().clone();
+                    if next != dir {
+                        dir = next;
+                        break;
+                    }
+                }
+                result = watcher.next_change() => match result {
+                    Ok(paths) => {
+                        FILE_HASH_CACHE.invalidate_changed(&paths);
+                        on_change();
+                    }
+                    Err(_) => return,
+                },
+            }
         }
     }
 }
@@ -725,5 +736,41 @@ mod tests {
                 url: "https://www.curseforge.com/minecraft/mc-mods/project".to_string(),
             }]
         );
+    }
+
+    #[test]
+    fn stale_scan_results_are_ignored_after_directory_change() {
+        let source = dmcl_mirror::Source::new(
+            dmcl_mirror::FetchOptions::default(),
+            dmcl_mirror::MirrorSet::new(Vec::new()),
+            dmcl_mirror::MirrorPolicy::OfficialFirst,
+        );
+        let providers =
+            crate::gui::gtk4::pages::download::content::content_providers(&source, None);
+        let mut library = ContentLibrary::new(PathBuf::from("/mods/a"), ContentType::Mod);
+        assert!(!library.wants_reload(false));
+        library.set_visible(true);
+        assert!(library.wants_reload(false));
+
+        let first = library.begin_reload(Arc::clone(&providers)).unwrap();
+        assert!(!library.wants_reload(false));
+        assert!(library.begin_reload(Arc::clone(&providers)).is_none());
+
+        library.set_content_dir(PathBuf::from("/mods/b"));
+        assert!(
+            library
+                .handle_loaded(
+                    first.generation,
+                    Ok(Rows {
+                        items: Vec::new(),
+                        infos: Vec::new(),
+                    })
+                )
+                .is_none()
+        );
+        assert!(library.wants_reload(false));
+
+        library.set_visible(false);
+        assert!(!library.wants_reload(false));
     }
 }

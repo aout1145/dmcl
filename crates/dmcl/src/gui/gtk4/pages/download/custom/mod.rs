@@ -2,7 +2,7 @@
 //!
 //! 页面由两块 `download` 公共组件组装：
 //!
-//! * [`InstanceSummary`]：图标 + 名称（自动命名 / 用户改过后不再覆盖）+ 分类（v1 禁用）
+//! * [`InstanceSummary`]：图标 + 名称（自动命名 / 用户改过后不再覆盖）+ 分类
 //!   + 安装按钮；
 //! * 一个 [`VersionSelect`] 选 Minecraft 版本；
 //! * [`LoaderSelector`] 管其余加载器行，列表随所选 MC 版本动态取；「最新 / 推荐」的
@@ -15,6 +15,7 @@
 //! 任务对话框展示。标签的移除由 `AdwTabView` 的 `page-detached` 清理。
 
 mod message;
+mod post_install;
 mod versions;
 
 use std::path::PathBuf;
@@ -25,9 +26,7 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use dmcl_game::{InstanceLock, VersionRef};
 use dmcl_install::{InstallSpec, LoaderKind, default_version_name};
-use dmcl_mcmeta::layout::version_dir;
 
 use crate::gui::gtk4::app::page_host::{Page, PageInit, TabTitle};
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
@@ -38,9 +37,10 @@ use crate::gui::gtk4::pages::download::common::loader_select::{LoaderMcContext, 
 use crate::gui::gtk4::pages::download::common::version_select::{
     KindChip, SelectIn, SelectOut, VersionItem, VersionSelect, VersionSelectInit,
 };
-use crate::gui::gtk4::widgets::instance_icon::{IconKind, InstanceIcon, save_png};
+use crate::gui::gtk4::widgets::instance_icon::{IconKind, InstanceIcon};
 
 use message::CustomMsg;
+use post_install::PostInstallInit;
 use versions::mc_fetcher;
 
 pub(crate) struct CustomPage {
@@ -140,37 +140,18 @@ impl CustomPage {
                 return;
             }
         };
-        // 结果句柄用来在安装成功后写入分类；任务本身已经在 Shell / 任务对话框那边独立跑。
+        // 结果句柄交给脱离页面生命周期的收尾组件：安装成功后写分类与自定义图标。
         let handle = self.shell.run(
             format!("安装 {name}"),
             dmcl_install::install_task(options, spec),
         );
-        let category = category.trim().to_string();
-        let shell = Rc::clone(&self.shell);
-        let root = self.root_path.clone();
-        let instance_name = name;
-        relm4::spawn_local(async move {
-            // 安装是版本级原子的：失败 / 取消会回滚整个版本目录，分类和图标也不留下。
-            if handle.finished().await.is_err() {
-                return;
-            }
-            if !category.is_empty() {
-                let lock =
-                    InstanceLock::acquire(&VersionRef::new(root.clone(), instance_name.clone()))
-                        .await;
-                if let Err(err) =
-                    crate::config::write_instance_category(&root, &instance_name, &category, &lock)
-                        .await
-                {
-                    shell.global_toast(&format!("写入实例分类失败：{err:#}"));
-                }
-            }
-            if let Some(source) = icon {
-                let destination = version_dir(&root, &instance_name).join("logo.png");
-                if let Err(err) = save_png(&source, &destination) {
-                    shell.global_toast(&format!("写入实例图标失败：{err}"));
-                }
-            }
+        post_install::spawn(PostInstallInit {
+            handle,
+            shell: Rc::clone(&self.shell),
+            root_path: self.root_path.clone(),
+            name,
+            category: category.trim().to_string(),
+            icon,
         });
         // 先打开任务对话框，再在下一轮 idle 关页：关页只会移除标签，不影响对话框。
         // 关页会丢掉页面本体，所以先用克隆拿住 `TabTitle`，idle 里不再碰 `self`。

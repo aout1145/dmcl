@@ -3,7 +3,6 @@
 //! 配置文件不存在时由根组件启动，依次完成账户、Minecraft 目录和版本隔离。
 //! 账户页与目录页直接复用首选项里的组件；向导只负责步骤、完成条件和保存。
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use relm4::adw;
@@ -16,7 +15,7 @@ use crate::config::Config;
 use crate::gui::gtk4::pages::settings::{AccountPage, DirectoryPage};
 use crate::gui::gtk4::set_dialog_bottom_margins;
 
-use super::{ConfigRef, Shell, config_store};
+use super::{ConfigRef, Shell, config_store, main_window};
 
 /// 向导的三步。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,6 +50,14 @@ impl SetupStep {
             Self::Game => "game",
         }
     }
+}
+
+/// 向导当前的生命周期阶段；保存中与关闭中互斥。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SetupPhase {
+    Editing,
+    Saving,
+    Closing,
 }
 
 /// 完成向导前还缺什么；`None` 表示三步都已完成。
@@ -101,48 +108,49 @@ pub(crate) enum SetupMsg {
     /// 确认跳过。
     SkipConfirmed,
     VersionIsolationChanged(bool),
-    /// 配置保存结束。
-    Saved {
-        output: SetupOut,
-        result: Result<(), String>,
-    },
-    /// 修改配置时落盘失败。
-    SaveFailed(String),
     /// 对话框已完全关闭。
     Closed,
 }
 
+/// 向导的异步命令结果。
+#[derive(Debug)]
+pub(crate) enum SetupCmd {
+    /// 整份配置落盘结束。
+    Saved {
+        output: SetupOut,
+        result: Result<(), String>,
+    },
+    /// 修改版本隔离后的落盘结果。
+    VersionIsolationSaved {
+        generation: u64,
+        result: Result<(), String>,
+    },
+}
+
 pub(crate) struct SetupWizard {
-    /// 组件本身就是那个模态对话框。
-    dialog: adw::Dialog,
-    /// 主窗口：跳过确认框 present 在它里面。
-    window: adw::ApplicationWindow,
     config: ConfigRef,
     step: SetupStep,
-    /// 账户 / 目录 / 游戏三页的容器；切步骤时切换可见页。
-    content_stack: gtk::Stack,
+    phase: SetupPhase,
     /// 账户步骤是否已经选了有效账户。
     account_ready: bool,
     /// 完成前还缺什么；`None` 表示可以完成。
     finish_hint: Option<&'static str>,
     /// 最近一次落盘失败，直到用户再次操作才清除。
     error: Option<String>,
-    /// 已经保存成功、正在关闭；忽略关闭动画期间的重复点击。
-    closing: bool,
     version_isolation: bool,
-    version_isolation_row: adw::SwitchRow,
-    /// 程序同步开关时屏蔽 `active-notify`。
-    syncing: Rc<Cell<bool>>,
+    /// 版本隔离写入的请求标识，丢弃过期的失败结果。
+    settings_generation: u64,
     /// 账户与目录页面直接复用首选项里的组件。
     _account: Controller<AccountPage>,
     _directory: Controller<DirectoryPage>,
 }
 
 #[relm4::component(pub(crate))]
-impl SimpleComponent for SetupWizard {
+impl Component for SetupWizard {
     type Init = (adw::ApplicationWindow, Rc<Shell>);
     type Input = SetupMsg;
     type Output = SetupOut;
+    type CommandOutput = SetupCmd;
 
     view! {
         adw::Dialog {
@@ -150,17 +158,18 @@ impl SimpleComponent for SetupWizard {
             // 对话框不能拖动改尺寸；主窗口更小时会自动缩小。
             set_content_width: 640,
             set_content_height: 600,
-            // 关闭按钮与 Esc 都不能绕过「跳过」确认。
-            set_can_close: false,
+            // 关闭按钮与 Esc 都不能绕过「跳过」确认；保存成功进入 Closing 后才放开。
+            #[watch]
+            set_can_close: model.phase != SetupPhase::Closing,
 
             // `can-close=false` 时，Esc 等关闭尝试也走「跳过」确认。
             connect_close_attempt[sender] => move |_| {
-                sender.input(SetupMsg::Skip);
+                let _ = sender.input_sender().send(SetupMsg::Skip);
             },
 
             // 完全关闭后再让根组件丢弃控制器，避免关闭动画期间还点到旧按钮。
             connect_closed[sender] => move |_| {
-                sender.input(SetupMsg::Closed);
+                let _ = sender.input_sender().send(SetupMsg::Closed);
             },
 
             #[wrap(Some)]
@@ -174,11 +183,49 @@ impl SimpleComponent for SetupWizard {
                 set_content = &gtk::Box {
                     set_orientation: gtk::Orientation::Vertical,
 
-                    #[local_ref]
-                    content_stack -> gtk::Stack {
+                    gtk::Stack {
                         set_vexpand: true,
                         // 按子页顺序自动决定左滑 / 右滑方向。
                         set_transition_type: gtk::StackTransitionType::SlideLeftRight,
+                        #[watch]
+                        set_visible_child_name: model.step.stack_name(),
+
+                        add_named[Some("account")] = &gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_vexpand: true,
+                            #[local_ref]
+                            account_widget -> adw::PreferencesPage {
+                                set_vexpand: true,
+                            },
+                        },
+
+                        add_named[Some("directory")] = &gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_vexpand: true,
+                            #[local_ref]
+                            directory_widget -> adw::PreferencesPage {
+                                set_vexpand: true,
+                            },
+                        },
+
+                        add_named[Some("game")] = &adw::PreferencesPage {
+                            add = &adw::PreferencesGroup {
+                                set_title: "游戏设置",
+                                set_description: Some("这些设置以后可以在首选项里修改。"),
+
+                                #[name(version_isolation_row)]
+                                add = &adw::SwitchRow {
+                                    set_title: "版本隔离",
+                                    set_subtitle: "每个版本使用独立的游戏目录；关闭后共用 Minecraft 根目录",
+                                    #[track = "model.version_isolation != version_isolation_row.is_active()"]
+                                    #[block_signal(version_isolation_handler)]
+                                    set_active: model.version_isolation,
+                                    connect_active_notify[sender] => move |row| {
+                                        sender.input(SetupMsg::VersionIsolationChanged(row.is_active()));
+                                    } @version_isolation_handler,
+                                },
+                            },
+                        },
                     },
                 },
 
@@ -206,6 +253,8 @@ impl SimpleComponent for SetupWizard {
                             add_css_class: "flat",
                             #[watch]
                             set_visible: model.step != SetupStep::Game,
+                            #[watch]
+                            set_sensitive: model.phase == SetupPhase::Editing,
                             connect_clicked[sender] => move |_| sender.input(SetupMsg::Skip),
                         },
 
@@ -217,6 +266,8 @@ impl SimpleComponent for SetupWizard {
                             add_css_class: "flat",
                             #[watch]
                             set_visible: model.step.previous().is_some(),
+                            #[watch]
+                            set_sensitive: model.phase == SetupPhase::Editing,
                             connect_clicked[sender] => move |_| sender.input(SetupMsg::Back),
                         },
 
@@ -225,7 +276,7 @@ impl SimpleComponent for SetupWizard {
                             #[watch]
                             set_label: if model.step == SetupStep::Game { "完成" } else { "下一步" },
                             #[watch]
-                            set_sensitive: model.can_advance(),
+                            set_sensitive: model.phase == SetupPhase::Editing && model.can_advance(),
                             connect_clicked[sender] => move |_| sender.input(SetupMsg::Next),
                         },
                     },
@@ -245,60 +296,26 @@ impl SimpleComponent for SetupWizard {
         let account = AccountPage::builder().launch(shell.clone()).detach();
         let directory = DirectoryPage::builder().launch(shell).detach();
 
-        let (version_isolation, finish_hint) = {
+        let (version_isolation, account_ready, finish_hint) = {
             let config = config.read();
             (
                 config.launch.version_isolation,
+                has_default_account(&config),
                 finish_block_reason(&config),
             )
         };
-        let account_ready = has_default_account(&config.read());
-
-        let syncing = Rc::new(Cell::new(false));
-        let version_isolation_row = adw::SwitchRow::builder()
-            .title("版本隔离")
-            .subtitle("每个版本使用独立的游戏目录；关闭后共用 Minecraft 根目录")
-            .active(version_isolation)
-            .build();
-        version_isolation_row.connect_active_notify({
-            let sender = sender.clone();
-            let syncing = Rc::clone(&syncing);
-            move |row| {
-                if syncing.get() {
-                    return;
-                }
-                sender.input(SetupMsg::VersionIsolationChanged(row.is_active()));
-            }
-        });
-
-        let game_group = adw::PreferencesGroup::builder()
-            .title("游戏设置")
-            .description("这些设置以后可以在首选项里修改。")
-            .build();
-        game_group.add(&version_isolation_row);
-        let game_page = adw::PreferencesPage::new();
-        game_page.add(&game_group);
-
-        let content_stack = gtk::Stack::new();
-        content_stack.set_transition_type(gtk::StackTransitionType::SlideLeftRight);
-        content_stack.add_named(account.widget(), Some("account"));
-        content_stack.add_named(directory.widget(), Some("directory"));
-        content_stack.add_named(&game_page, Some("game"));
-        content_stack.set_visible_child_name("account");
+        let account_widget = account.widget().clone();
+        let directory_widget = directory.widget().clone();
 
         let model = SetupWizard {
-            dialog: root.clone(),
-            window,
             config,
             step: SetupStep::Account,
-            content_stack: content_stack.clone(),
+            phase: SetupPhase::Editing,
             account_ready,
             finish_hint,
             error: None,
-            closing: false,
             version_isolation,
-            version_isolation_row,
-            syncing,
+            settings_generation: 0,
             _account: account,
             _directory: directory,
         };
@@ -306,18 +323,16 @@ impl SimpleComponent for SetupWizard {
         set_dialog_bottom_margins(&widgets.bottom_bar);
 
         // 主窗口和别的启动期提示都先显示，再把模态向导叠上来。
-        let dialog = root;
-        let window = model.window.clone();
-        glib::idle_add_local_once(move || dialog.present(Some(&window)));
+        glib::idle_add_local_once(move || root.present(Some(&window)));
 
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
         match message {
             SetupMsg::ConfigChanged => self.reload(),
             SetupMsg::Next => {
-                if self.closing {
+                if self.phase != SetupPhase::Editing {
                     return;
                 }
                 if self.step == SetupStep::Game {
@@ -327,62 +342,86 @@ impl SimpleComponent for SetupWizard {
                 if self.can_advance() {
                     self.error = None;
                     let next = self.step.next().expect("前面已经排除了最后一步");
-                    self.go_to(next);
+                    self.step = next;
                 }
             }
             SetupMsg::Back => {
-                if self.closing {
+                if self.phase != SetupPhase::Editing {
                     return;
                 }
                 self.error = None;
                 if let Some(previous) = self.step.previous() {
-                    self.go_to(previous);
+                    self.step = previous;
                 }
             }
             SetupMsg::Skip => {
-                if !self.closing {
+                if self.phase == SetupPhase::Editing {
                     self.confirm_skip(&sender);
                 }
             }
             SetupMsg::SkipConfirmed => {
-                if !self.closing {
+                if self.phase == SetupPhase::Editing {
                     self.save(&sender, SetupOut::Skipped);
                 }
             }
             SetupMsg::VersionIsolationChanged(value) => {
-                if self.closing || value == self.version_isolation {
+                if self.phase != SetupPhase::Editing || value == self.version_isolation {
                     return;
                 }
                 self.error = None;
                 self.version_isolation = value;
-                config_store::store().update(
-                    move |config| config.launch.version_isolation = value,
-                    {
-                        let sender = sender.clone();
-                        move |err| sender.input(SetupMsg::SaveFailed(format!("{err:#}")))
-                    },
-                );
-            }
-            SetupMsg::Saved { output, result } => match result {
-                Ok(()) => {
-                    if self.closing {
-                        return;
+                self.settings_generation = self.settings_generation.wrapping_add(1);
+                let generation = self.settings_generation;
+                let saving = config_store::store()
+                    .update_async(move |config| config.launch.version_isolation = value);
+                sender.oneshot_command(async move {
+                    SetupCmd::VersionIsolationSaved {
+                        generation,
+                        result: saving.await.map_err(|err| format!("{err:#}")),
                     }
-                    self.closing = true;
-                    // 先上报结果再关闭：根组件处理完结果时，关闭动画可能还没结束，
-                    // 因此控制器要等 `Closed` 再丢弃。
-                    let _ = sender.output(output);
-                    // `can-close=false` 时 `close()` 会被拒绝；保存成功后先放开再正常关闭。
-                    self.dialog.set_can_close(true);
-                    self.dialog.close();
-                }
-                Err(err) => self.error = Some(format!("保存配置失败：{err}")),
-            },
-            SetupMsg::SaveFailed(err) => {
-                self.error = Some(format!("保存配置失败：{err}"));
+                });
             }
             SetupMsg::Closed => {
                 let _ = sender.output(SetupOut::Closed);
+            }
+        }
+    }
+
+    fn update_cmd(
+        &mut self,
+        message: Self::CommandOutput,
+        sender: ComponentSender<Self>,
+        root: &Self::Root,
+    ) {
+        match message {
+            SetupCmd::Saved { output, result } => match result {
+                Ok(()) => {
+                    if self.phase == SetupPhase::Closing {
+                        return;
+                    }
+                    self.phase = SetupPhase::Closing;
+                    // 先上报结果再关闭：根组件处理完结果时，关闭动画可能还没结束，
+                    // 因此控制器要等 `Closed` 再丢弃。
+                    let _ = sender.output(output);
+                    // `can-close` 由视图在 update_view 中根据 Closing 阶段放开；延后到本轮
+                    // 视图刷新后再关闭，避免被旧的 can-close=false 拒绝。
+                    let dialog = root.clone();
+                    glib::idle_add_local_once(move || {
+                        dialog.close();
+                    });
+                }
+                Err(err) => {
+                    self.phase = SetupPhase::Editing;
+                    self.error = Some(format!("保存配置失败：{err}"));
+                }
+            },
+            SetupCmd::VersionIsolationSaved { generation, result } => {
+                if generation != self.settings_generation {
+                    return;
+                }
+                if let Err(err) = result {
+                    self.error = Some(format!("保存配置失败：{err}"));
+                }
             }
         }
     }
@@ -402,15 +441,6 @@ impl SetupWizard {
         self.version_isolation = version_isolation;
         self.account_ready = account_ready;
         self.finish_hint = finish_hint;
-        self.syncing.set(true);
-        self.version_isolation_row.set_active(version_isolation);
-        self.syncing.set(false);
-    }
-
-    /// 切换步骤：更新内容页。
-    fn go_to(&mut self, step: SetupStep) {
-        self.step = step;
-        self.content_stack.set_visible_child_name(step.stack_name());
     }
 
     /// 当前步骤是否可以继续。
@@ -424,7 +454,7 @@ impl SetupWizard {
 
     /// 点「完成」：完成按钮已经由 `finish_hint` 控制可用状态。
     fn finish(&mut self, sender: &ComponentSender<Self>) {
-        if self.finish_hint.is_some() {
+        if self.finish_hint.is_some() || self.phase != SetupPhase::Editing {
             return;
         }
         self.error = None;
@@ -432,13 +462,14 @@ impl SetupWizard {
     }
 
     /// 先把当前配置落盘，成功后才关闭对话框并上报结果。
-    fn save(&self, sender: &ComponentSender<Self>, output: SetupOut) {
-        let sender = sender.clone();
-        config_store::store().save(move |result| {
-            sender.input(SetupMsg::Saved {
+    fn save(&mut self, sender: &ComponentSender<Self>, output: SetupOut) {
+        self.phase = SetupPhase::Saving;
+        let saving = config_store::store().save();
+        sender.oneshot_command(async move {
+            SetupCmd::Saved {
                 output,
-                result: result.map_err(|err| format!("{err:#}")),
-            });
+                result: saving.await.map_err(|err| format!("{err:#}")),
+            }
         });
     }
 
@@ -453,14 +484,16 @@ impl SetupWizard {
         dialog.set_default_response(Some("continue"));
         dialog.set_close_response("continue");
 
-        let sender = sender.clone();
+        let input = sender.input_sender().clone();
         dialog.connect_response(None, move |_, response| {
             if response == "skip" {
-                sender.input(SetupMsg::SkipConfirmed);
+                let _ = input.send(SetupMsg::SkipConfirmed);
             }
         });
 
-        dialog.present(Some(&self.window));
+        if let Some(window) = main_window() {
+            dialog.present(Some(&window));
+        }
     }
 }
 

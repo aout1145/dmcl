@@ -7,9 +7,10 @@
 ## 模块
 
 ```text
-mod.rs        页面组件、状态、init / update 与安装流程
-message.rs    CustomMsg
-versions.rs   Minecraft 版本清单的取数器与 VersionItem 适配
+mod.rs          页面组件、状态、init / update 与安装流程
+message.rs      CustomMsg
+versions.rs     Minecraft 版本清单的取数器与 VersionItem 适配
+post_install.rs 安装成功后的分类 / 自定义图标收尾组件
 ```
 
 ## 装配
@@ -40,6 +41,8 @@ versions.rs   Minecraft 版本清单的取数器与 VersionItem 适配
   回退为列表第一条与 `branch == "recommended"`。空列表是常态，走「无可用版本」而不是错误。
 - **安装**：点击安装后按装配态组 `InstallSpec`，并按所选 Minecraft 版本的发布时间启用
   默认内置补丁（不占加载器行，例如可用的 LWJGL2 IME Fix）；用 `Shell` 跑 `install_task`
-  并弹出任务对话框，页面立即关闭；任务结果在任务对话框里看。安装成功后写分类与自定义图标：分类非空
-  时写进该实例的 `dmcl.json`，自定义图片转成 `versions/<名称>/logo.png`；自动图标不落盘。
-  失败 / 取消时安装链已回滚，分类和图标都不写。
+  并弹出任务对话框，页面立即关闭；任务结果在任务对话框里看。安装成功后的分类与自定义图标
+  收尾由独立的 `PostInstall` 组件经 `CommandOutput` 完成，它通过输出流持有自己的运行时，
+  因此能在安装页关闭后继续执行并自动结束。分类非空时写进该实例的 `dmcl.json`，自定义
+  图片转成 `versions/<名称>/logo.png`；自动图标不落盘。失败 / 取消时安装链已回滚，分类和
+  图标都不写。

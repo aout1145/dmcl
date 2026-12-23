@@ -1,12 +1,10 @@
 //! 内容列表：图标 + 标题（可带小字后缀）+ 单行描述 + 右侧徽章或功能开关。
 //!
-//! 本地已装内容与在线搜索结果共用这套列表样式。条目本身只描述静态信息和图标；
-//! 需要异步更新图标的页面通过 `SetIcon` 按行下标替换。本地内容行可点击打开详情，
-//! 右侧功能按钮只剩禁用 / 启用开关。
+//! 本地已装内容与在线搜索结果共用这套列表样式。条目本身只描述静态信息和图标地址；
+//! 在线图标在行进入视口附近后由列表通过后台命令下载并更新对应行。
+//! 本地内容行可点击打开详情，右侧功能按钮只剩禁用 / 启用开关。
 
-use std::cell::Cell;
 use std::collections::HashSet;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use dmcl_mirror::Source;
@@ -18,7 +16,7 @@ use relm4::gtk::glib;
 use relm4::prelude::*;
 use tokio::sync::Semaphore;
 
-use super::online_icon::{IconCache, OnlineIcon, decode_texture, load_icon};
+use super::online_icon::{IconCache, decode_texture, load_icon};
 
 /// 右侧徽章样式（本地内容页与在线下载页共用）。
 pub(crate) const CSS: &str = "\
@@ -92,17 +90,9 @@ pub(crate) struct ContentListInit {
 pub(crate) enum ContentListMsg {
     SetItems(Vec<ContentListEntry>),
     AppendItems(Vec<ContentListEntry>),
-    IconLoaded {
-        generation: u64,
-        index: usize,
-        icon: gdk::Texture,
-    },
-    IconFailed {
-        generation: u64,
-        index: usize,
-        url: String,
-    },
     ViewportChanged,
+    /// 视口监听信号触发的合并调度请求。
+    ViewportSignal,
     Activated(DynamicIndex),
     Action {
         index: DynamicIndex,
@@ -117,6 +107,17 @@ pub(crate) enum ContentListMsg {
     SetToggleEnabled(bool),
 }
 
+/// 列表的后台图标下载结果。
+#[derive(Debug)]
+pub(crate) enum ContentListCmd {
+    IconLoaded {
+        generation: u64,
+        index: usize,
+        url: String,
+        icon: Option<gdk::Texture>,
+    },
+}
+
 #[derive(Debug)]
 pub(crate) enum ContentListOut {
     Activated(usize),
@@ -128,6 +129,7 @@ pub(crate) struct ContentList {
     rows: FactoryVecDeque<ContentListRow>,
     activatable: bool,
     show_toggle: bool,
+    toggle_enabled: bool,
     source: Source,
     icons: IconCache,
     icon_semaphore: Arc<Semaphore>,
@@ -137,17 +139,22 @@ pub(crate) struct ContentList {
     /// 下载失败的行；离开视口后再进入时允许重试一次。
     retry_blocked: HashSet<usize>,
     viewport_hooked: bool,
-    viewport_queued: Rc<Cell<bool>>,
+    viewport_queued: bool,
 }
 
 #[relm4::component(pub(crate))]
-impl SimpleComponent for ContentList {
+impl Component for ContentList {
     type Init = ContentListInit;
     type Input = ContentListMsg;
     type Output = ContentListOut;
+    type CommandOutput = ContentListCmd;
 
     view! {
-        adw::PreferencesGroup {}
+        adw::PreferencesGroup {
+            connect_map[input = sender.input_sender().clone()] => move |_| {
+                let _ = input.send(ContentListMsg::ViewportSignal);
+            },
+        }
     }
 
     fn init(
@@ -164,15 +171,11 @@ impl SimpleComponent for ContentList {
                         ContentListMsg::Action { index, action }
                     }
                 });
-        let viewport_queued = Rc::new(Cell::new(false));
-        let map_queued = Rc::clone(&viewport_queued);
-        root.connect_map(move |_| {
-            schedule_viewport(&sender, &map_queued);
-        });
         let model = ContentList {
             rows,
             activatable: init.activatable,
             show_toggle: init.show_toggle,
+            toggle_enabled: true,
             source: init.source,
             icons: init.icons,
             icon_semaphore: Arc::new(Semaphore::new(init.concurrency.max(1))),
@@ -180,75 +183,19 @@ impl SimpleComponent for ContentList {
             pending_urls: Vec::new(),
             retry_blocked: HashSet::new(),
             viewport_hooked: false,
-            viewport_queued,
+            viewport_queued: false,
         };
         let widgets = view_output!();
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
         match message {
-            ContentListMsg::SetItems(entries) => {
-                let unchanged = self.rows.len() == entries.len()
-                    && self
-                        .rows
-                        .iter()
-                        .zip(entries.iter())
-                        .all(|(row, entry)| row.same_as(entry, self.activatable));
-                if unchanged {
-                    return;
-                }
-                self.generation += 1;
-                self.retry_blocked.clear();
-                self.pending_urls = entries
-                    .iter()
-                    .map(|entry| entry.item.icon_url.clone())
-                    .collect();
-                {
-                    let mut guard = self.rows.guard();
-                    guard.clear();
-                    for entry in entries {
-                        guard.push_back((entry, self.activatable, self.show_toggle));
-                    }
-                }
-                self.refresh_visible(&sender);
-                schedule_viewport(&sender, &self.viewport_queued);
-            }
-            ContentListMsg::AppendItems(entries) => {
-                if entries.is_empty() {
-                    return;
-                }
-                self.pending_urls
-                    .extend(entries.iter().map(|entry| entry.item.icon_url.clone()));
-                {
-                    let mut guard = self.rows.guard();
-                    for entry in entries {
-                        guard.push_back((entry, self.activatable, self.show_toggle));
-                    }
-                }
-                self.refresh_visible(&sender);
-                schedule_viewport(&sender, &self.viewport_queued);
-            }
-            ContentListMsg::IconLoaded {
-                generation,
-                index,
-                icon,
-            } => {
-                if generation == self.generation && index < self.rows.len() {
-                    self.rows.send(index, ContentRowMsg::Icon { icon });
-                }
-            }
-            ContentListMsg::IconFailed {
-                generation,
-                index,
-                url,
-            } => {
-                if generation == self.generation && index < self.rows.len() {
-                    self.pending_urls[index] = Some(url);
-                    self.retry_blocked.insert(index);
-                }
-            }
+            ContentListMsg::SetItems(entries) => self.set_items(entries, &sender),
+            ContentListMsg::AppendItems(entries) => self.append_items(entries, &sender),
+            ContentListMsg::ViewportSignal => self.schedule_viewport(&sender),
             ContentListMsg::ViewportChanged => {
+                self.viewport_queued = false;
                 self.hook_viewport(&sender);
                 self.refresh_visible(&sender);
                 self.check_near_end(&sender);
@@ -268,6 +215,7 @@ impl SimpleComponent for ContentList {
                 }
             }
             ContentListMsg::SetToggleEnabled(enabled) => {
+                self.toggle_enabled = enabled;
                 for index in 0..self.rows.len() {
                     self.rows
                         .send(index, ContentRowMsg::SetToggleEnabled(enabled));
@@ -275,9 +223,95 @@ impl SimpleComponent for ContentList {
             }
         }
     }
+
+    fn update_cmd(
+        &mut self,
+        message: Self::CommandOutput,
+        _sender: ComponentSender<Self>,
+        _root: &Self::Root,
+    ) {
+        match message {
+            ContentListCmd::IconLoaded {
+                generation,
+                index,
+                url,
+                icon,
+            } => {
+                if generation != self.generation || index >= self.rows.len() {
+                    return;
+                }
+                if let Some(icon) = icon {
+                    self.rows.send(index, ContentRowMsg::Icon { icon });
+                } else {
+                    self.pending_urls[index] = Some(url);
+                    self.retry_blocked.insert(index);
+                }
+            }
+        }
+    }
 }
 
 impl ContentList {
+    fn set_items(&mut self, entries: Vec<ContentListEntry>, sender: &ComponentSender<Self>) {
+        let unchanged = self.rows.len() == entries.len()
+            && self
+                .rows
+                .iter()
+                .zip(entries.iter())
+                .all(|(row, entry)| row.same_as(entry, self.activatable));
+        if unchanged {
+            return;
+        }
+        self.generation += 1;
+        self.retry_blocked.clear();
+        self.pending_urls = entries
+            .iter()
+            .map(|entry| entry.item.icon_url.clone())
+            .collect();
+        let entries: Vec<ContentRowInit> = entries
+            .into_iter()
+            .map(|entry| self.row_init(entry))
+            .collect();
+        {
+            let mut guard = self.rows.guard();
+            guard.clear();
+            for entry in entries {
+                guard.push_back(entry);
+            }
+        }
+        self.refresh_visible(sender);
+        self.schedule_viewport(sender);
+    }
+
+    fn append_items(&mut self, entries: Vec<ContentListEntry>, sender: &ComponentSender<Self>) {
+        if entries.is_empty() {
+            return;
+        }
+        self.pending_urls
+            .extend(entries.iter().map(|entry| entry.item.icon_url.clone()));
+        let entries: Vec<ContentRowInit> = entries
+            .into_iter()
+            .map(|entry| self.row_init(entry))
+            .collect();
+        {
+            let mut guard = self.rows.guard();
+            for entry in entries {
+                guard.push_back(entry);
+            }
+        }
+        self.refresh_visible(sender);
+        self.schedule_viewport(sender);
+    }
+
+    fn row_init(&self, entry: ContentListEntry) -> ContentRowInit {
+        ContentRowInit {
+            entry,
+            activatable: self.activatable,
+            show_toggle: self.show_toggle,
+            toggle_enabled: self.toggle_enabled,
+        }
+    }
+
     fn scrolled(&self) -> Option<gtk::ScrolledWindow> {
         self.rows
             .widget()
@@ -293,17 +327,26 @@ impl ContentList {
             return;
         };
         let adjustment = scrolled.vadjustment();
-        let value_sender = sender.clone();
-        let value_queued = Rc::clone(&self.viewport_queued);
+        let value_input = sender.input_sender().clone();
         adjustment.connect_value_changed(move |_| {
-            schedule_viewport(&value_sender, &value_queued);
+            let _ = value_input.send(ContentListMsg::ViewportSignal);
         });
-        let changed_sender = sender.clone();
-        let changed_queued = Rc::clone(&self.viewport_queued);
+        let changed_input = sender.input_sender().clone();
         adjustment.connect_changed(move |_| {
-            schedule_viewport(&changed_sender, &changed_queued);
+            let _ = changed_input.send(ContentListMsg::ViewportSignal);
         });
         self.viewport_hooked = true;
+    }
+
+    fn schedule_viewport(&mut self, sender: &ComponentSender<Self>) {
+        if self.viewport_queued {
+            return;
+        }
+        self.viewport_queued = true;
+        let input = sender.input_sender().clone();
+        glib::idle_add_local_once(move || {
+            let _ = input.send(ContentListMsg::ViewportChanged);
+        });
     }
 
     fn refresh_visible(&mut self, sender: &ComponentSender<Self>) {
@@ -376,27 +419,21 @@ impl ContentList {
                 let source = self.source.clone();
                 let icons = Arc::clone(&self.icons);
                 let semaphore = Arc::clone(&self.icon_semaphore);
-                let sender = sender.clone();
-                let failed_url = url.clone();
-                relm4::spawn(async move {
+                sender.oneshot_command(async move {
                     let Ok(_permit) = semaphore.acquire_owned().await else {
-                        return;
+                        return ContentListCmd::IconLoaded {
+                            generation,
+                            index,
+                            url,
+                            icon: None,
+                        };
                     };
-                    match load_icon(&source, &icons, &url).await {
-                        Some(icon) => {
-                            let _ = sender.input_sender().send(ContentListMsg::IconLoaded {
-                                generation,
-                                index,
-                                icon,
-                            });
-                        }
-                        None => {
-                            let _ = sender.input_sender().send(ContentListMsg::IconFailed {
-                                generation,
-                                index,
-                                url: failed_url,
-                            });
-                        }
+                    let icon = load_icon(&source, &icons, &url).await;
+                    ContentListCmd::IconLoaded {
+                        generation,
+                        index,
+                        url,
+                        icon,
                     }
                 });
             }
@@ -420,18 +457,6 @@ impl ContentList {
     }
 }
 
-fn schedule_viewport(sender: &ComponentSender<ContentList>, queued: &Rc<Cell<bool>>) {
-    if queued.replace(true) {
-        return;
-    }
-    let sender = sender.clone();
-    let queued = Rc::clone(queued);
-    glib::idle_add_local_once(move || {
-        queued.set(false);
-        let _ = sender.input_sender().send(ContentListMsg::ViewportChanged);
-    });
-}
-
 fn find_list_box(widget: &gtk::Widget) -> Option<gtk::ListBox> {
     if let Some(list) = widget.downcast_ref::<gtk::ListBox>() {
         return Some(list.clone());
@@ -444,17 +469,6 @@ fn find_list_box(widget: &gtk::Widget) -> Option<gtk::ListBox> {
         child = widget.next_sibling();
     }
     None
-}
-
-fn title_markup(title: &str, suffix: Option<&str>) -> String {
-    let title = glib::markup_escape_text(title);
-    match suffix {
-        Some(suffix) => format!(
-            "{title} <span size=\"small\" alpha=\"60%\">{}</span>",
-            glib::markup_escape_text(suffix)
-        ),
-        None => title.into(),
-    }
 }
 
 /// 描述固定占一行：合并换行和连续空白，没有描述时用不换行空格占位，保持行高一致。
@@ -493,10 +507,18 @@ enum ContentRowOut {
     },
 }
 
+struct ContentRowInit {
+    entry: ContentListEntry,
+    activatable: bool,
+    show_toggle: bool,
+    toggle_enabled: bool,
+}
+
 struct ContentListRow {
     title: String,
+    title_suffix: String,
     description: String,
-    icon_view: OnlineIcon,
+    icon: Option<gdk::Texture>,
     /// 源条目的图标摘要；在线图标加载后不变，避免重扫时被误判为内容变化。
     source_icon_digest: u64,
     icon_url: Option<String>,
@@ -513,8 +535,9 @@ struct ContentListRow {
 impl ContentListRow {
     fn same_as(&self, entry: &ContentListEntry, activatable: bool) -> bool {
         let item = &entry.item;
-        self.title == title_markup(&item.title, item.title_suffix.as_deref())
-            && self.description == glib::markup_escape_text(&single_line(&item.description))
+        self.title == item.title
+            && self.title_suffix == item.title_suffix.as_deref().unwrap_or("")
+            && self.description == single_line(&item.description)
             && self.badges == item.badges
             && self.disabled == item.disabled
             && self.tooltip == item.tooltip
@@ -557,7 +580,7 @@ impl FactoryComponent for ContentBadge {
 
 #[relm4::factory(pub(crate))]
 impl FactoryComponent for ContentListRow {
-    type Init = (ContentListEntry, bool, bool);
+    type Init = ContentRowInit;
     type Input = ContentRowMsg;
     type Output = ContentRowOut;
     type CommandOutput = ();
@@ -570,8 +593,8 @@ impl FactoryComponent for ContentListRow {
             set_activatable: self.activatable,
             #[watch]
             set_focusable: self.activatable,
-            // 标题和描述在构造时已经转义，这里的标记只有额外的小字后缀。
-            set_use_markup: true,
+            // 用户输入与外部元数据都按纯文本显示。
+            set_use_markup: false,
             #[watch]
             set_title: &self.title,
             set_title_lines: 1,
@@ -582,10 +605,47 @@ impl FactoryComponent for ContentListRow {
             set_tooltip_text: self.tooltip.as_deref(),
 
             add_prefix = &gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
                 set_valign: gtk::Align::Center,
+                set_halign: gtk::Align::Center,
+                set_size_request: (40, 40),
 
-                #[local_ref]
-                icon_widget -> gtk::Box {},
+                adw::Clamp {
+                    set_maximum_size: 28,
+                    set_tightening_threshold: 28,
+                    set_halign: gtk::Align::Center,
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: self.icon.is_some(),
+
+                    gtk::Picture {
+                        set_content_fit: gtk::ContentFit::Contain,
+                        set_can_shrink: true,
+                        #[watch]
+                        set_paintable: self.icon.as_ref(),
+                    },
+                },
+
+                gtk::Image {
+                    set_icon_name: Some(self.icon_name),
+                    set_pixel_size: 28,
+                    set_valign: gtk::Align::Center,
+                    set_halign: gtk::Align::Center,
+                    set_size_request: (40, 40),
+                    add_css_class: "dim-label",
+                    #[watch]
+                    set_visible: self.icon.is_none(),
+                },
+            },
+
+            add_suffix = &gtk::Label {
+                #[watch]
+                set_label: &self.title_suffix,
+                #[watch]
+                set_visible: !self.title_suffix.is_empty(),
+                add_css_class: "caption",
+                add_css_class: "dim-label",
+                set_valign: gtk::Align::Center,
             },
 
             add_suffix = &gtk::Box {
@@ -607,14 +667,21 @@ impl FactoryComponent for ContentListRow {
             #[name(toggle_switch)]
             add_suffix = &gtk::Switch {
                 set_valign: gtk::Align::Center,
-                #[watch]
                 set_visible: self.show_toggle,
-                #[watch]
+                #[track = "self.disabled == toggle_switch.is_active()"]
+                #[block_signal(toggle_handler)]
                 set_active: !self.disabled,
                 #[watch]
                 set_sensitive: self.toggle_enabled,
                 #[watch]
                 set_tooltip_text: Some(self.toggle_tooltip()),
+
+                connect_active_notify[input = sender.input_sender().clone(), index] => move |switch| {
+                    let _ = input.send(ContentRowMsg::ActiveChanged {
+                        index: index.clone(),
+                        active: switch.is_active(),
+                    });
+                } @toggle_handler,
             },
 
             connect_activated[sender, index] => move |_| {
@@ -623,18 +690,18 @@ impl FactoryComponent for ContentListRow {
         }
     }
 
-    fn init_model(
-        (entry, activatable, show_toggle): Self::Init,
-        _index: &DynamicIndex,
-        _sender: FactorySender<Self>,
-    ) -> Self {
+    fn init_model(init: Self::Init, _index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
+        let ContentRowInit {
+            entry,
+            activatable,
+            show_toggle,
+            toggle_enabled,
+        } = init;
         let ContentListEntry {
             item,
             icon,
             icon_digest,
         } = entry;
-        let icon_view = OnlineIcon::new(40, 40, item.icon_name, 28);
-        icon_view.set_icon(icon.as_ref());
         let badges_widget = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let mut badge_rows = FactoryVecDeque::builder().launch(badges_widget).detach();
         {
@@ -644,9 +711,10 @@ impl FactoryComponent for ContentListRow {
             }
         }
         Self {
-            title: title_markup(&item.title, item.title_suffix.as_deref()),
-            description: glib::markup_escape_text(&single_line(&item.description)).into(),
-            icon_view,
+            title: item.title,
+            title_suffix: item.title_suffix.unwrap_or_default(),
+            description: single_line(&item.description),
+            icon,
             source_icon_digest: icon_digest,
             icon_url: item.icon_url,
             badges: item.badges,
@@ -655,7 +723,7 @@ impl FactoryComponent for ContentListRow {
             icon_name: item.icon_name,
             activatable,
             show_toggle,
-            toggle_enabled: true,
+            toggle_enabled,
             badge_rows,
         }
     }
@@ -667,23 +735,15 @@ impl FactoryComponent for ContentListRow {
         _returned_widget: &gtk::Widget,
         sender: FactorySender<Self>,
     ) -> Self::Widgets {
-        let icon_widget = self.icon_view.widget().clone();
         let badges_widget = self.badge_rows.widget();
         let widgets = view_output!();
-        let switch_index = index.clone();
-        widgets.toggle_switch.connect_active_notify(move |switch| {
-            let _ = sender.input_sender().send(ContentRowMsg::ActiveChanged {
-                index: switch_index.clone(),
-                active: switch.is_active(),
-            });
-        });
         widgets
     }
 
     fn update(&mut self, message: Self::Input, sender: FactorySender<Self>) {
         match message {
             ContentRowMsg::Icon { icon } => {
-                self.icon_view.set_icon(Some(&icon));
+                self.icon = Some(icon);
             }
             ContentRowMsg::ActiveChanged { index, active } => {
                 let disabled = !active;
@@ -720,14 +780,9 @@ mod tests {
     }
 
     #[test]
-    fn title_and_description_escape_plain_text() {
+    fn description_is_collapsed_to_one_line() {
         assert_eq!(
-            title_markup("A&B", Some("1<2")),
-            "A&amp;B <span size=\"small\" alpha=\"60%\">1&lt;2</span>"
-        );
-        assert_eq!(title_markup("Plain", None), "Plain");
-        assert_eq!(
-            glib::markup_escape_text(&single_line("第一行\n第二行  第三行")).as_str(),
+            single_line("第一行\n第二行  第三行"),
             "第一行 第二行 第三行"
         );
         assert_eq!(single_line("普通描述"), "普通描述");

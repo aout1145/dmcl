@@ -18,10 +18,16 @@ pub(crate) enum RootRowOut {
     Open(DynamicIndex),
 }
 
+/// 根目录行的消息。
+#[derive(Debug)]
+pub(crate) enum RootRowMsg {
+    SetOpen(bool),
+}
+
 #[relm4::factory(pub(super))]
 impl FactoryComponent for RootRow {
     type Init = (String, PathBuf);
-    type Input = ();
+    type Input = RootRowMsg;
     type Output = RootRowOut;
     type CommandOutput = ();
     type ParentWidget = gtk::Box;
@@ -37,7 +43,19 @@ impl FactoryComponent for RootRow {
                 add_css_class: "flat",
                 set_hexpand: true,
                 set_tooltip_text: Some("打开这个根目录的主页"),
-                connect_clicked[sender, index] => move |_| {
+                connect_clicked[sender, index] => move |button| {
+                    // 等这次点击完全结束再收菜单，避免 popover 消失后同一次点击漏到页面上。
+                    if let Some(popover) = button
+                        .ancestor(gtk::Popover::static_type())
+                        .and_downcast::<gtk::Popover>()
+                    {
+                        gtk::glib::idle_add_local_once(move || popover.popdown());
+                    } else if let Some(menu_button) = button
+                        .ancestor(gtk::MenuButton::static_type())
+                        .and_downcast::<gtk::MenuButton>()
+                    {
+                        gtk::glib::idle_add_local_once(move || menu_button.set_active(false));
+                    }
                     let _ = sender.output(RootRowOut::Open(index.clone()));
                 },
 
@@ -90,6 +108,12 @@ impl FactoryComponent for RootRow {
             name,
             path,
             open: false,
+        }
+    }
+
+    fn update(&mut self, message: Self::Input, _sender: FactorySender<Self>) {
+        match message {
+            RootRowMsg::SetOpen(open) => self.open = open,
         }
     }
 }

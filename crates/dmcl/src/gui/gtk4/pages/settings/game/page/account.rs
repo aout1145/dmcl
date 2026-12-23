@@ -1,128 +1,96 @@
 //! 账户分组：从全局账户表里选默认账户。
 
 use relm4::adw;
-use relm4::adw::prelude::*;
 use relm4::prelude::*;
 
 use crate::config::{AccountConfig, Config, LaunchConfig};
 use crate::gui::gtk4::pages::settings::common::{
-    ChoiceRow, ChoiceRowInit, ChoiceRowMsg, ChoiceRowOut, FixedRow, account_type_label,
-    account_username,
+    ChoiceRow, ChoiceRowInit, ChoiceRowMsg, ChoiceRowOut, account_type_label, account_username,
 };
 
-use super::super::{
-    ACCOUNT_NONE_INDEX, GameOptionField, GameOptionGroup, account_for_index, account_index_for,
-    account_label,
-};
-use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
+use super::super::{ACCOUNT_NONE_INDEX, account_for_index, account_index_for, account_label};
+use super::GameOptionsMsg;
 
 pub(super) struct AccountGroup {
-    pub(super) expander: adw::ExpanderRow,
-    inherit: FixedRow,
     rows: FactoryVecDeque<ChoiceRow>,
     accounts: Vec<(String, AccountConfig)>,
     /// 当前选中的账户下标；账户从 1 开始，0 表示还没有选中账户。
-    index: u32,
+    pub(super) index: u32,
 }
 
 impl AccountGroup {
-    pub(super) fn new(allow_inherit: bool, sender: &ComponentSender<GameOptionsPage>) -> Self {
-        let expander = adw::ExpanderRow::builder()
-            .title("账户")
-            .use_markup(false)
-            .show_enable_switch(false)
-            .build();
-        let inherit = FixedRow::builder("使用全局配置").build();
-        inherit.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::Inherit(GameOptionGroup::Account))
-        });
-        if allow_inherit {
-            expander.add_row(inherit.row());
-        }
-        let rows = FactoryVecDeque::builder().launch(expander.clone()).forward(
-            sender.input_sender(),
-            |out| match out {
+    pub(super) fn new(expander: &adw::ExpanderRow, input: &relm4::Sender<GameOptionsMsg>) -> Self {
+        let rows = FactoryVecDeque::builder()
+            .launch(expander.clone())
+            .forward(input, |out| match out {
                 ChoiceRowOut::Selected(index) => GameOptionsMsg::AccountSelected(index),
-            },
-        );
+            });
         Self {
-            expander,
-            inherit,
             rows,
             accounts: Vec::new(),
             index: ACCOUNT_NONE_INDEX,
         }
     }
-}
 
-/// 读取全局账户表，按当前配置定位选中项并重建选择行。
-pub(super) fn reload(group: &mut AccountGroup, config: &Config, launch: &LaunchConfig) {
-    group.accounts = config
-        .accounts
-        .iter()
-        .map(|(name, account)| (name.clone(), account.clone()))
-        .collect();
-    group.index = account_index_for(&group.accounts, &launch.account);
+    /// 读取全局账户表，按当前配置定位选中项并重建选择行。
+    pub(super) fn reload(&mut self, config: &Config, launch: &LaunchConfig) {
+        self.accounts = config
+            .accounts
+            .iter()
+            .map(|(name, account)| (name.clone(), account.clone()))
+            .collect();
+        self.index = account_index_for(&self.accounts, &launch.account);
 
-    let mut guard = group.rows.guard();
-    guard.clear();
-    for (offset, (_, account)) in group.accounts.iter().enumerate() {
-        let index = offset as u32 + 1;
-        let username = account_username(account);
-        guard.push_back(ChoiceRowInit {
-            index,
-            title: username.to_string(),
-            subtitle: account_type_label(account).to_string(),
-            detail: String::new(),
-            avatar: Some(account.clone()),
-            selected: false,
-        });
+        let mut guard = self.rows.guard();
+        guard.clear();
+        for (offset, (_, account)) in self.accounts.iter().enumerate() {
+            guard.push_back(ChoiceRowInit {
+                index: offset as u32 + 1,
+                title: account_username(account).to_string(),
+                subtitle: account_type_label(account).to_string(),
+                detail: String::new(),
+                avatar: Some(account.clone()),
+                selected: false,
+            });
+        }
     }
-}
 
-/// 同步对勾、继承状态与小字。
-pub(super) fn sync(group: &AccountGroup, view: GroupView<'_>) {
-    for index in 0..group.rows.len() {
-        group.rows.send(
-            index,
-            ChoiceRowMsg::SetSelected(!view.inherited && index as u32 + 1 == group.index),
-        );
+    /// 按当前配置重新定位选中下标（不改列表）。
+    pub(super) fn refresh_index(&mut self, launch: &LaunchConfig) {
+        self.index = account_index_for(&self.accounts, &launch.account);
     }
-    group.inherit.set_selected(view.inherited);
-    group
-        .expander
-        .set_subtitle(&view.subtitle(account_label_of(&group.accounts, &view.launch.account)));
-    group
-        .inherit
-        .set_subtitle(&account_label_of(&group.accounts, &view.global.account));
-}
 
-/// 选中账户：更新模型、标成覆盖并收起展开行。
-pub(super) fn selected(
-    page: &mut GameOptionsPage,
-    index: u32,
-    sender: &ComponentSender<GameOptionsPage>,
-) {
-    if index == ACCOUNT_NONE_INDEX || index as usize > page.account.accounts.len() {
-        return;
+    /// 同步对勾；`inherited` 为 true 时整列都不选中。
+    pub(super) fn sync(&self, inherited: bool) {
+        for position in 0..self.rows.len() {
+            self.rows.send(
+                position,
+                ChoiceRowMsg::SetSelected(!inherited && position as u32 + 1 == self.index),
+            );
+        }
     }
-    let inherited = page.inherited(GameOptionGroup::Account);
-    if index != page.account.index || inherited {
-        page.account.index = index;
-        page.launch.account = account_for_index(&page.account.accounts, index);
-        page.mark_override([GameOptionField::Account]);
-        page.schedule_flush(sender);
-    }
-    page.sync_ui();
-}
 
-fn account_label_of(accounts: &[(String, AccountConfig)], account: &Option<String>) -> String {
-    match account_index_for(accounts, account) {
-        ACCOUNT_NONE_INDEX => "未选择".to_string(),
-        index => accounts
-            .get((index - 1) as usize)
-            .map(|(name, account)| account_label(name, account))
-            .unwrap_or_else(|| "未选择".to_string()),
+    /// 选中账户：返回新的 `launch.account`；没有变化时返回 `None`。
+    pub(super) fn select(&mut self, index: u32, inherited: bool) -> Option<Option<String>> {
+        if index == ACCOUNT_NONE_INDEX || index as usize > self.accounts.len() {
+            return None;
+        }
+        if index == self.index && !inherited {
+            return None;
+        }
+        self.index = index;
+        Some(account_for_index(&self.accounts, index))
+    }
+
+    /// 某个账户配置在收起状态下的显示文字。
+    pub(super) fn label_of(&self, account: &Option<String>) -> String {
+        match account_index_for(&self.accounts, account) {
+            ACCOUNT_NONE_INDEX => "未选择".to_string(),
+            index => self
+                .accounts
+                .get((index - 1) as usize)
+                .map(|(name, account)| account_label(name, account))
+                .unwrap_or_else(|| "未选择".to_string()),
+        }
     }
 }

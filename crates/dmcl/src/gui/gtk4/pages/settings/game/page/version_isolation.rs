@@ -2,104 +2,146 @@
 
 use relm4::adw;
 use relm4::adw::prelude::*;
+use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::gui::gtk4::pages::settings::common::FixedRow;
+use crate::gui::gtk4::pages::settings::common::collapse_expander;
 
-use super::super::{GameOptionField, GameOptionGroup};
-use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
+use super::state::{group_subtitle, option_selected};
+
+/// 父组件推给版本隔离分组的只读快照。
+#[derive(Debug, Clone)]
+pub(super) struct VersionIsolationSync {
+    pub allow_inherit: bool,
+    pub inherited: bool,
+    pub value: bool,
+    pub global: bool,
+}
+
+#[derive(Debug)]
+pub(super) enum VersionIsolationMsg {
+    Sync(VersionIsolationSync),
+}
+
+#[derive(Debug)]
+pub(super) enum VersionIsolationOut {
+    Inherit,
+    Select(bool),
+}
 
 pub(super) struct VersionIsolationGroup {
-    pub(super) expander: adw::ExpanderRow,
-    inherit: FixedRow,
-    on: FixedRow,
-    off: FixedRow,
+    allow_inherit: bool,
+    inherited: bool,
+    value: bool,
+    global: bool,
 }
 
 impl VersionIsolationGroup {
-    pub(super) fn new(allow_inherit: bool, sender: &ComponentSender<GameOptionsPage>) -> Self {
-        let expander = adw::ExpanderRow::builder()
-            .title("版本隔离")
-            .use_markup(false)
-            .show_enable_switch(false)
-            .build();
-        let inherit = FixedRow::builder("使用全局配置").build();
-        inherit.row().connect_activated({
-            let sender = sender.clone();
-            move |_| {
-                notify(
-                    &sender,
-                    GameOptionsMsg::Inherit(GameOptionGroup::VersionIsolation),
-                )
-            }
-        });
-        if allow_inherit {
-            expander.add_row(inherit.row());
-        }
-        let on = FixedRow::builder("开启").build();
-        on.set_subtitle("每个版本使用独立的游戏目录");
-        on.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::VersionIsolationSelected(1))
-        });
-        let off = FixedRow::builder("关闭").build();
-        off.set_subtitle("共用 Minecraft 根目录");
-        off.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::VersionIsolationSelected(2))
-        });
-        expander.add_row(on.row());
-        expander.add_row(off.row());
-
+    fn from_sync(sync: VersionIsolationSync) -> Self {
         Self {
-            expander,
-            inherit,
-            on,
-            off,
+            allow_inherit: sync.allow_inherit,
+            inherited: sync.inherited,
+            value: sync.value,
+            global: sync.global,
         }
+    }
+
+    fn subtitle(&self) -> String {
+        group_subtitle(self.inherited, isolation_label(self.value))
+    }
+
+    fn selected(&self, value: bool) -> bool {
+        option_selected(self.inherited, self.value == value)
     }
 }
 
-/// 同步对勾、继承状态与小字。
-pub(super) fn sync(group: &VersionIsolationGroup, view: GroupView<'_>) {
-    group.inherit.set_selected(view.inherited);
-    group
-        .on
-        .set_selected(!view.inherited && view.launch.version_isolation);
-    group
-        .off
-        .set_selected(!view.inherited && !view.launch.version_isolation);
-    group
-        .expander
-        .set_subtitle(&view.subtitle(isolation_label(view.launch.version_isolation)));
-    if view.allow_inherit {
-        group
-            .inherit
-            .set_subtitle(&isolation_label(view.global.version_isolation));
-    }
-}
+#[relm4::component(pub(super))]
+impl SimpleComponent for VersionIsolationGroup {
+    type Init = VersionIsolationSync;
+    type Input = VersionIsolationMsg;
+    type Output = VersionIsolationOut;
 
-/// 选中开启 / 关闭；0 表示恢复继承。
-pub(super) fn selected(
-    page: &mut GameOptionsPage,
-    index: u32,
-    sender: &ComponentSender<GameOptionsPage>,
-) {
-    match index {
-        0 => page.inherit_group(GameOptionGroup::VersionIsolation, sender),
-        1 | 2 => {
-            let value = index == 1;
-            if value == page.launch.version_isolation
-                && !page.inherited(GameOptionGroup::VersionIsolation)
-            {
-                return;
-            }
-            page.launch.version_isolation = value;
-            page.mark_override([GameOptionField::VersionIsolation]);
-            page.sync_ui();
-            page.schedule_flush(sender);
+    view! {
+        adw::ExpanderRow {
+            set_title: "版本隔离",
+            set_use_markup: false,
+            set_show_enable_switch: false,
+            #[watch]
+            set_subtitle: &model.subtitle(),
+
+            add_row = &adw::ActionRow {
+                set_title: "使用全局配置",
+                set_use_markup: false,
+                set_activatable: true,
+                #[watch]
+                set_visible: model.allow_inherit,
+                #[watch]
+                set_subtitle: &isolation_label(model.global),
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.inherited,
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(VersionIsolationOut::Inherit);
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "开启",
+                set_subtitle: "每个版本使用独立的游戏目录",
+                set_use_markup: false,
+                set_activatable: true,
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.selected(true),
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(VersionIsolationOut::Select(true));
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "关闭",
+                set_subtitle: "共用 Minecraft 根目录",
+                set_use_markup: false,
+                set_activatable: true,
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.selected(false),
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(VersionIsolationOut::Select(false));
+                },
+            },
         }
-        _ => {}
+    }
+
+    fn init(
+        init: Self::Init,
+        _root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let model = Self::from_sync(init);
+        let widgets = view_output!();
+        ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, message: Self::Input, _sender: ComponentSender<Self>) {
+        match message {
+            VersionIsolationMsg::Sync(sync) => *self = Self::from_sync(sync),
+        }
     }
 }
 

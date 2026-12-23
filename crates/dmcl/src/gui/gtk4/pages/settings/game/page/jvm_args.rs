@@ -1,157 +1,207 @@
 //! JVM 参数分组：使用默认参数，或用自定义参数取代。
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use relm4::adw;
 use relm4::adw::prelude::*;
+use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::config::LaunchConfig;
-use crate::gui::gtk4::pages::settings::common::FixedRow;
+use crate::gui::gtk4::pages::settings::common::collapse_expander;
 
-use super::super::{GameOptionField, GameOptionGroup};
-use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
+use super::state::{group_subtitle, option_selected};
+
+#[derive(Debug, Clone)]
+pub(super) struct JvmArgsSync {
+    pub allow_inherit: bool,
+    pub inherited: bool,
+    pub value: Option<String>,
+    pub global: Option<String>,
+}
+
+#[derive(Debug)]
+pub(super) enum JvmArgsMsg {
+    Sync(JvmArgsSync),
+    DefaultSelected,
+    CustomSelected,
+    Changed(String),
+}
+
+#[derive(Debug)]
+pub(super) enum JvmArgsOut {
+    Inherit,
+    ModeSelected(bool),
+    Changed(String),
+}
 
 pub(super) struct JvmArgsGroup {
-    pub(super) expander: adw::ExpanderRow,
-    inherit: FixedRow,
-    default: FixedRow,
-    custom: FixedRow,
-    entry: adw::EntryRow,
-    /// 同步控件时临时屏蔽信号。
-    syncing: Rc<Cell<bool>>,
+    allow_inherit: bool,
+    inherited: bool,
+    value: Option<String>,
+    global: Option<String>,
+    /// 点击「自定义」后的一次性聚焦请求；聚焦不是 view! 能表达的属性，在 `post_view` 消费。
+    focus_request: bool,
 }
 
 impl JvmArgsGroup {
-    pub(super) fn new(allow_inherit: bool, sender: &ComponentSender<GameOptionsPage>) -> Self {
-        let syncing = Rc::new(Cell::new(false));
-        let expander = adw::ExpanderRow::builder()
-            .title("JVM 参数")
-            .use_markup(false)
-            .show_enable_switch(false)
-            .build();
-        let inherit = FixedRow::builder("使用全局配置").build();
-        inherit.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::Inherit(GameOptionGroup::JvmArgs))
-        });
-        if allow_inherit {
-            expander.add_row(inherit.row());
+    fn from_sync(sync: JvmArgsSync) -> Self {
+        Self {
+            allow_inherit: sync.allow_inherit,
+            inherited: sync.inherited,
+            value: sync.value,
+            global: sync.global,
+            focus_request: false,
         }
+    }
 
-        let default = FixedRow::builder("默认").build();
-        default.set_subtitle("使用默认 JVM 参数");
-        default.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::JvmArgsModeSelected(0))
-        });
-        let custom = FixedRow::builder("自定义").keep_open().build();
-        custom.set_subtitle("使用自定义的附加参数");
-        custom.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::JvmArgsModeSelected(1))
-        });
-        let entry = adw::EntryRow::builder().title("附加参数").build();
-        entry.connect_changed({
-            let sender = sender.clone();
-            let syncing = Rc::clone(&syncing);
-            move |entry| {
-                if syncing.get() {
+    fn custom(&self) -> bool {
+        self.value.is_some()
+    }
+
+    fn text(&self) -> &str {
+        self.value.as_deref().unwrap_or_default()
+    }
+
+    fn subtitle(&self) -> String {
+        group_subtitle(self.inherited, jvm_args_label(self.value.as_deref()))
+    }
+
+    fn default_selected(&self) -> bool {
+        option_selected(self.inherited, !self.custom())
+    }
+
+    fn custom_selected(&self) -> bool {
+        option_selected(self.inherited, self.custom())
+    }
+}
+
+#[relm4::component(pub(super))]
+impl SimpleComponent for JvmArgsGroup {
+    type Init = JvmArgsSync;
+    type Input = JvmArgsMsg;
+    type Output = JvmArgsOut;
+
+    view! {
+        adw::ExpanderRow {
+            set_title: "JVM 参数",
+            set_use_markup: false,
+            set_show_enable_switch: false,
+            #[watch]
+            set_subtitle: &model.subtitle(),
+
+            add_row = &adw::ActionRow {
+                set_title: "使用全局配置",
+                set_use_markup: false,
+                set_activatable: true,
+                #[watch]
+                set_visible: model.allow_inherit,
+                #[watch]
+                set_subtitle: &jvm_args_label(model.global.as_deref()),
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.inherited,
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(JvmArgsOut::Inherit);
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "默认",
+                set_subtitle: "使用默认 JVM 参数",
+                set_use_markup: false,
+                set_activatable: true,
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.default_selected(),
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    sender.input(JvmArgsMsg::DefaultSelected);
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "自定义",
+                set_subtitle: "使用自定义的附加参数",
+                set_use_markup: false,
+                set_activatable: true,
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.custom_selected(),
+                },
+                connect_activated[sender] => move |_| {
+                    sender.input(JvmArgsMsg::CustomSelected);
+                },
+            },
+
+            #[name(jvm_args_entry)]
+            add_row = &adw::EntryRow {
+                set_title: "附加参数",
+                #[watch]
+                set_visible: model.custom(),
+                #[watch]
+                set_sensitive: !model.inherited,
+                #[track = "model.text() != jvm_args_entry.text().as_str()"]
+                #[block_signal(entry_handler)]
+                set_text: model.text(),
+                connect_changed[sender] => move |entry| {
+                    sender.input(JvmArgsMsg::Changed(entry.text().to_string()));
+                } @entry_handler,
+            },
+        }
+    }
+
+    fn init(
+        init: Self::Init,
+        _root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let model = Self::from_sync(init);
+        let widgets = view_output!();
+        ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+        self.focus_request = false;
+        match message {
+            JvmArgsMsg::Sync(sync) => *self = Self::from_sync(sync),
+            JvmArgsMsg::DefaultSelected => {
+                let _ = sender.output(JvmArgsOut::ModeSelected(false));
+            }
+            JvmArgsMsg::CustomSelected => {
+                let value = self.text().to_string();
+                self.value = Some(value);
+                self.focus_request = true;
+                let _ = sender.output(JvmArgsOut::ModeSelected(true));
+            }
+            JvmArgsMsg::Changed(value) => {
+                if self.value.as_deref() == Some(value.as_str()) {
                     return;
                 }
-                notify(
-                    &sender,
-                    GameOptionsMsg::JvmArgsChanged(entry.text().to_string()),
-                );
+                self.value = Some(value.clone());
+                let _ = sender.output(JvmArgsOut::Changed(value));
             }
-        });
-        expander.add_row(default.row());
-        expander.add_row(custom.row());
-        expander.add_row(&entry);
+        }
+    }
 
-        Self {
-            expander,
-            inherit,
-            default,
-            custom,
-            entry,
-            syncing,
+    fn post_view() {
+        if model.focus_request && !widgets.jvm_args_entry.has_focus() {
+            widgets.jvm_args_entry.grab_focus();
         }
     }
 }
 
-/// 同步模式对勾、输入框、继承状态与小字。
-pub(super) fn sync(group: &JvmArgsGroup, view: GroupView<'_>) {
-    let custom = view.launch.additional_jvm.is_some();
-    group.inherit.set_selected(view.inherited);
-    group.default.set_selected(!view.inherited && !custom);
-    group.custom.set_selected(!view.inherited && custom);
-    group
-        .expander
-        .set_subtitle(&view.subtitle(jvm_args_label(view.launch)));
-    if view.allow_inherit {
-        group.inherit.set_subtitle(&jvm_args_label(view.global));
-    }
-
-    group.entry.set_visible(custom);
-    group.syncing.set(true);
-    let text = view.launch.additional_jvm.as_deref().unwrap_or_default();
-    if group.entry.text() != text {
-        group.entry.set_text(text);
-    }
-    group.syncing.set(false);
-}
-
-/// 选中默认 / 自定义；0 表示默认，1 表示自定义。
-pub(super) fn mode_selected(
-    page: &mut GameOptionsPage,
-    index: u32,
-    sender: &ComponentSender<GameOptionsPage>,
-) {
-    match index {
-        0 => {
-            if page.launch.additional_jvm.is_none() && !page.inherited(GameOptionGroup::JvmArgs) {
-                return;
-            }
-            page.launch.additional_jvm = None;
-            page.mark_override([GameOptionField::AdditionalJvm]);
-            page.sync_ui();
-            page.schedule_flush(sender);
-        }
-        1 => {
-            if page.launch.additional_jvm.is_some() && !page.inherited(GameOptionGroup::JvmArgs) {
-                page.jvm_args.entry.grab_focus();
-                return;
-            }
-            let value = page.launch.additional_jvm.clone().unwrap_or_default();
-            page.launch.additional_jvm = Some(value);
-            page.mark_override([GameOptionField::AdditionalJvm]);
-            page.sync_ui();
-            page.jvm_args.entry.grab_focus();
-            page.schedule_flush(sender);
-        }
-        _ => {}
-    }
-}
-
-/// 自定义参数文本变了：写进配置并安排写回。
-pub(super) fn changed(
-    page: &mut GameOptionsPage,
-    value: String,
-    sender: &ComponentSender<GameOptionsPage>,
-) {
-    if page.launch.additional_jvm.as_deref() == Some(value.as_str()) {
-        return;
-    }
-    page.launch.additional_jvm = Some(value);
-    page.mark_override([GameOptionField::AdditionalJvm]);
-    sync(&page.jvm_args, page.view(GameOptionGroup::JvmArgs));
-    page.schedule_flush(sender);
-}
-
-fn jvm_args_label(launch: &LaunchConfig) -> String {
-    match launch.additional_jvm.as_deref() {
+fn jvm_args_label(args: Option<&str>) -> String {
+    match args {
         None => "默认".to_string(),
         Some(args) if args.trim().is_empty() => "自定义（未填写）".to_string(),
         Some(args) => args.to_string(),

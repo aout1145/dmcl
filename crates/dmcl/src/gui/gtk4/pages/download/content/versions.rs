@@ -10,7 +10,10 @@ use relm4::prelude::*;
 
 use dmcl_content::{ProjectRef, Providers, VersionFilter, VersionSummary};
 
-use super::detail::{VersionSection, download_row};
+use super::detail::{
+    VersionSection, channel_icon_class, channel_letter, download_title_markup, is_downloadable,
+    published_label,
+};
 use super::resolve::{recommend, sort_game_versions};
 
 /// 推荐区只需要每个渠道的最新版，不必拉取项目全部历史版本。
@@ -27,9 +30,33 @@ pub(crate) struct VersionBrowserInit {
 #[derive(Debug)]
 pub(crate) enum VersionBrowserMsg {
     Fetch,
+    Chosen(Box<VersionSummary>),
+}
+
+#[derive(Debug)]
+pub(crate) enum VersionBrowserCmd {
     Loaded(Result<Vec<String>, String>),
     RecommendationsLoaded(Result<Vec<VersionSummary>, String>),
-    Chosen(Box<VersionSummary>),
+}
+
+#[derive(Debug)]
+enum FetchState {
+    Loading,
+    Done,
+    Failed(String),
+}
+
+impl FetchState {
+    fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading)
+    }
+
+    fn error(&self) -> Option<&str> {
+        match self {
+            Self::Failed(err) => Some(err),
+            Self::Loading | Self::Done => None,
+        }
+    }
 }
 
 pub(crate) struct VersionBrowser {
@@ -38,27 +65,24 @@ pub(crate) struct VersionBrowser {
     game_version: Option<String>,
     loader: Option<String>,
     recommendations_enabled: bool,
-    versions_loading: bool,
-    recommendations_loading: bool,
     fetch_started: bool,
-    versions_error: Option<String>,
-    recommendations_error: Option<String>,
-    recommendations_group: adw::PreferencesGroup,
-    recommendation_rows: Vec<adw::ActionRow>,
+    versions: FetchState,
+    recommendations: FetchState,
+    recommendations_rows: FactoryVecDeque<RecommendationRow>,
     sections: FactoryVecDeque<VersionSection>,
 }
 
 impl VersionBrowser {
     fn has_content(&self) -> bool {
-        !self.recommendation_rows.is_empty() || !self.sections.is_empty()
+        !self.recommendations_rows.is_empty() || !self.sections.is_empty()
     }
 
     fn stack_page(&self) -> &'static str {
-        if self.versions_loading || self.recommendations_loading {
+        if self.versions.is_loading() || self.recommendations.is_loading() {
             "loading"
         } else if self.has_content() {
             "content"
-        } else if self.versions_error.is_some() || self.recommendations_error.is_some() {
+        } else if self.versions.error().is_some() || self.recommendations.error().is_some() {
             "failed"
         } else {
             "empty"
@@ -66,14 +90,20 @@ impl VersionBrowser {
     }
 
     fn error_text(&self) -> Option<String> {
-        match (&self.versions_error, &self.recommendations_error) {
+        match (self.versions.error(), self.recommendations.error()) {
             (Some(versions), Some(recommendations)) => {
                 Some(format!("{versions}\n{recommendations}"))
             }
-            (Some(versions), None) => Some(versions.clone()),
-            (None, Some(recommendations)) => Some(recommendations.clone()),
+            (Some(versions), None) => Some(versions.to_string()),
+            (None, Some(recommendations)) => Some(recommendations.to_string()),
             (None, None) => None,
         }
+    }
+
+    /// `AdwStatusPage` 的描述按 Pango 标记解析，错误文本必须先转义。
+    fn error_markup(&self) -> Option<String> {
+        self.error_text()
+            .map(|text| glib::markup_escape_text(&text).to_string())
     }
 
     fn partial_error(&self) -> Option<String> {
@@ -82,10 +112,11 @@ impl VersionBrowser {
 }
 
 #[relm4::component(pub(crate))]
-impl SimpleComponent for VersionBrowser {
+impl Component for VersionBrowser {
     type Init = VersionBrowserInit;
     type Input = VersionBrowserMsg;
     type Output = Box<VersionSummary>;
+    type CommandOutput = VersionBrowserCmd;
 
     view! {
         gtk::Stack {
@@ -113,7 +144,7 @@ impl SimpleComponent for VersionBrowser {
                 set_icon_name: Some("dialog-error-symbolic"),
                 set_title: "获取详情失败",
                 #[watch]
-                set_description: model.error_text().as_deref(),
+                set_description: model.error_markup().as_deref(),
             },
 
             add_named[Some("empty")] = &gtk::Label {
@@ -128,7 +159,7 @@ impl SimpleComponent for VersionBrowser {
                 gtk::Box {
                     set_orientation: gtk::Orientation::Vertical,
                     #[watch]
-                    set_visible: !model.recommendation_rows.is_empty(),
+                    set_visible: !model.recommendations_rows.is_empty(),
 
                     #[local_ref]
                     recommendations_group -> adw::PreferencesGroup {},
@@ -137,6 +168,7 @@ impl SimpleComponent for VersionBrowser {
                 gtk::Label {
                     set_xalign: 0.0,
                     set_wrap: true,
+                    set_use_markup: false,
                     add_css_class: "caption",
                     add_css_class: "error",
                     #[watch]
@@ -172,6 +204,9 @@ impl SimpleComponent for VersionBrowser {
             recommendations_enabled,
         } = init;
         let recommendations_group = adw::PreferencesGroup::builder().title("推荐").build();
+        let recommendations_rows = FactoryVecDeque::builder()
+            .launch(recommendations_group.clone())
+            .forward(sender.input_sender(), VersionBrowserMsg::Chosen);
         let sections = FactoryVecDeque::builder()
             .launch(gtk::ListBox::new())
             .forward(sender.input_sender(), VersionBrowserMsg::Chosen);
@@ -181,129 +216,194 @@ impl SimpleComponent for VersionBrowser {
             game_version,
             loader,
             recommendations_enabled,
-            versions_loading: true,
-            recommendations_loading: false,
             fetch_started: false,
-            versions_error: None,
-            recommendations_error: None,
-            recommendations_group,
-            recommendation_rows: Vec::new(),
+            versions: FetchState::Loading,
+            recommendations: if recommendations_enabled {
+                FetchState::Loading
+            } else {
+                FetchState::Done
+            },
+            recommendations_rows,
             sections,
         };
-        let recommendations_group = model.recommendations_group.clone();
-        let sections_list = model.sections.widget();
+        let sections_list = model.sections.widget().clone();
         let widgets = view_output!();
 
+        let input = sender.input_sender().clone();
         root.connect_map(move |_| {
-            let _ = sender.input_sender().send(VersionBrowserMsg::Fetch);
+            let _ = input.send(VersionBrowserMsg::Fetch);
         });
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
         match message {
             VersionBrowserMsg::Fetch => {
                 if self.fetch_started {
                     return;
                 }
                 self.fetch_started = true;
-                self.versions_loading = true;
-                self.recommendations_loading = self.recommendations_enabled;
-                self.versions_error = None;
-                self.recommendations_error = None;
+                self.versions = FetchState::Loading;
+                self.recommendations = if self.recommendations_enabled {
+                    FetchState::Loading
+                } else {
+                    FetchState::Done
+                };
 
                 let providers = Arc::clone(&self.providers);
                 let project = self.project.clone();
-                let sender_versions = sender.clone();
-                relm4::spawn(async move {
+                sender.oneshot_command(async move {
                     let result = providers
                         .game_versions(&project)
                         .await
                         .map_err(|err| format!("{err:#}"));
-                    let _ = sender_versions
-                        .input_sender()
-                        .send(VersionBrowserMsg::Loaded(result));
+                    VersionBrowserCmd::Loaded(result)
                 });
 
-                if self.recommendations_enabled {
-                    let Some(game_version) = self.game_version.clone() else {
-                        return;
-                    };
-                    let loader = self.loader.clone();
-                    let providers = Arc::clone(&self.providers);
-                    let project = self.project.clone();
-                    relm4::spawn(async move {
-                        let result = providers
-                            .versions(
-                                &project,
-                                &VersionFilter {
-                                    game_version: Some(game_version),
-                                    loader,
-                                    channel: None,
-                                    limit: RECOMMENDATION_FETCH_LIMIT,
-                                },
-                            )
-                            .await
-                            .map_err(|err| format!("{err:#}"));
-                        let _ = sender
-                            .input_sender()
-                            .send(VersionBrowserMsg::RecommendationsLoaded(result));
-                    });
+                if !self.recommendations_enabled {
+                    return;
                 }
-            }
-            VersionBrowserMsg::Loaded(result) => {
-                self.versions_loading = false;
-                match result {
-                    Ok(versions) => {
-                        self.versions_error = None;
-                        let ordered = sort_game_versions(versions, self.game_version.as_deref());
-                        let mut guard = self.sections.guard();
-                        guard.clear();
-                        for game_version in ordered {
-                            guard.push_back((
-                                game_version,
-                                self.project.clone(),
-                                Arc::clone(&self.providers),
-                            ));
-                        }
-                    }
-                    Err(err) => {
-                        self.versions_error = Some(glib::markup_escape_text(&err).to_string());
-                        self.sections.guard().clear();
-                    }
-                }
-            }
-            VersionBrowserMsg::RecommendationsLoaded(result) => {
-                self.recommendations_loading = false;
-                match result {
-                    Ok(versions) => {
-                        self.recommendations_error = None;
-                        let picked = recommend(
-                            &versions,
-                            self.game_version.as_deref(),
-                            self.loader.as_deref(),
-                        );
-                        for row in self.recommendation_rows.drain(..) {
-                            self.recommendations_group.remove(&row);
-                        }
-                        let input = sender.input_sender().clone();
-                        for version in picked {
-                            let input = input.clone();
-                            let row = download_row(version.clone(), move |version| {
-                                let _ = input.send(VersionBrowserMsg::Chosen(Box::new(version)));
-                            });
-                            self.recommendations_group.add(&row);
-                            self.recommendation_rows.push(row);
-                        }
-                    }
-                    Err(err) => {
-                        self.recommendations_error =
-                            Some(glib::markup_escape_text(&err).to_string());
-                    }
-                }
+                let Some(game_version) = self.game_version.clone() else {
+                    self.recommendations = FetchState::Done;
+                    return;
+                };
+                let loader = self.loader.clone();
+                let providers = Arc::clone(&self.providers);
+                let project = self.project.clone();
+                sender.oneshot_command(async move {
+                    let result = providers
+                        .versions(
+                            &project,
+                            &VersionFilter {
+                                game_version: Some(game_version),
+                                loader,
+                                channel: None,
+                                limit: RECOMMENDATION_FETCH_LIMIT,
+                            },
+                        )
+                        .await
+                        .map_err(|err| format!("{err:#}"));
+                    VersionBrowserCmd::RecommendationsLoaded(result)
+                });
             }
             VersionBrowserMsg::Chosen(version) => {
                 let _ = sender.output(version);
+            }
+        }
+    }
+
+    fn update_cmd(
+        &mut self,
+        message: Self::CommandOutput,
+        _sender: ComponentSender<Self>,
+        _root: &Self::Root,
+    ) {
+        match message {
+            VersionBrowserCmd::Loaded(result) => match result {
+                Ok(versions) => {
+                    self.versions = FetchState::Done;
+                    let ordered = sort_game_versions(versions, self.game_version.as_deref());
+                    let mut guard = self.sections.guard();
+                    guard.clear();
+                    for game_version in ordered {
+                        guard.push_back((
+                            game_version,
+                            self.project.clone(),
+                            Arc::clone(&self.providers),
+                        ));
+                    }
+                }
+                Err(err) => {
+                    self.versions = FetchState::Failed(err);
+                    self.sections.guard().clear();
+                }
+            },
+            VersionBrowserCmd::RecommendationsLoaded(result) => match result {
+                Ok(versions) => {
+                    self.recommendations = FetchState::Done;
+                    let picked: Vec<VersionSummary> = recommend(
+                        &versions,
+                        self.game_version.as_deref(),
+                        self.loader.as_deref(),
+                    )
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                    let mut guard = self.recommendations_rows.guard();
+                    guard.clear();
+                    for version in picked {
+                        guard.push_back(RecommendationRowInit { version });
+                    }
+                }
+                Err(err) => {
+                    self.recommendations = FetchState::Failed(err);
+                    self.recommendations_rows.guard().clear();
+                }
+            },
+        }
+    }
+}
+
+struct RecommendationRowInit {
+    version: VersionSummary,
+}
+
+struct RecommendationRow {
+    version: VersionSummary,
+    downloadable: bool,
+}
+
+#[derive(Debug)]
+enum RecommendationRowMsg {
+    Chosen,
+}
+
+#[relm4::factory(pub(super))]
+impl FactoryComponent for RecommendationRow {
+    type Init = RecommendationRowInit;
+    type Input = RecommendationRowMsg;
+    type Output = Box<VersionSummary>;
+    type CommandOutput = ();
+    type ParentWidget = adw::PreferencesGroup;
+    type Index = DynamicIndex;
+
+    view! {
+        adw::ActionRow {
+            set_use_markup: true,
+            set_activatable: self.downloadable,
+            set_sensitive: self.downloadable,
+            set_title: &download_title_markup(&self.version, self.downloadable),
+            set_title_lines: 1,
+            set_subtitle: &published_label(&self.version),
+            set_subtitle_lines: 1,
+
+            add_prefix = &gtk::Label {
+                set_label: channel_letter(self.version.channel),
+                set_halign: gtk::Align::Center,
+                set_valign: gtk::Align::Center,
+                set_width_request: 24,
+                set_height_request: 24,
+                add_css_class: "dmcl-channel-icon",
+                add_css_class: channel_icon_class(self.version.channel),
+            },
+
+            connect_activated[sender] => move |_| {
+                sender.input(RecommendationRowMsg::Chosen);
+            },
+        }
+    }
+
+    fn init_model(init: Self::Init, _index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
+        Self {
+            downloadable: is_downloadable(&init.version),
+            version: init.version,
+        }
+    }
+
+    fn update(&mut self, message: Self::Input, sender: FactorySender<Self>) {
+        match message {
+            RecommendationRowMsg::Chosen => {
+                let _ = sender.output(Box::new(self.version.clone()));
             }
         }
     }

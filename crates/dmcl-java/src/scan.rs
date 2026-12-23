@@ -12,9 +12,31 @@ use crate::option::{JavaDetails, JavaOption};
 ///
 /// **只返回结果，不写配置**；扫不到或全部探测失败时返回空列表。
 pub async fn find_java(roots: &[impl AsRef<Path>]) -> Vec<JavaDetails> {
+    let roots: Vec<PathBuf> = roots
+        .iter()
+        .map(|root| root.as_ref().to_path_buf())
+        .collect();
+    // 目录遍历、stat 与 canonicalize 是同步阻塞操作，放到阻塞线程池，别占住 tokio worker。
+    let candidates = tokio::task::spawn_blocking(move || scan_candidates(&roots))
+        .await
+        .unwrap_or_default();
+
+    let mut found = Vec::new();
+    for path in candidates {
+        // 跳过探测失败或版本不可用的文件：一个野文件不该让整次搜索失败
+        let Ok(java) = JavaDetails::probe(path).await else {
+            continue;
+        };
+        if java.is_usable() {
+            found.push(java);
+        }
+    }
+    found
+}
+
+fn scan_candidates(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots_to_scan: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     for root in roots {
-        let root = root.as_ref();
         let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         roots_to_scan
             .entry(key)
@@ -40,18 +62,7 @@ pub async fn find_java(roots: &[impl AsRef<Path>]) -> Vec<JavaDetails> {
                 .or_insert_with(|| entry.path().to_path_buf());
         }
     }
-
-    let mut found = Vec::new();
-    for path in candidates.values() {
-        // 跳过探测失败或版本不可用的文件：一个野文件不该让整次搜索失败
-        let Ok(java) = JavaDetails::probe(path.clone()).await else {
-            continue;
-        };
-        if java.is_usable() {
-            found.push(java);
-        }
-    }
-    found
+    candidates.into_values().collect()
 }
 
 /// 从候选里挑最合适的 Java。

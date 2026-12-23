@@ -1,7 +1,7 @@
 //! 展开行里的 Java 选项列表。
 //!
 //! 游戏设置和下载设置都按全局 Java 表的顺序列出 Java。条目构造、下标与 [`JavaChoice`]
-//! 的映射、探测调度和结果回填放在这里，保证两处显示同样的标题、路径和右侧信息。
+//! 的映射、探测目标选择与结果回填放在这里，保证两处显示同样的标题、路径和右侧信息。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -78,8 +78,8 @@ impl JavaChoices {
             .map(|entry| entry.java.path.clone())
             .collect();
         self.cache.retain(&paths);
-        self.probing
-            .retain(|path| paths.iter().any(|candidate| absolute(candidate) == *path));
+        let live: HashSet<PathBuf> = paths.iter().map(absolute).collect();
+        self.probing.retain(|path| live.contains(path));
         self.rebuild_rows(auto_subtitle);
     }
 
@@ -135,53 +135,33 @@ impl JavaChoices {
         }
     }
 
-    /// 探测还没缓存、也还没在探测中的 Java；只在页面可见时调用。
-    pub(crate) fn probe_missing<M: Send + 'static>(
-        &mut self,
-        input: &relm4::Sender<M>,
-        message: fn(PathBuf, Result<JavaDetails, String>) -> M,
-    ) {
-        if !self.visible {
-            return;
-        }
-        let missing: Vec<PathBuf> = self
-            .javas
-            .iter()
-            .filter(|entry| entry.details.is_none())
-            .map(|entry| absolute(&entry.java.path))
-            .filter(|path| !self.probing.contains(path))
-            .collect();
-
-        for path in missing {
-            self.probing.insert(path.clone());
-            spawn_probe(path, input.clone(), message);
-        }
+    /// 取出还没缓存、也还没在探测中的 Java 绝对目录，并记入在途集合。
+    ///
+    /// 只在页面可见时返回路径；探测本身由页面通过后台命令执行，结束后再走
+    /// [`Self::apply_probe`]。
+    pub(crate) fn probe_missing(&mut self) -> Vec<PathBuf> {
+        pending_probe_paths(&self.javas, &mut self.probing, self.visible)
     }
 
     /// 记录一次探测结果：成功时写缓存并刷新对应选项，失败时允许以后重试。
     pub(crate) fn apply_probe(&mut self, path: &Path, result: Result<JavaDetails, String>) {
-        self.probing.remove(path);
+        self.probing.remove(&absolute(path));
         let Ok(details) = result else {
             return;
         };
         self.cache.insert(path.to_path_buf(), details.clone());
-        let Some(position) = self
-            .javas
-            .iter()
-            .position(|entry| absolute(&entry.java.path) == absolute(path))
-        else {
-            return;
-        };
-        self.javas[position].details = Some(details);
-        let init = row_init(position as u32 + 1, &self.javas[position]);
-        self.rows.send(
-            position + 1,
-            ChoiceRowMsg::SetInfo {
-                title: init.title,
-                subtitle: init.subtitle,
-                detail: init.detail,
-            },
-        );
+        let updated = apply_details(&mut self.javas, path, &details);
+        for position in updated {
+            let init = row_init(position as u32 + 1, &self.javas[position]);
+            self.rows.send(
+                position + 1,
+                ChoiceRowMsg::SetInfo {
+                    title: init.title,
+                    subtitle: init.subtitle,
+                    detail: init.detail,
+                },
+            );
+        }
     }
 
     fn rebuild_rows(&mut self, auto_subtitle: &str) {
@@ -201,26 +181,38 @@ impl JavaChoices {
     }
 }
 
-/// 在后台探测一个 Java，结束后把结果发回页面。
-fn spawn_probe<M: Send + 'static>(
-    path: PathBuf,
-    input: relm4::Sender<M>,
-    message: fn(PathBuf, Result<JavaDetails, String>) -> M,
-) {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    relm4::spawn({
-        let path = path.clone();
-        async move {
-            let _ = tx.send(JavaDetails::probe(path).await);
+fn pending_probe_paths(
+    javas: &[JavaEntry],
+    probing: &mut HashSet<PathBuf>,
+    visible: bool,
+) -> Vec<PathBuf> {
+    if !visible {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    for entry in javas {
+        if entry.details.is_some() {
+            continue;
         }
-    });
-    relm4::spawn_local(async move {
-        let result = match rx.await {
-            Ok(result) => result.map_err(|err| format!("{err:#}")),
-            Err(_) => Err("Java 探测任务意外结束".to_string()),
-        };
-        let _ = input.send(message(path, result));
-    });
+        let path = absolute(&entry.java.path);
+        if probing.insert(path.clone()) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// 把探测结果写到所有匹配的条目上，返回被更新的位置。
+fn apply_details(javas: &mut [JavaEntry], path: &Path, details: &JavaDetails) -> Vec<usize> {
+    let key = absolute(path);
+    let mut updated = Vec::new();
+    for (position, entry) in javas.iter_mut().enumerate() {
+        if absolute(&entry.java.path) == key {
+            entry.details = Some(details.clone());
+            updated.push(position);
+        }
+    }
+    updated
 }
 
 fn row_init(index: u32, entry: &JavaEntry) -> ChoiceRowInit {
@@ -286,7 +278,7 @@ fn choice_for_index(javas: &[JavaEntry], index: u32) -> JavaChoice {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use dmcl_java::{JavaDetails, JavaOption};
     use dmcl_mcmeta::os::Arch;
@@ -302,6 +294,20 @@ mod tests {
                 arch: Arch::X86_64,
             },
             details: None,
+        }
+    }
+
+    fn details(path: &Path, version: &str) -> JavaDetails {
+        JavaDetails {
+            option: JavaOption {
+                path: path.to_path_buf(),
+                major: 17,
+                arch: Arch::X86_64,
+            },
+            type_: "openjdk".to_string(),
+            version_str: version.to_string(),
+            vendor: "Microsoft".to_string(),
+            is_jdk: true,
         }
     }
 
@@ -344,5 +350,60 @@ mod tests {
         assert_eq!(java_title(&entry), "JDK 17.0.2");
         assert_eq!(java_detail(&entry), "Microsoft, x86_64");
         assert_eq!(java_label(&entry), "JDK 17.0.2, Microsoft, x86_64");
+    }
+
+    #[test]
+    fn pending_probes_skip_known_and_in_flight_entries() {
+        let base = std::env::temp_dir().join(format!("dmcl-java-list-{}", std::process::id()));
+        let missing_path = base.join("missing");
+        let duplicate_path = base.join("missing");
+        let in_flight_path = base.join("inflight");
+        let cached_path = base.join("cached");
+
+        let mut cached = java("cached", 17);
+        cached.java.path = cached_path.clone();
+        cached.details = Some(details(&cached_path, "17.0.2"));
+        let mut in_flight = java("inflight", 21);
+        in_flight.java.path = in_flight_path.clone();
+        let mut missing = java("missing", 17);
+        missing.java.path = missing_path.clone();
+        let mut duplicate = java("duplicate", 17);
+        duplicate.java.path = duplicate_path;
+
+        let entries = vec![cached, in_flight, missing, duplicate];
+        let mut probing = HashSet::from([absolute(&in_flight_path)]);
+        let paths = pending_probe_paths(&entries, &mut probing, true);
+        assert_eq!(paths, vec![absolute(&missing_path)]);
+        assert!(probing.contains(&absolute(&missing_path)));
+        assert!(!probing.contains(&absolute(&cached_path)));
+        assert!(pending_probe_paths(&entries, &mut probing, true).is_empty());
+
+        let mut hidden_probing = HashSet::new();
+        assert!(pending_probe_paths(&entries, &mut hidden_probing, false).is_empty());
+        assert!(hidden_probing.is_empty());
+    }
+
+    #[test]
+    fn applying_details_updates_every_matching_entry() {
+        let base = std::env::temp_dir().join(format!("dmcl-java-apply-{}", std::process::id()));
+        let path = base.join("jdk");
+        let other = base.join("other");
+        let mut entries = vec![java("a", 17), java("b", 17), java("c", 21)];
+        entries[0].java.path = path.clone();
+        entries[1].java.path = path.clone();
+        entries[2].java.path = other;
+
+        let details = details(&path, "17.0.2");
+        let updated = apply_details(&mut entries, &path, &details);
+        assert_eq!(updated, vec![0, 1]);
+        assert_eq!(
+            entries[0].details.as_ref().map(|d| d.version_str.as_str()),
+            Some("17.0.2")
+        );
+        assert_eq!(
+            entries[1].details.as_ref().map(|d| d.version_str.as_str()),
+            Some("17.0.2")
+        );
+        assert!(entries[2].details.is_none());
     }
 }

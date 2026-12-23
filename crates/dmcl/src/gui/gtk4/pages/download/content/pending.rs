@@ -5,15 +5,15 @@ use std::sync::Arc;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::gdk;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use dmcl_content::{ContentType, Providers, ResolvedContent, VersionSummary};
 use dmcl_mirror::Source;
 
+use super::icon::{RemoteIcon, RemoteIconInit};
 use super::versions::{VersionBrowser, VersionBrowserInit};
-use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
+use crate::gui::gtk4::widgets::online_icon::IconCache;
 use crate::gui::gtk4::{dialog_content, set_dialog_bottom_margins, set_dialog_scroll_margins};
 
 /// 待下载列表在解析完成前显示的阶段；只有 `Ready` 时允许操作列表。
@@ -69,12 +69,13 @@ pub(crate) enum PendingMsg {
     RowAction(PendingRowOut),
     ChooserOut(ChooserOut),
     Submit,
+    Present,
+    Close,
     Closed,
 }
 
 pub(crate) struct PendingDialog {
     id: u64,
-    dialog: adw::Dialog,
     window: gtk::Window,
     providers: Arc<Providers>,
     pending: Vec<ResolvedContent>,
@@ -85,15 +86,15 @@ pub(crate) struct PendingDialog {
     loader: Option<String>,
     kind: ContentType,
     rows: FactoryVecDeque<PendingRow>,
-    chooser: Option<Controller<VersionChooser>>,
-    editing: Option<usize>,
+    chooser: Option<(usize, Controller<VersionChooser>)>,
 }
 
 #[relm4::component(pub(crate))]
-impl SimpleComponent for PendingDialog {
+impl Component for PendingDialog {
     type Init = PendingInit;
     type Input = PendingMsg;
     type Output = PendingOut;
+    type CommandOutput = ();
 
     view! {
         adw::Dialog {
@@ -195,7 +196,6 @@ impl SimpleComponent for PendingDialog {
         let dialog_window = window.clone();
         let model = PendingDialog {
             id,
-            dialog: root.clone(),
             window,
             providers,
             pending,
@@ -207,7 +207,6 @@ impl SimpleComponent for PendingDialog {
             kind,
             rows,
             chooser: None,
-            editing: None,
         };
         let rows_group = model.rows.widget();
         set_dialog_scroll_margins(rows_group);
@@ -218,7 +217,7 @@ impl SimpleComponent for PendingDialog {
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, root: &Self::Root) {
         match message {
             PendingMsg::SetItems(pending) => {
                 self.pending = pending;
@@ -251,13 +250,12 @@ impl SimpleComponent for PendingDialog {
                     }
                     PendingRowOut::Edit(index) => {
                         let index = index.current_index();
-                        if self.chooser.is_some() || self.editing.is_some() {
+                        if self.chooser.is_some() {
                             return;
                         }
                         let Some(item) = self.pending.get(index) else {
                             return;
                         };
-                        self.editing = Some(index);
                         let title = format!("选择 {} 的版本", item.summary.name);
                         let recommendations_enabled = super::allows_recommendations(
                             self.kind,
@@ -275,27 +273,32 @@ impl SimpleComponent for PendingDialog {
                                 recommendations_enabled,
                             })
                             .forward(sender.input_sender(), PendingMsg::ChooserOut);
-                        self.chooser = Some(controller);
+                        self.chooser = Some((index, controller));
                     }
                 }
             }
             PendingMsg::ChooserOut(out) => match out {
                 ChooserOut::Chosen(version) => {
-                    if let Some(index) = self.editing.take() {
+                    if let Some((index, _)) = self.chooser.take() {
                         let _ = sender.output(PendingOut::Replace { index, version });
                     }
                 }
                 ChooserOut::Closed => {
                     self.chooser = None;
-                    self.editing = None;
                 }
             },
             PendingMsg::Submit => {
                 if self.stage != PendingStage::Ready || self.pending.is_empty() {
                     return;
                 }
-                self.dialog.close();
+                root.close();
                 let _ = sender.output(PendingOut::Submit);
+            }
+            PendingMsg::Present => {
+                root.present(Some(&self.window));
+            }
+            PendingMsg::Close => {
+                root.close();
             }
             PendingMsg::Closed => {
                 let _ = sender.output(PendingOut::Closed(self.id));
@@ -310,16 +313,9 @@ pub(crate) enum PendingRowOut {
     Remove(DynamicIndex),
 }
 
-#[derive(Debug)]
-enum PendingRowMsg {
-    Icon(Option<gdk::Texture>),
-}
-
 struct PendingRow {
     item: ResolvedContent,
-    icon: OnlineIcon,
-    source: Source,
-    icons: IconCache,
+    icon: Controller<RemoteIcon>,
 }
 
 impl PendingRow {
@@ -330,30 +326,31 @@ impl PendingRow {
     }
 
     fn subtitle(&self) -> String {
-        if !self.item.version.display_name.trim().is_empty() {
-            return self.item.version.display_name.clone();
-        }
-        if let Some(version) = self
+        let text = if !self.item.version.display_name.trim().is_empty() {
+            self.item.version.display_name.clone()
+        } else if let Some(version) = self
             .item
             .version
             .version
             .as_deref()
             .filter(|version| !version.trim().is_empty())
         {
-            return version.to_string();
-        }
-        self.item
-            .version
-            .primary_file()
-            .map(|file| file.filename.clone())
-            .unwrap_or_else(|| "没有文件".to_string())
+            version.to_string()
+        } else {
+            self.item
+                .version
+                .primary_file()
+                .map(|file| file.filename.clone())
+                .unwrap_or_else(|| "没有文件".to_string())
+        };
+        glib::markup_escape_text(&text).to_string()
     }
 }
 
 #[relm4::factory(pub(crate))]
 impl FactoryComponent for PendingRow {
     type Init = (ResolvedContent, Source, IconCache);
-    type Input = PendingRowMsg;
+    type Input = ();
     type Output = PendingRowOut;
     type CommandOutput = ();
     type ParentWidget = adw::PreferencesGroup;
@@ -399,13 +396,18 @@ impl FactoryComponent for PendingRow {
         _index: &DynamicIndex,
         _sender: FactorySender<Self>,
     ) -> Self {
-        let icon = OnlineIcon::new(40, 40, super::content_icon_name(item.summary.kind), 28);
-        Self {
-            item,
-            icon,
-            source,
-            icons,
-        }
+        let icon = RemoteIcon::builder()
+            .launch(RemoteIconInit {
+                container_size: 40,
+                icon_size: 40,
+                fallback_icon: super::content_icon_name(item.summary.kind),
+                fallback_pixel_size: 28,
+                source,
+                icons,
+                url: item.summary.icon_url.clone(),
+            })
+            .detach();
+        Self { item, icon }
     }
 
     fn init_widgets(
@@ -416,25 +418,8 @@ impl FactoryComponent for PendingRow {
         sender: FactorySender<Self>,
     ) -> Self::Widgets {
         let icon_widget = self.icon.widget().clone();
-        if let Some(url) = self.item.summary.icon_url.clone() {
-            let sender = sender.clone();
-            spawn_icon_load(
-                self.source.clone(),
-                Arc::clone(&self.icons),
-                url,
-                move |icon| {
-                    let _ = sender.input_sender().send(PendingRowMsg::Icon(icon));
-                },
-            );
-        }
         let widgets = view_output!();
         widgets
-    }
-
-    fn update(&mut self, message: Self::Input, _sender: FactorySender<Self>) {
-        match message {
-            PendingRowMsg::Icon(icon) => self.icon.set_icon(icon.as_ref()),
-        }
     }
 }
 
@@ -461,16 +446,16 @@ pub(crate) enum ChooserMsg {
 }
 
 struct VersionChooser {
-    dialog: adw::Dialog,
     title: String,
     browser: Controller<VersionBrowser>,
 }
 
 #[relm4::component(pub(crate))]
-impl SimpleComponent for VersionChooser {
+impl Component for VersionChooser {
     type Init = ChooserInit;
     type Input = ChooserMsg;
     type Output = ChooserOut;
+    type CommandOutput = ();
 
     view! {
         adw::Dialog {
@@ -522,11 +507,7 @@ impl SimpleComponent for VersionChooser {
                 recommendations_enabled,
             })
             .forward(sender.input_sender(), ChooserMsg::Chosen);
-        let model = VersionChooser {
-            dialog: root.clone(),
-            title,
-            browser,
-        };
+        let model = VersionChooser { title, browser };
         let browser_widget = model.browser.widget().clone();
         let widgets = view_output!();
         let dialog = root;
@@ -534,14 +515,14 @@ impl SimpleComponent for VersionChooser {
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, root: &Self::Root) {
         match message {
             ChooserMsg::Closed => {
                 let _ = sender.output(ChooserOut::Closed);
             }
             ChooserMsg::Chosen(version) => {
                 let _ = sender.output(ChooserOut::Chosen(version));
-                self.dialog.close();
+                root.close();
             }
         }
     }

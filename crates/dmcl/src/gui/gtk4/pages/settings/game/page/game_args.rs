@@ -1,99 +1,132 @@
 //! 游戏参数分组：追加到游戏命令行的参数。
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use relm4::adw;
 use relm4::adw::prelude::*;
+use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::config::LaunchConfig;
-use crate::gui::gtk4::pages::settings::common::FixedRow;
+use crate::gui::gtk4::pages::settings::common::collapse_expander;
 
-use super::super::{GameOptionField, GameOptionGroup};
-use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
+use super::state::group_subtitle;
+
+#[derive(Debug, Clone)]
+pub(super) struct GameArgsSync {
+    pub allow_inherit: bool,
+    pub inherited: bool,
+    pub value: String,
+    pub global: String,
+}
+
+#[derive(Debug)]
+pub(super) enum GameArgsMsg {
+    Sync(GameArgsSync),
+    Changed(String),
+}
+
+#[derive(Debug)]
+pub(super) enum GameArgsOut {
+    Inherit,
+    Changed(String),
+}
 
 pub(super) struct GameArgsGroup {
-    pub(super) expander: adw::ExpanderRow,
-    inherit: FixedRow,
-    entry: adw::EntryRow,
-    /// 同步控件时临时屏蔽信号。
-    syncing: Rc<Cell<bool>>,
+    allow_inherit: bool,
+    inherited: bool,
+    value: String,
+    global: String,
 }
 
 impl GameArgsGroup {
-    pub(super) fn new(allow_inherit: bool, sender: &ComponentSender<GameOptionsPage>) -> Self {
-        let syncing = Rc::new(Cell::new(false));
-        let expander = adw::ExpanderRow::builder()
-            .title("游戏参数")
-            .use_markup(false)
-            .show_enable_switch(false)
-            .build();
-        let inherit = FixedRow::builder("使用全局配置").build();
-        inherit.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::Inherit(GameOptionGroup::GameArgs))
-        });
-        if allow_inherit {
-            expander.add_row(inherit.row());
+    fn from_sync(sync: GameArgsSync) -> Self {
+        Self {
+            allow_inherit: sync.allow_inherit,
+            inherited: sync.inherited,
+            value: sync.value,
+            global: sync.global,
         }
-        let entry = adw::EntryRow::builder().title("附加参数").build();
-        entry.connect_changed({
-            let sender = sender.clone();
-            let syncing = Rc::clone(&syncing);
-            move |entry| {
-                if syncing.get() {
+    }
+
+    fn subtitle(&self) -> String {
+        group_subtitle(self.inherited, game_args_label(&self.value))
+    }
+}
+
+#[relm4::component(pub(super))]
+impl SimpleComponent for GameArgsGroup {
+    type Init = GameArgsSync;
+    type Input = GameArgsMsg;
+    type Output = GameArgsOut;
+
+    view! {
+        adw::ExpanderRow {
+            set_title: "游戏参数",
+            set_use_markup: false,
+            set_show_enable_switch: false,
+            #[watch]
+            set_subtitle: &model.subtitle(),
+
+            add_row = &adw::ActionRow {
+                set_title: "使用全局配置",
+                set_use_markup: false,
+                set_activatable: true,
+                #[watch]
+                set_visible: model.allow_inherit,
+                #[watch]
+                set_subtitle: &game_args_label(&model.global),
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.inherited,
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(GameArgsOut::Inherit);
+                },
+            },
+
+            #[name(entry)]
+            add_row = &adw::EntryRow {
+                set_title: "附加参数",
+                #[watch]
+                set_sensitive: !model.inherited,
+                #[track = "model.value != entry.text().as_str()"]
+                #[block_signal(entry_handler)]
+                set_text: &model.value,
+                connect_changed[sender] => move |entry| {
+                    sender.input(GameArgsMsg::Changed(entry.text().to_string()));
+                } @entry_handler,
+            },
+        }
+    }
+
+    fn init(
+        init: Self::Init,
+        _root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let model = Self::from_sync(init);
+        let widgets = view_output!();
+        ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+        match message {
+            GameArgsMsg::Sync(sync) => *self = Self::from_sync(sync),
+            GameArgsMsg::Changed(value) => {
+                if self.value == value {
                     return;
                 }
-                notify(
-                    &sender,
-                    GameOptionsMsg::GameArgsChanged(entry.text().to_string()),
-                );
+                self.value = value.clone();
+                let _ = sender.output(GameArgsOut::Changed(value));
             }
-        });
-        expander.add_row(&entry);
-
-        Self {
-            expander,
-            inherit,
-            entry,
-            syncing,
         }
     }
 }
 
-/// 同步输入框、继承状态与小字。
-pub(super) fn sync(group: &GameArgsGroup, view: GroupView<'_>) {
-    group.inherit.set_selected(view.inherited);
-    group
-        .expander
-        .set_subtitle(&view.subtitle(game_args_label(view.launch)));
-    group.inherit.set_subtitle(&game_args_label(view.global));
-
-    group.syncing.set(true);
-    if group.entry.text() != view.launch.additional_game.as_str() {
-        group.entry.set_text(&view.launch.additional_game);
-    }
-    group.syncing.set(false);
-}
-
-/// 游戏参数文本变了：标成覆盖并安排写回。
-pub(super) fn changed(
-    page: &mut GameOptionsPage,
-    value: String,
-    sender: &ComponentSender<GameOptionsPage>,
-) {
-    if page.launch.additional_game == value {
-        return;
-    }
-    page.launch.additional_game = value;
-    page.mark_override([GameOptionField::AdditionalGame]);
-    sync(&page.game_args, page.view(GameOptionGroup::GameArgs));
-    page.schedule_flush(sender);
-}
-
-fn game_args_label(launch: &LaunchConfig) -> String {
-    let args = launch.additional_game.trim();
+fn game_args_label(args: &str) -> String {
+    let args = args.trim();
     if args.is_empty() {
         "未设置".to_string()
     } else {

@@ -27,7 +27,7 @@ pub(crate) struct TaskError {
 
 /// 任务结果句柄：`finished().await` 拿到最终节点的 `Arc<O>`。
 pub(crate) struct TaskHandle<O> {
-    rx: tokio::sync::oneshot::Receiver<Result<Arc<O>, TaskError>>,
+    handle: relm4::JoinHandle<Result<Arc<O>, TaskError>>,
 }
 
 impl<O> TaskHandle<O> {
@@ -39,7 +39,7 @@ impl<O> TaskHandle<O> {
 
     /// 和 `finished` 一样，但保留结构化失败原因，供启动链判断是否需要重新登录。
     pub async fn finished_detailed(self) -> Result<Arc<O>, TaskError> {
-        self.rx.await.unwrap_or_else(|_| {
+        self.handle.await.unwrap_or_else(|_| {
             Err(TaskError {
                 message: "任务已结束".into(),
                 requires_login: false,
@@ -77,10 +77,9 @@ impl Shell {
         let cancel = graph.cancel_handle();
         let _ = self.tasks.send(TaskMsg::Start { id, name, cancel });
 
-        let (tx, rx) = tokio::sync::oneshot::channel();
         let events = self.tasks.clone();
         let done = self.tasks.clone();
-        relm4::spawn(async move {
+        let handle = relm4::spawn(async move {
             let raw = graph
                 .run(move |event| {
                     let _ = events.send(TaskMsg::Event { id, event });
@@ -102,10 +101,10 @@ impl Shell {
                 Err(error) => TaskOutcome::Failed(error.message.clone()),
             };
             let _ = done.send(TaskMsg::Finished { id, outcome });
-            let _ = tx.send(result);
+            result
         });
 
-        TaskHandle { rx }
+        TaskHandle { handle }
     }
 
     /// 主动打开任务对话框（任务按钮走的是同一条 `TaskMsg::Open`）。

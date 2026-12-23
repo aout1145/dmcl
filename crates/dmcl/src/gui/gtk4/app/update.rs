@@ -26,21 +26,37 @@ pub(crate) enum UpdateState {
     Failed,
 }
 
+/// 更新检查的生命周期；互斥状态集中在一个枚举里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckPhase {
+    /// 还没有检查过，或切换渠道后清空。
+    Idle,
+    /// 一次检查在途。
+    InFlight,
+    /// 已有结果，等待显式重新检查或切换渠道。
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CheckState {
+    phase: CheckPhase,
+    generation: u64,
+}
+
 /// 更新状态仓库：单次检查在途时忽略重复触发，旧渠道的结果不会覆盖新渠道。
 pub(crate) struct UpdateStore {
     state: watch::Sender<UpdateState>,
-    generation: Cell<u64>,
-    started: Cell<bool>,
-    in_flight: Cell<bool>,
+    check: Cell<CheckState>,
 }
 
 impl UpdateStore {
     pub fn new() -> Self {
         Self {
             state: watch::channel(UpdateState::Checking).0,
-            generation: Cell::new(0),
-            started: Cell::new(false),
-            in_flight: Cell::new(false),
+            check: Cell::new(CheckState {
+                phase: CheckPhase::Idle,
+                generation: 0,
+            }),
         }
     }
 
@@ -54,17 +70,20 @@ impl UpdateStore {
 
     /// 还没有开始过检查且当前没有检查在途。
     pub fn needs_check(&self) -> bool {
-        !self.started.get() && !self.in_flight.get()
+        self.check.get().phase == CheckPhase::Idle
     }
 
     /// 开始一次检查；已有检查在途或构建由操作系统管理更新时返回 `None`。
     pub fn begin_check(&self) -> Option<u64> {
-        if OS_MANAGED_UPDATES || self.in_flight.get() {
+        let state = self.check.get();
+        if OS_MANAGED_UPDATES || state.phase == CheckPhase::InFlight {
             return None;
         }
-        self.in_flight.set(true);
-        self.started.set(true);
-        let generation = self.next_generation();
+        let generation = state.generation.wrapping_add(1);
+        self.check.set(CheckState {
+            phase: CheckPhase::InFlight,
+            generation,
+        });
         self.state
             .send_modify(|state| *state = UpdateState::Checking);
         Some(generation)
@@ -72,19 +91,25 @@ impl UpdateStore {
 
     /// 清空状态（例如切换渠道）；在途的旧检查结果会被忽略。
     pub fn reset(&self) {
-        self.next_generation();
-        self.in_flight.set(false);
-        self.started.set(false);
+        let state = self.check.get();
+        self.check.set(CheckState {
+            phase: CheckPhase::Idle,
+            generation: state.generation.wrapping_add(1),
+        });
         self.state
             .send_modify(|state| *state = UpdateState::Checking);
     }
 
     /// 写入检查结果；`generation` 过期时返回 `false` 并丢弃结果。
     pub fn finish(&self, generation: u64, result: &Result<UpdateCheck, String>) -> bool {
-        if generation != self.generation.get() {
+        let check = self.check.get();
+        if check.phase != CheckPhase::InFlight || generation != check.generation {
             return false;
         }
-        self.in_flight.set(false);
+        self.check.set(CheckState {
+            phase: CheckPhase::Done,
+            generation,
+        });
         let state = match result {
             Ok(UpdateCheck::UpToDate) => UpdateState::UpToDate,
             Ok(UpdateCheck::Available(info)) => UpdateState::Available(info.clone()),
@@ -92,12 +117,6 @@ impl UpdateStore {
         };
         self.state.send_modify(|current| *current = state);
         true
-    }
-
-    fn next_generation(&self) -> u64 {
-        let generation = self.generation.get().wrapping_add(1);
-        self.generation.set(generation);
-        generation
     }
 }
 
@@ -199,6 +218,7 @@ mod tests {
         let store = UpdateStore::new();
         let old = store.begin_check().unwrap();
         store.reset();
+        assert!(store.needs_check());
         let new = store.begin_check().unwrap();
         assert!(!store.finish(old, &Ok(UpdateCheck::Available(available()))));
         assert_eq!(store.state(), UpdateState::Checking);

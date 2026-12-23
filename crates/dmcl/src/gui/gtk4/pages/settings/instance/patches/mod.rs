@@ -1,4 +1,4 @@
-//! 实例「调整」的补丁状态与补丁对话框。
+//! 实例「调整」的待应用补丁状态与补丁对话框。
 //!
 //! [`PatchEditor`] 是待应用的补丁状态：按应用顺序列出 Minecraft 快照、加载器 patch、
 //! 内置补丁与用户 JSON 补丁；页面改加载器选择时同步更新加载器行，保留其余补丁的
@@ -8,15 +8,9 @@
 //! 第一行 Minecraft 固定不可拖动；其余行通过 [`drag_list`] 调整顺序，补丁间依赖只约束
 //! 相对先后，违反依赖顺序的拖动会被忽略。
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+mod dialog;
 
-use relm4::adw;
-use relm4::adw::prelude::*;
-use relm4::gtk;
-use relm4::gtk::gio;
-use relm4::gtk::glib;
-use relm4::prelude::*;
+use std::collections::HashSet;
 
 use dmcl_install::{
     BuiltinPatch, LoaderKind, PatchRequest, builtin_patch, builtin_patches, is_reserved_patch_id,
@@ -27,6 +21,8 @@ use crate::gui::gtk4::pages::download::common::version_select::VersionItem;
 use crate::gui::gtk4::pages::settings::common::drag_list;
 
 use super::loaders::{PatchState, ui_version};
+
+pub(crate) use dialog::{PatchesDialog, PatchesDialogInit};
 
 /// 补丁编辑器里的一项。
 #[derive(Debug, Clone)]
@@ -181,6 +177,10 @@ impl PatchEditor {
 
     pub(crate) fn is_dirty(&self) -> bool {
         is_dirty(&self.items, &self.saved_patches, &self.mc_version)
+    }
+
+    fn mc_version(&self) -> &str {
+        &self.mc_version
     }
 
     /// 同步主页面的加载器选择：换版本保留原位置，取消选择移除该行，新增加载器插到
@@ -345,18 +345,6 @@ fn retained_patches(state: &PatchState) -> Vec<VersionJsonPatch> {
         .collect()
 }
 
-/// 名称后接小号、变淡的版本号；拼成 Pango 标记前先转义纯文本。
-fn title_markup(title: &str, version: Option<&str>) -> String {
-    let title = gtk::glib::markup_escape_text(title);
-    match version {
-        Some(version) => format!(
-            "{title} <span size=\"small\" alpha=\"60%\">{}</span>",
-            gtk::glib::markup_escape_text(version)
-        ),
-        None => title.into(),
-    }
-}
-
 fn matches_saved(item: &PatchItem, saved: &VersionJsonPatch, mc_version: &str) -> bool {
     match item {
         PatchItem::Loader {
@@ -452,316 +440,6 @@ fn add_user_patch(items: &mut Vec<PatchItem>, patch: VersionJsonPatch) -> Result
         patch: Box::new(patch),
     });
     Ok(())
-}
-
-fn choose_patch_file(sender: &ComponentSender<PatchesDialog>) {
-    let Some(parent) = relm4::main_adw_application().active_window() else {
-        return;
-    };
-    let dialog = gtk::FileDialog::builder()
-        .title("选择补丁文件")
-        .accept_label("导入")
-        .build();
-    let filter = gtk::FileFilter::new();
-    filter.set_name(Some("JSON 补丁"));
-    filter.add_pattern("*.json");
-    let filters = gio::ListStore::new::<gtk::FileFilter>();
-    filters.append(&filter);
-    dialog.set_filters(Some(&filters));
-    dialog.set_default_filter(Some(&filter));
-    let sender = sender.clone();
-    dialog.open(Some(&parent), None::<&gio::Cancellable>, move |result| {
-        if let Some(path) = result.ok().and_then(|file| file.path()) {
-            let _ = sender
-                .input_sender()
-                .send(PatchesDialogMsg::ImportPicked(path));
-        }
-    });
-}
-
-pub(crate) struct PatchesDialogInit {
-    pub window: gtk::Window,
-    pub editor: PatchEditor,
-}
-
-/// 补丁对话框收到的消息。
-#[derive(Debug)]
-pub(crate) enum PatchesDialogMsg {
-    Move(drag_list::DragMove),
-    Toggle { key: String, enabled: bool },
-    Remove(String),
-    Add,
-    ImportPicked(PathBuf),
-    Imported(Result<Box<VersionJsonPatch>, String>),
-    Closed,
-}
-
-pub(crate) struct PatchesDialog {
-    editor: PatchEditor,
-    rows: FactoryVecDeque<PatchRow>,
-    toast_overlay: adw::ToastOverlay,
-}
-
-impl PatchesDialog {
-    fn toast(&self, text: &str) {
-        self.toast_overlay.add_toast(adw::Toast::new(text));
-    }
-
-    fn refresh_rows(&mut self) {
-        let inits: Vec<PatchRowInit> = self
-            .editor
-            .items
-            .iter()
-            .map(|item| PatchRowInit {
-                key: item.key().to_string(),
-                title: title_markup(item.title(), item.version()),
-                subtitle: gtk::glib::markup_escape_text(&item.subtitle()).into(),
-                action: item.action(),
-            })
-            .collect();
-        let mut guard = self.rows.guard();
-        guard.clear();
-        for init in inits {
-            guard.push_back(init);
-        }
-    }
-}
-
-#[relm4::component(pub(crate))]
-impl SimpleComponent for PatchesDialog {
-    type Init = PatchesDialogInit;
-    type Input = PatchesDialogMsg;
-    type Output = PatchEditor;
-
-    view! {
-        adw::Dialog {
-            set_title: "调整补丁",
-            set_content_width: 560,
-            set_content_height: 620,
-            connect_closed[sender] => move |_| {
-                sender.input(PatchesDialogMsg::Closed);
-            },
-
-            #[name(toast_overlay)]
-            #[wrap(Some)]
-            set_child = &adw::ToastOverlay {
-                #[wrap(Some)]
-                set_child = &adw::ToolbarView {
-                    add_top_bar = &adw::HeaderBar {},
-
-                    #[wrap(Some)]
-                    set_content = &adw::PreferencesPage {
-                        #[local_ref]
-                        patch_group -> adw::PreferencesGroup {},
-
-                        add = &adw::PreferencesGroup {
-                            adw::ActionRow {
-                                set_title: "添加补丁",
-                                set_subtitle: "从 JSON 文件导入补丁",
-                                set_use_markup: false,
-                                set_activatable: false,
-                                add_suffix = &gtk::Button {
-                                    set_label: "添加",
-                                    set_valign: gtk::Align::Center,
-                                    connect_clicked[sender] => move |_| {
-                                        sender.input(PatchesDialogMsg::Add);
-                                    },
-                                },
-                            },
-                        },
-                    },
-                },
-            },
-        }
-    }
-
-    fn init(
-        init: Self::Init,
-        root: Self::Root,
-        sender: ComponentSender<Self>,
-    ) -> ComponentParts<Self> {
-        let PatchesDialogInit { window, editor } = init;
-
-        let patch_group = adw::PreferencesGroup::builder().build();
-        let mc_row = adw::ActionRow::builder()
-            .title(title_markup("Minecraft", Some(&editor.mc_version)))
-            .use_markup(true)
-            .activatable(false)
-            .build();
-        patch_group.add(&mc_row);
-        let rows = FactoryVecDeque::builder()
-            .launch(patch_group.clone())
-            .forward(sender.input_sender(), |out| match out {
-                PatchRowOut::Move(mv) => PatchesDialogMsg::Move(mv),
-                PatchRowOut::Toggle { key, enabled } => PatchesDialogMsg::Toggle { key, enabled },
-                PatchRowOut::Remove(key) => PatchesDialogMsg::Remove(key),
-            });
-
-        let widgets = view_output!();
-        let mut model = Self {
-            editor,
-            rows,
-            toast_overlay: widgets.toast_overlay.clone(),
-        };
-        model.refresh_rows();
-        let dialog = root;
-        glib::idle_add_local_once(move || dialog.present(Some(&window)));
-        ComponentParts { model, widgets }
-    }
-
-    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
-        match message {
-            PatchesDialogMsg::Move(mv) => {
-                self.editor.move_item(mv);
-                self.refresh_rows();
-            }
-            PatchesDialogMsg::Toggle { key, enabled } => {
-                self.editor.toggle_builtin(&key, enabled);
-                self.refresh_rows();
-            }
-            PatchesDialogMsg::Remove(key) => {
-                self.editor.remove_user(&key);
-                self.refresh_rows();
-            }
-            PatchesDialogMsg::Add => choose_patch_file(&sender),
-            PatchesDialogMsg::ImportPicked(path) => {
-                relm4::spawn(async move {
-                    let result = match tokio::fs::read_to_string(&path).await {
-                        Ok(text) => serde_json::from_str::<VersionJsonPatch>(&text)
-                            .map(Box::new)
-                            .map_err(|err| format!("无法解析补丁 JSON：{err}")),
-                        Err(err) => Err(format!("无法读取补丁文件 {}：{err}", path.display())),
-                    };
-                    let _ = sender
-                        .input_sender()
-                        .send(PatchesDialogMsg::Imported(result));
-                });
-            }
-            PatchesDialogMsg::Imported(result) => {
-                match result.and_then(|patch| self.editor.add_user(*patch)) {
-                    Ok(()) => self.refresh_rows(),
-                    Err(err) => self.toast(&err),
-                }
-            }
-            PatchesDialogMsg::Closed => {
-                let _ = sender.output(self.editor.clone());
-            }
-        }
-    }
-}
-
-/// 补丁列表里的一行（不含固定的 Minecraft 行）。
-struct PatchRow {
-    key: String,
-    title: String,
-    subtitle: String,
-    action: RowAction,
-}
-
-struct PatchRowInit {
-    key: String,
-    title: String,
-    subtitle: String,
-    action: RowAction,
-}
-
-#[derive(Debug)]
-enum PatchRowOut {
-    Move(drag_list::DragMove),
-    Toggle { key: String, enabled: bool },
-    Remove(String),
-}
-
-#[relm4::factory(pub(crate))]
-impl FactoryComponent for PatchRow {
-    type Init = PatchRowInit;
-    type Input = ();
-    type Output = PatchRowOut;
-    type CommandOutput = ();
-    type ParentWidget = adw::PreferencesGroup;
-    type Index = DynamicIndex;
-
-    view! {
-        adw::ActionRow {
-            set_use_markup: true,
-            set_title: &self.title,
-            set_subtitle: &self.subtitle,
-            set_activatable: false,
-
-            #[name(drag_handle)]
-            add_prefix = &gtk::Image {},
-
-            #[name(toggle)]
-            add_suffix = &gtk::Switch {
-                set_valign: gtk::Align::Center,
-                set_visible: self.action.has_switch(),
-                set_active: self.action.enabled(),
-            },
-
-            #[name(remove_button)]
-            add_suffix = &gtk::Button {
-                set_icon_name: "user-trash-symbolic",
-                set_tooltip_text: Some("移除补丁"),
-                add_css_class: "flat",
-                add_css_class: "error",
-                set_valign: gtk::Align::Center,
-                set_visible: self.action == RowAction::User,
-            },
-        }
-    }
-
-    fn init_model(init: Self::Init, _index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
-        Self {
-            key: init.key,
-            title: init.title,
-            subtitle: init.subtitle,
-            action: init.action,
-        }
-    }
-
-    fn init_widgets(
-        &mut self,
-        _index: &DynamicIndex,
-        root: Self::Root,
-        _returned_widget: &gtk::Widget,
-        sender: FactorySender<Self>,
-    ) -> Self::Widgets {
-        let widgets = view_output!();
-
-        match self.action {
-            RowAction::Builtin { .. } => {
-                let key = self.key.clone();
-                let sender = sender.clone();
-                widgets.toggle.connect_active_notify(move |switch| {
-                    let _ = sender.output(PatchRowOut::Toggle {
-                        key: key.clone(),
-                        enabled: switch.is_active(),
-                    });
-                });
-            }
-            RowAction::User => {
-                let key = self.key.clone();
-                let sender = sender.clone();
-                widgets.remove_button.connect_clicked(move |_| {
-                    let _ = sender.output(PatchRowOut::Remove(key.clone()));
-                });
-            }
-            RowAction::Loader => {}
-        }
-
-        drag_list::attach(
-            root.upcast_ref(),
-            &widgets.drag_handle,
-            self.key.clone(),
-            move |mv| {
-                let _ = sender.output(PatchRowOut::Move(mv));
-            },
-        );
-
-        widgets
-    }
-
-    fn update(&mut self, _message: (), _sender: FactorySender<Self>) {}
 }
 
 #[cfg(test)]
@@ -883,13 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn versions_are_rendered_next_to_the_title() {
-        assert_eq!(
-            title_markup("A&B", Some("1<2")),
-            "A&amp;B <span size=\"small\" alpha=\"60%\">1&lt;2</span>"
-        );
-        assert_eq!(title_markup("Only", None), "Only");
-
+    fn versions_and_subtitles_are_exposed_for_rows() {
         let state = supported_state(vec![
             patch(json!({"id": "forge", "name": "Forge", "version": "1.8.9-11.15.1.2318"})),
             patch(json!({
@@ -900,11 +572,13 @@ mod tests {
             patch(json!({"id": "custom", "name": "Custom", "version": "1.2"})),
         ]);
         let items = build_items(&state);
+        assert_eq!(items[0].title(), "Forge");
         assert_eq!(items[0].version(), Some("11.15.1.2318"));
         assert_eq!(
             items[1].version(),
             Some(dmcl_install::lwjgl2_ime_fix::PATCH_VERSION)
         );
+        assert_eq!(items[2].title(), "Custom");
         assert_eq!(items[2].version(), Some("1.2"));
         assert_eq!(items[0].subtitle(), "加载器");
         assert_eq!(items[2].subtitle(), "自定义补丁 · custom");

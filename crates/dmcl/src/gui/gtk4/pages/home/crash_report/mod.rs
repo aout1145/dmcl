@@ -1,29 +1,24 @@
-//! 游戏异常退出的崩溃日志对话框与导出。
+//! 异常退出的崩溃日志分析、导出与对话框。
 //!
 //! 日志来源是启动器捕获的会话日志（见 `dmcl_launch::ProcessOptions::log_path`）。
-//! 对话框读取完整日志；导出的 zip 以它为 `output.log`，并附带 Minecraft 自己的
-//! `latest.log`、崩溃报告和启动器 / 系统信息。
+//! 导出的 zip 以它为 `output.log`，并附带 Minecraft 自己的 `latest.log`、崩溃报告和
+//! 启动器 / 系统信息。这里只放纯数据与磁盘逻辑；界面在 [`dialog`]。
+
+mod dialog;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::gui::gtk4::DIALOG_CHROME_SPACING;
-use crate::gui::gtk4::dialog_content;
 use anyhow::{Context, Result};
-use relm4::adw;
-use relm4::adw::prelude::*;
-use relm4::gtk;
-use relm4::gtk::gio;
-use relm4::gtk::glib;
 use zip::write::SimpleFileOptions;
 
 use dmcl_crash_analysis::{Exit, Finding};
 use dmcl_launch::PreparedLaunch;
 
-/// 没有捕获到日志时显示在日志区里的文字。
-const NO_LOG: &str = "没有捕获到日志。";
+pub(crate) use dialog::{CrashReportDialog, CrashReportInit, CrashReportOut};
+
 /// 最多附带几份 Minecraft 崩溃报告。
 const MAX_CRASH_REPORTS: usize = 5;
 
@@ -36,142 +31,6 @@ pub(crate) struct CrashReport {
     pub launch: Arc<PreparedLaunch>,
     /// 会话日志文件；没有重定向或创建失败时为 `None`。
     pub log_path: Option<PathBuf>,
-}
-
-/// 弹出崩溃日志对话框。
-pub(crate) fn show(
-    parent: &impl IsA<gtk::Widget>,
-    report: &CrashReport,
-    on_exported: impl Fn(std::result::Result<PathBuf, String>) + Clone + 'static,
-) {
-    let dialog = adw::Dialog::new();
-    let title = format!("{} 异常退出", report.instance);
-    dialog.set_title(&title);
-    dialog.set_content_width(760);
-    dialog.set_content_height(560);
-
-    let log_view = gtk::TextView::new();
-    log_view.set_editable(false);
-    log_view.set_cursor_visible(false);
-    log_view.set_monospace(true);
-    log_view.set_wrap_mode(gtk::WrapMode::WordChar);
-    log_view.set_left_margin(6);
-    log_view.set_right_margin(6);
-    log_view.buffer().set_text("正在读取日志…");
-
-    relm4::view! {
-        toolbar = adw::ToolbarView {
-            add_top_bar = &adw::HeaderBar {},
-
-            #[wrap(Some)]
-            set_content = &dialog_content(0) {
-                append: log_area = &gtk::Box {
-                    set_orientation: gtk::Orientation::Vertical,
-                    set_vexpand: true,
-                },
-
-                append = &gtk::Box {
-                    set_orientation: gtk::Orientation::Horizontal,
-                    set_halign: gtk::Align::End,
-                    set_margin_top: DIALOG_CHROME_SPACING,
-
-                    append: export_button = &gtk::Button {
-                        set_label: "导出崩溃日志…",
-                        set_tooltip_text: Some("把日志、崩溃报告和启动信息保存为 zip"),
-                        add_css_class: "suggested-action",
-                    },
-                },
-            },
-        }
-    }
-
-    let scrolled = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .vexpand(true)
-        .hexpand(true)
-        .child(&log_view)
-        .build();
-    log_area.append(&scrolled);
-
-    dialog.set_child(Some(&toolbar));
-
-    // 日志可能很大：放到阻塞线程里整份读取，读完再回 GTK 主线程设置文本。
-    let log_path = report.log_path.clone();
-    let game_dir = report.launch.game_dir.clone();
-    let exit = report.exit.clone();
-    let buffer = log_view.buffer();
-    let scrolled_for_log = scrolled;
-    glib::spawn_future_local(async move {
-        let loaded =
-            tokio::task::spawn_blocking(move || analyze_log(log_path.as_deref(), &game_dir, &exit))
-                .await;
-        let (text, findings) = loaded.unwrap_or_default();
-        match &text {
-            Some(text) => {
-                buffer.set_text(text);
-                apply_log_highlight(&buffer, text);
-                if let Some(card) = analysis_card(&findings) {
-                    log_area.prepend(&card);
-                }
-            }
-            None => buffer.set_text(NO_LOG),
-        }
-        // 等这一轮布局完成后再滚到最后，保证停在最新的一行。
-        let scroll_buffer = buffer.clone();
-        glib::idle_add_local_once(move || {
-            let mut end = scroll_buffer.end_iter();
-            log_view.scroll_to_iter(&mut end, 0.0, false, 0.0, 0.0);
-            let adjustment = scrolled_for_log.vadjustment();
-            adjustment.set_value(adjustment.upper());
-        });
-    });
-
-    let report = report.clone();
-    let dialog_for_export = dialog.clone();
-    export_button.connect_clicked(move |_| {
-        pick_export_path(&dialog_for_export, &report, on_exported.clone());
-    });
-
-    dialog.present(Some(parent));
-}
-
-/// 日志上方的原因提示卡片；没有分析结论时返回 `None`。
-fn analysis_card(findings: &[Finding]) -> Option<gtk::Box> {
-    let main = findings.first()?;
-
-    let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    card.add_css_class("card");
-    card.set_margin_bottom(12);
-
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    content.set_margin_top(12);
-    content.set_margin_bottom(12);
-    content.set_margin_start(12);
-    content.set_margin_end(12);
-    card.append(&content);
-
-    content.append(&hint_label(&format!("可能原因：{}", main.cause), false));
-    content.append(&hint_label(&format!("建议：{}", main.advice), true));
-    if findings.len() > 1 {
-        content.append(&hint_label(
-            &format!("另有 {} 条可能原因", findings.len() - 1),
-            true,
-        ));
-    }
-
-    Some(card)
-}
-
-fn hint_label(text: &str, dim: bool) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.set_wrap(true);
-    label.set_xalign(0.0);
-    label.set_selectable(true);
-    if dim {
-        label.add_css_class("dim-label");
-    }
-    label
 }
 
 /// 读取会话日志，并把它末尾指出的崩溃报告一起交给分析。
@@ -217,7 +76,7 @@ fn read_text(path: &Path) -> Option<String> {
 
 /// 日志行的语义级别；只用于显示着色，默认级别不建标签。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LogLevel {
+pub(super) enum LogLevel {
     Error,
     Warning,
     Muted,
@@ -227,7 +86,7 @@ enum LogLevel {
 ///
 /// 兼容 Minecraft 常见的 `[main/ERROR]`、`[Render thread/WARN]`、`[ERROR]` 等格式，
 /// 以及 Java 异常堆栈的开头行。
-fn classify_log_line(line: &str) -> Option<LogLevel> {
+pub(super) fn classify_log_line(line: &str) -> Option<LogLevel> {
     let line = line.trim_start();
     if line.starts_with("WARNING:")
         || line.starts_with("WARN:")
@@ -271,122 +130,6 @@ fn classify_log_line(line: &str) -> Option<LogLevel> {
         return Some(LogLevel::Error);
     }
     None
-}
-
-/// 给完整日志着色：错误红色加粗，警告黄色，调试 / 跟踪灰色，其余用默认前景色。
-fn apply_log_highlight(buffer: &gtk::TextBuffer, text: &str) {
-    let dark = adw::StyleManager::default().is_dark();
-    let table = buffer.tag_table();
-    let error = log_tag(
-        &table,
-        "dmcl-log-error",
-        if dark { "#ff7b72" } else { "#c01c28" },
-        Some(700),
-    );
-    let warning = log_tag(
-        &table,
-        "dmcl-log-warning",
-        if dark { "#f5c211" } else { "#9a6700" },
-        None,
-    );
-    let muted = log_tag(
-        &table,
-        "dmcl-log-muted",
-        if dark { "#9a9996" } else { "#77767b" },
-        None,
-    );
-
-    let mut start = buffer.start_iter();
-    for line in text.split_inclusive('\n') {
-        let mut end = start;
-        end.forward_chars(line.chars().count() as i32);
-        match classify_log_line(line) {
-            Some(LogLevel::Error) => buffer.apply_tag(&error, &start, &end),
-            Some(LogLevel::Warning) => buffer.apply_tag(&warning, &start, &end),
-            Some(LogLevel::Muted) => buffer.apply_tag(&muted, &start, &end),
-            None => {}
-        }
-        start = end;
-    }
-}
-
-fn log_tag(
-    table: &gtk::TextTagTable,
-    name: &str,
-    color: &str,
-    weight: Option<i32>,
-) -> gtk::TextTag {
-    let tag = gtk::TextTag::new(Some(name));
-    tag.set_foreground(Some(color));
-    if let Some(weight) = weight {
-        tag.set_weight(weight);
-    }
-    table.add(&tag);
-    tag
-}
-
-/// 让用户选保存位置，然后在后台生成 zip。
-fn pick_export_path(
-    dialog: &adw::Dialog,
-    report: &CrashReport,
-    on_exported: impl Fn(std::result::Result<PathBuf, String>) + Clone + 'static,
-) {
-    let file_dialog = gtk::FileDialog::builder()
-        .title("导出崩溃日志")
-        .accept_label("保存")
-        .initial_name(default_file_name(&report.instance))
-        .build();
-    let filter = gtk::FileFilter::new();
-    filter.set_name(Some("Zip 压缩包"));
-    filter.add_pattern("*.zip");
-    let filters = gio::ListStore::new::<gtk::FileFilter>();
-    filters.append(&filter);
-    file_dialog.set_filters(Some(&filters));
-    file_dialog.set_default_filter(Some(&filter));
-
-    let parent = dialog.root().and_downcast::<gtk::Window>();
-    let report = report.clone();
-    file_dialog.save(parent.as_ref(), None::<&gio::Cancellable>, move |result| {
-        let Some(mut path) = result.ok().and_then(|file| file.path()) else {
-            return;
-        };
-        if path.extension().is_none() {
-            path.set_extension("zip");
-        }
-        let report = report.clone();
-        glib::spawn_future_local(async move {
-            let exported = tokio::task::spawn_blocking(move || {
-                write_zip(&report, &path)
-                    .map(|()| path)
-                    .map_err(|err| format!("{err:#}"))
-            })
-            .await;
-            on_exported(exported.unwrap_or_else(|err| Err(format!("导出任务失败：{err}"))));
-        });
-    });
-}
-
-/// 默认文件名：`dacite-crash-<实例名>-<yyyyMMdd-HHmmss>.zip`。
-fn default_file_name(instance: &str) -> String {
-    let stamp = glib::DateTime::now_local()
-        .and_then(|date| date.format("%Y%m%d-%H%M%S"))
-        .map(|stamp| stamp.to_string())
-        .unwrap_or_else(|_| {
-            let seconds = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_secs())
-                .unwrap_or_default();
-            seconds.to_string()
-        });
-    let instance: String = instance
-        .chars()
-        .map(|ch| match ch {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            ch if ch.is_control() => '_',
-            ch => ch,
-        })
-        .collect();
-    format!("dacite-crash-{instance}-{stamp}.zip")
 }
 
 /// 生成崩溃日志 zip；失败时删掉未完成的文件。

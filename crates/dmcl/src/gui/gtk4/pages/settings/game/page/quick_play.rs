@@ -1,215 +1,308 @@
 //! 快速游玩分组：无 / 单人游戏 / 多人联机 / Realms，每个目标带一个输入框。
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::config::{LaunchConfig, QuickPlayConfig, QuickPlayTarget};
-use crate::gui::gtk4::pages::settings::common::FixedRow;
+use crate::config::{QuickPlayConfig, QuickPlayTarget};
+use crate::gui::gtk4::pages::settings::common::collapse_expander;
 
-use super::super::{GameOptionField, GameOptionGroup};
-use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
+use super::state::{group_subtitle, option_selected};
+
+#[derive(Debug, Clone)]
+pub(super) struct QuickPlaySync {
+    pub allow_inherit: bool,
+    pub inherited: bool,
+    pub value: Option<QuickPlayConfig>,
+    pub global: Option<QuickPlayConfig>,
+}
+
+#[derive(Debug)]
+pub(super) enum QuickPlayMsg {
+    Sync(QuickPlaySync),
+    NoneSelected,
+    TargetSelected(QuickPlayTarget),
+    ValueChanged(QuickPlayTarget, String),
+}
+
+#[derive(Debug)]
+pub(super) enum QuickPlayOut {
+    Inherit,
+    Selected {
+        target: Option<QuickPlayTarget>,
+        value: String,
+    },
+    ValueChanged(QuickPlayTarget, String),
+}
 
 pub(super) struct QuickPlayGroup {
-    pub(super) expander: adw::ExpanderRow,
-    inherit: FixedRow,
-    none: FixedRow,
-    single: FixedRow,
-    multi: FixedRow,
-    realms: FixedRow,
-    single_entry: gtk::Entry,
-    multi_entry: gtk::Entry,
-    realms_entry: gtk::Entry,
-    /// 同步控件时临时屏蔽信号。
-    syncing: Rc<Cell<bool>>,
+    allow_inherit: bool,
+    inherited: bool,
+    value: Option<QuickPlayConfig>,
+    global: Option<QuickPlayConfig>,
+    /// 三个目标行各自保留的输入草稿；选中的目标与 `value` 同步。
+    inputs: [String; 3],
 }
 
 impl QuickPlayGroup {
-    pub(super) fn new(allow_inherit: bool, sender: &ComponentSender<GameOptionsPage>) -> Self {
-        let syncing = Rc::new(Cell::new(false));
-        let expander = adw::ExpanderRow::builder()
-            .title("快速游玩")
-            .use_markup(false)
-            .show_enable_switch(false)
-            .build();
-        let inherit = FixedRow::builder("使用全局配置").build();
-        inherit.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::Inherit(GameOptionGroup::QuickPlay))
-        });
-        if allow_inherit {
-            expander.add_row(inherit.row());
+    fn from_sync(sync: QuickPlaySync) -> Self {
+        let mut inputs = [String::new(), String::new(), String::new()];
+        if let Some(quick) = &sync.value {
+            inputs[target_slot(quick.target)] = quick.value.clone();
         }
-
-        let none = FixedRow::builder("无").build();
-        none.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::QuickPlaySelected(0))
-        });
-        let (single, single_entry) =
-            quick_play_row("单人游戏", "世界文件夹名", 1, sender, &syncing);
-        let (multi, multi_entry) = quick_play_row("多人联机", "服务器地址", 2, sender, &syncing);
-        let (realms, realms_entry) = quick_play_row("Realms", "Realm ID", 3, sender, &syncing);
-        expander.add_row(none.row());
-        expander.add_row(single.row());
-        expander.add_row(multi.row());
-        expander.add_row(realms.row());
-
         Self {
-            expander,
-            inherit,
-            none,
-            single,
-            multi,
-            realms,
-            single_entry,
-            multi_entry,
-            realms_entry,
-            syncing,
+            allow_inherit: sync.allow_inherit,
+            inherited: sync.inherited,
+            value: sync.value,
+            global: sync.global,
+            inputs,
         }
     }
 
-    /// 某个快速游玩目标对应的输入框。
-    fn entry(&self, target: QuickPlayTarget) -> &gtk::Entry {
-        match target {
-            QuickPlayTarget::Singleplayer => &self.single_entry,
-            QuickPlayTarget::Multiplayer => &self.multi_entry,
-            QuickPlayTarget::Realms => &self.realms_entry,
+    fn apply_sync(&mut self, sync: QuickPlaySync) {
+        let value_changed = self.value != sync.value;
+        self.allow_inherit = sync.allow_inherit;
+        self.inherited = sync.inherited;
+        self.global = sync.global;
+        self.value = sync.value;
+        if value_changed && let Some(quick) = &self.value {
+            self.inputs[target_slot(quick.target)] = quick.value.clone();
         }
     }
+
+    fn input(&self, target: QuickPlayTarget) -> &str {
+        &self.inputs[target_slot(target)]
+    }
+
+    fn none_selected(&self) -> bool {
+        option_selected(self.inherited, self.value.is_none())
+    }
+
+    fn selected(&self, target: QuickPlayTarget) -> bool {
+        option_selected(
+            self.inherited,
+            self.value
+                .as_ref()
+                .is_some_and(|quick| quick.target == target),
+        )
+    }
+
+    fn subtitle(&self) -> String {
+        group_subtitle(self.inherited, quick_play_label(self.value.as_ref()))
+    }
 }
 
-/// 同步对勾、当前目标的输入框、继承状态与小字。
-pub(super) fn sync(group: &QuickPlayGroup, view: GroupView<'_>) {
-    group.inherit.set_selected(view.inherited);
-    let target = view.launch.quick_play.as_ref().map(|quick| quick.target);
-    group.none.set_selected(!view.inherited && target.is_none());
-    group
-        .single
-        .set_selected(!view.inherited && target == Some(QuickPlayTarget::Singleplayer));
-    group
-        .multi
-        .set_selected(!view.inherited && target == Some(QuickPlayTarget::Multiplayer));
-    group
-        .realms
-        .set_selected(!view.inherited && target == Some(QuickPlayTarget::Realms));
-    group
-        .expander
-        .set_subtitle(&view.subtitle(quick_play_label(view.launch)));
-    group.inherit.set_subtitle(&quick_play_label(view.global));
+#[relm4::component(pub(super))]
+impl SimpleComponent for QuickPlayGroup {
+    type Init = QuickPlaySync;
+    type Input = QuickPlayMsg;
+    type Output = QuickPlayOut;
 
-    if let Some(quick) = &view.launch.quick_play {
-        let entry = group.entry(quick.target);
-        if entry.text() != quick.value.as_str() {
-            group.syncing.set(true);
-            entry.set_text(&quick.value);
-            group.syncing.set(false);
+    view! {
+        adw::ExpanderRow {
+            set_title: "快速游玩",
+            set_use_markup: false,
+            set_show_enable_switch: false,
+            #[watch]
+            set_subtitle: &model.subtitle(),
+
+            add_row = &adw::ActionRow {
+                set_title: "使用全局配置",
+                set_use_markup: false,
+                set_activatable: true,
+                #[watch]
+                set_visible: model.allow_inherit,
+                #[watch]
+                set_subtitle: &quick_play_label(model.global.as_ref()),
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.inherited,
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(QuickPlayOut::Inherit);
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "无",
+                set_use_markup: false,
+                set_activatable: true,
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.none_selected(),
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    sender.input(QuickPlayMsg::NoneSelected);
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "单人游戏",
+                set_use_markup: false,
+                set_activatable: true,
+                #[name(single_entry)]
+                add_suffix = &gtk::Entry {
+                    set_placeholder_text: Some("世界文件夹名"),
+                    set_width_chars: 18,
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_sensitive: !model.inherited,
+                    #[track = "model.input(QuickPlayTarget::Singleplayer) != single_entry.text().as_str()"]
+                    #[block_signal(single_handler)]
+                    set_text: model.input(QuickPlayTarget::Singleplayer),
+                    connect_changed[sender] => move |entry| {
+                        sender.input(QuickPlayMsg::ValueChanged(
+                            QuickPlayTarget::Singleplayer,
+                            entry.text().to_string(),
+                        ));
+                    } @single_handler,
+                },
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.selected(QuickPlayTarget::Singleplayer),
+                },
+                connect_activated[sender] => move |_| {
+                    sender.input(QuickPlayMsg::TargetSelected(QuickPlayTarget::Singleplayer));
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "多人联机",
+                set_use_markup: false,
+                set_activatable: true,
+                #[name(multi_entry)]
+                add_suffix = &gtk::Entry {
+                    set_placeholder_text: Some("服务器地址"),
+                    set_width_chars: 18,
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_sensitive: !model.inherited,
+                    #[track = "model.input(QuickPlayTarget::Multiplayer) != multi_entry.text().as_str()"]
+                    #[block_signal(multi_handler)]
+                    set_text: model.input(QuickPlayTarget::Multiplayer),
+                    connect_changed[sender] => move |entry| {
+                        sender.input(QuickPlayMsg::ValueChanged(
+                            QuickPlayTarget::Multiplayer,
+                            entry.text().to_string(),
+                        ));
+                    } @multi_handler,
+                },
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.selected(QuickPlayTarget::Multiplayer),
+                },
+                connect_activated[sender] => move |_| {
+                    sender.input(QuickPlayMsg::TargetSelected(QuickPlayTarget::Multiplayer));
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "Realms",
+                set_use_markup: false,
+                set_activatable: true,
+                #[name(realms_entry)]
+                add_suffix = &gtk::Entry {
+                    set_placeholder_text: Some("Realm ID"),
+                    set_width_chars: 18,
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_sensitive: !model.inherited,
+                    #[track = "model.input(QuickPlayTarget::Realms) != realms_entry.text().as_str()"]
+                    #[block_signal(realms_handler)]
+                    set_text: model.input(QuickPlayTarget::Realms),
+                    connect_changed[sender] => move |entry| {
+                        sender.input(QuickPlayMsg::ValueChanged(
+                            QuickPlayTarget::Realms,
+                            entry.text().to_string(),
+                        ));
+                    } @realms_handler,
+                },
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.selected(QuickPlayTarget::Realms),
+                },
+                connect_activated[sender] => move |_| {
+                    sender.input(QuickPlayMsg::TargetSelected(QuickPlayTarget::Realms));
+                },
+            },
         }
     }
-}
 
-/// 选中某个目标：读取该行输入框的值；选「无」时清空配置。
-pub(super) fn selected(
-    page: &mut GameOptionsPage,
-    index: u32,
-    sender: &ComponentSender<GameOptionsPage>,
-) {
-    let inherited = page.inherited(GameOptionGroup::QuickPlay);
-    if index == 0 {
-        if page.launch.quick_play.is_none() && !inherited {
-            return;
-        }
-        page.launch.quick_play = None;
-        page.mark_override([GameOptionField::QuickPlay]);
-        page.sync_ui();
-        page.schedule_flush(sender);
-        return;
+    fn init(
+        init: Self::Init,
+        _root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let model = Self::from_sync(init);
+        let widgets = view_output!();
+        ComponentParts { model, widgets }
     }
-    let Some(target) = quick_play_target(index) else {
-        return;
-    };
-    if !inherited
-        && page
-            .launch
-            .quick_play
-            .as_ref()
-            .is_some_and(|quick| quick.target == target)
-    {
-        return;
-    }
-    let value = page.quick_play.entry(target).text().to_string();
-    page.launch.quick_play = Some(QuickPlayConfig { target, value });
-    page.mark_override([GameOptionField::QuickPlay]);
-    page.sync_ui();
-    page.schedule_flush(sender);
-}
 
-/// 某个目标的输入框改了文本：自动选中该目标。
-pub(super) fn value_changed(
-    page: &mut GameOptionsPage,
-    index: u32,
-    value: String,
-    sender: &ComponentSender<GameOptionsPage>,
-) {
-    let Some(target) = quick_play_target(index) else {
-        return;
-    };
-    let current = page.launch.quick_play.as_ref();
-    if current.is_some_and(|quick| quick.target == target && quick.value == value) {
-        return;
-    }
-    page.launch.quick_play = Some(QuickPlayConfig { target, value });
-    page.mark_override([GameOptionField::QuickPlay]);
-    sync(&page.quick_play, page.view(GameOptionGroup::QuickPlay));
-    page.schedule_flush(sender);
-}
-
-/// 快速游玩的一个目标行：右侧输入框 + 选中对勾。
-fn quick_play_row(
-    title: &str,
-    placeholder: &str,
-    index: u32,
-    sender: &ComponentSender<GameOptionsPage>,
-    syncing: &Rc<Cell<bool>>,
-) -> (FixedRow, gtk::Entry) {
-    let entry = gtk::Entry::builder()
-        .placeholder_text(placeholder)
-        .width_chars(18)
-        .valign(gtk::Align::Center)
-        .build();
-    entry.connect_changed({
-        let sender = sender.clone();
-        let syncing = Rc::clone(syncing);
-        move |entry| {
-            if syncing.get() {
-                return;
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+        match message {
+            QuickPlayMsg::Sync(sync) => self.apply_sync(sync),
+            QuickPlayMsg::NoneSelected => {
+                self.value = None;
+                let _ = sender.output(QuickPlayOut::Selected {
+                    target: None,
+                    value: String::new(),
+                });
             }
-            notify(
-                &sender,
-                GameOptionsMsg::QuickPlayValueChanged(index, entry.text().to_string()),
-            );
+            QuickPlayMsg::TargetSelected(target) => {
+                let value = self.input(target).to_string();
+                self.value = Some(QuickPlayConfig {
+                    target,
+                    value: value.clone(),
+                });
+                let _ = sender.output(QuickPlayOut::Selected {
+                    target: Some(target),
+                    value,
+                });
+            }
+            QuickPlayMsg::ValueChanged(target, value) => {
+                let slot = target_slot(target);
+                if self.inputs[slot] == value
+                    && self
+                        .value
+                        .as_ref()
+                        .is_some_and(|quick| quick.target == target && quick.value == value)
+                {
+                    return;
+                }
+                self.inputs[slot] = value.clone();
+                self.value = Some(QuickPlayConfig {
+                    target,
+                    value: value.clone(),
+                });
+                let _ = sender.output(QuickPlayOut::ValueChanged(target, value));
+            }
         }
-    });
-
-    let row = FixedRow::builder(title).suffix(&entry).keep_open().build();
-    row.row().connect_activated({
-        let sender = sender.clone();
-        move |_| notify(&sender, GameOptionsMsg::QuickPlaySelected(index))
-    });
-    (row, entry)
+    }
 }
 
-/// 下拉下标 → 快速游玩目标；0 是无。
-fn quick_play_target(index: u32) -> Option<QuickPlayTarget> {
-    match index {
-        1 => Some(QuickPlayTarget::Singleplayer),
-        2 => Some(QuickPlayTarget::Multiplayer),
-        3 => Some(QuickPlayTarget::Realms),
-        _ => None,
+fn target_slot(target: QuickPlayTarget) -> usize {
+    match target {
+        QuickPlayTarget::Singleplayer => 0,
+        QuickPlayTarget::Multiplayer => 1,
+        QuickPlayTarget::Realms => 2,
     }
 }
 
@@ -221,8 +314,8 @@ fn quick_play_target_label(target: QuickPlayTarget) -> &'static str {
     }
 }
 
-fn quick_play_label(launch: &LaunchConfig) -> String {
-    let Some(quick) = &launch.quick_play else {
+fn quick_play_label(quick: Option<&QuickPlayConfig>) -> String {
+    let Some(quick) = quick else {
         return "无".to_string();
     };
     let target = quick_play_target_label(quick.target);

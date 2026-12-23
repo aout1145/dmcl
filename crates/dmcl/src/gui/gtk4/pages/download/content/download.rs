@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use relm4::adw::prelude::*;
 use relm4::prelude::*;
 
 use dmcl_cache::FILE_HASH_CACHE;
@@ -13,31 +12,40 @@ use dmcl_content::{
 };
 use dmcl_game::InstanceLock;
 use dmcl_mirror::Source;
+use dmcl_task::CancelHandle;
 use dmcl_watch::{Event, EventKind, WatchSpec, WatchTarget, Watcher};
 
 use super::detail::DetailOut;
 use super::pending::{PendingDialog, PendingInit, PendingMsg, PendingOut, PendingStage};
 use super::resolve::{ResolveDownloadInit, download_items, download_task, resolve_download_task};
-use super::{ContentDownloadPage, ContentMsg, download_tab_title};
+use super::{ContentCmd, ContentDownloadPage, ContentMsg, download_tab_title};
 use crate::config::ContentDownloadMode;
 use crate::gui::gtk4::pages::settings::effective_game_dir;
 
 /// 内容目录事件合并成一次失效通知的静默期。
 const WATCH_DELAY: Duration = Duration::from_millis(200);
 
-/// 页面持有的后台任务；页面销毁、切换目录或作废解析时中止。
-pub(super) struct TaskGuard(relm4::JoinHandle<()>);
+/// 监听任务的取消句柄；丢弃时中止目录监听。
+pub(super) struct WatchHandle {
+    cancel: CancelHandle,
+}
 
-impl Drop for TaskGuard {
+impl Drop for WatchHandle {
     fn drop(&mut self) {
-        self.0.abort();
+        self.cancel.cancel();
     }
 }
 
-/// 进行中的依赖解析：代次用于丢弃过期结果，任务守卫在中止时释放实例锁。
+/// 进行中的依赖解析：代次用于丢弃过期结果，丢弃时取消任务以释放实例锁。
 pub(super) struct ActiveParse {
     id: u64,
-    _task: TaskGuard,
+    cancel: CancelHandle,
+}
+
+impl Drop for ActiveParse {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 /// 当前待下载列表窗口；窗口关闭回调带着代次回来，不能清掉之后新建的窗口。
@@ -56,10 +64,15 @@ pub(super) struct PendingSelection {
 
 #[derive(Debug)]
 pub(crate) enum DownloadMsg {
-    SetInstance {
-        name: String,
-    },
+    SetInstance { name: String },
     DetailOut(DetailOut),
+    FabClicked,
+    PendingOut(PendingOut),
+}
+
+/// 下载侧后台命令结果。
+#[derive(Debug)]
+pub(crate) enum DownloadCmd {
     PendingResolved {
         result: Result<Vec<ResolvedContent>, String>,
         parse_id: u64,
@@ -68,101 +81,195 @@ pub(crate) enum DownloadMsg {
         parse_id: u64,
         stage: PendingStage,
     },
-    FabClicked,
-    PendingOut(PendingOut),
 }
 
 impl ContentDownloadPage {
+    pub(super) fn has_pending_activity(&self) -> bool {
+        self.mode == ContentDownloadMode::Confirm
+            && (!self.pending.is_empty()
+                || !self.unresolved.is_empty()
+                || self.active_parse.is_some())
+    }
+
     pub(super) fn handle_download(&mut self, message: DownloadMsg, sender: ComponentSender<Self>) {
         match message {
-            DownloadMsg::SetInstance { name } => {
-                let (game_dir, _) = {
-                    let config = self.config.read();
-                    effective_game_dir(&config, &self.reference.root, &name)
-                };
-                let install_dir = game_dir.join(self.kind.dir());
-                let dir_changed = install_dir != self.install_dir;
-                let changed = name != self.reference.name || dir_changed;
-                self.reference.name = name;
-                self.install_dir = install_dir;
-                if changed {
-                    self.cancel_pending_resolution();
-                    if self.pending_dialog.is_some()
-                        && !self.unresolved.is_empty()
-                        && let Some(dialog) = self.pending_dialog.take()
-                    {
-                        dialog.controller.widget().close();
-                    }
-                    self.sync_close_dirty();
-                }
-                if dir_changed {
-                    self.restart_watch();
-                }
-                self.tab
-                    .set_title(&download_tab_title(self.kind, &self.reference.name));
+            DownloadMsg::SetInstance { name } => self.handle_set_instance(name, &sender),
+            DownloadMsg::DetailOut(out) => self.handle_detail_out(out, &sender),
+            DownloadMsg::FabClicked => self.handle_fab_clicked(&sender),
+            DownloadMsg::PendingOut(out) => self.handle_pending_out(out),
+        }
+    }
+
+    fn handle_set_instance(&mut self, name: String, sender: &ComponentSender<Self>) {
+        let (game_dir, _) = {
+            let config = self.config.read();
+            effective_game_dir(&config, &self.reference.root, &name)
+        };
+        let install_dir = game_dir.join(self.kind.dir());
+        let dir_changed = install_dir != self.install_dir;
+        let changed = name != self.reference.name || dir_changed;
+        self.reference.name = name;
+        self.install_dir = install_dir;
+        if changed {
+            self.cancel_pending_resolution();
+            if self.pending_dialog.is_some() && !self.unresolved.is_empty() {
+                self.close_pending_dialog();
             }
-            DownloadMsg::DetailOut(out) => match out {
-                DetailOut::Chosen {
-                    summary,
-                    version,
-                    optional,
-                } => match self.mode {
-                    ContentDownloadMode::NoConfirm => {
-                        let task_name = format!("下载 {}", summary.name);
-                        let (source, game, curseforge_api_key, concurrency) = self.download_setup();
-                        let graph = resolve_download_task(ResolveDownloadInit {
-                            providers: std::sync::Arc::clone(&self.providers),
-                            kind: self.kind,
-                            install_dir: self.install_dir.clone(),
-                            reference: self.reference.clone(),
-                            game_version: self.instance_game_version.clone(),
-                            loader: self.instance_loader.clone(),
-                            summary: *summary,
-                            version: *version,
-                            optional,
-                            concurrency,
-                            source,
-                            curseforge_api_key,
-                            game,
-                            name: task_name.clone(),
-                        });
-                        match graph {
-                            Ok(graph) => {
-                                let _ = self.shell.run(task_name, graph);
-                            }
-                            Err(err) => {
-                                self.shell.page_toast(
-                                    &self.page_toast,
-                                    &format!("无法提交下载：{err:#}"),
-                                );
-                            }
+        }
+        if dir_changed {
+            self.restart_watch(sender);
+        }
+        self.tab
+            .set_title(&download_tab_title(self.kind, &self.reference.name));
+    }
+
+    fn handle_detail_out(&mut self, out: DetailOut, sender: &ComponentSender<Self>) {
+        match out {
+            DetailOut::Chosen {
+                summary,
+                version,
+                optional,
+            } => match self.mode {
+                ContentDownloadMode::NoConfirm => {
+                    let task_name = format!("下载 {}", summary.name);
+                    let (source, game, curseforge_api_key, concurrency) = self.download_setup();
+                    let graph = resolve_download_task(ResolveDownloadInit {
+                        providers: std::sync::Arc::clone(&self.providers),
+                        kind: self.kind,
+                        install_dir: self.install_dir.clone(),
+                        reference: self.reference.clone(),
+                        game_version: self.instance_game_version.clone(),
+                        loader: self.instance_loader.clone(),
+                        summary: *summary,
+                        version: *version,
+                        optional,
+                        concurrency,
+                        source,
+                        curseforge_api_key,
+                        game,
+                        name: task_name.clone(),
+                    });
+                    match graph {
+                        Ok(graph) => {
+                            let _ = self.shell.run(task_name, graph);
                         }
-                    }
-                    ContentDownloadMode::Confirm => {
-                        if self.active_parse.is_some() {
+                        Err(err) => {
                             self.shell
-                                .page_toast(&self.page_toast, "正在解析依赖，请稍候");
-                            return;
+                                .page_toast(&self.page_toast, &format!("无法提交下载：{err:#}"));
                         }
-                        self.unresolved.push(PendingSelection {
-                            summary: *summary,
-                            version: *version,
-                            optional,
-                        });
-                        let total = self.pending.len() + self.unresolved.len();
-                        self.sync_close_dirty();
-                        if self.pending_dialog.is_some() {
-                            self.start_pending_resolution(sender);
-                        }
-                        self.shell.page_toast(
-                            &self.page_toast,
-                            &format!("已加入待下载列表，当前共 {total} 项待下载"),
-                        );
                     }
-                },
-                DetailOut::Closed => self.detail_dialog = None,
+                }
+                ContentDownloadMode::Confirm => {
+                    if self.active_parse.is_some() {
+                        self.shell
+                            .page_toast(&self.page_toast, "正在解析依赖，请稍候");
+                        return;
+                    }
+                    self.unresolved.push(PendingSelection {
+                        summary: *summary,
+                        version: *version,
+                        optional,
+                    });
+                    let total = self.pending.len() + self.unresolved.len();
+                    if self.pending_dialog.is_some() {
+                        self.start_pending_resolution(sender);
+                    }
+                    self.shell.page_toast(
+                        &self.page_toast,
+                        &format!("已加入待下载列表，当前共 {total} 项待下载"),
+                    );
+                }
             },
-            DownloadMsg::PendingResolved { result, parse_id } => {
+            DetailOut::Closed => self.detail_dialog = None,
+        }
+    }
+
+    fn handle_fab_clicked(&mut self, sender: &ComponentSender<Self>) {
+        if let Some(dialog) = &self.pending_dialog {
+            let _ = dialog.controller.sender().send(PendingMsg::Present);
+            return;
+        }
+        let needs_resolve = !self.unresolved.is_empty();
+        let stage = if needs_resolve {
+            PendingStage::LockingInstance
+        } else {
+            PendingStage::Ready
+        };
+        let dialog_id = self.fresh_token();
+        let controller = PendingDialog::builder()
+            .launch(PendingInit {
+                id: dialog_id,
+                window: self.window.clone(),
+                providers: std::sync::Arc::clone(&self.providers),
+                pending: self.pending.clone(),
+                stage,
+                source: self.source.clone(),
+                icons: std::sync::Arc::clone(&self.icons),
+                game_version: self.game_version.clone(),
+                loader: if self.kind == ContentType::Mod {
+                    self.loader.clone()
+                } else {
+                    None
+                },
+                kind: self.kind,
+            })
+            .forward(sender.input_sender(), |out| {
+                ContentMsg::Download(DownloadMsg::PendingOut(out))
+            });
+        self.pending_dialog = Some(PendingDialogHandle {
+            id: dialog_id,
+            controller,
+        });
+        if needs_resolve {
+            self.start_pending_resolution(sender);
+        }
+    }
+
+    fn handle_pending_out(&mut self, out: PendingOut) {
+        match out {
+            PendingOut::Remove(index) => {
+                if self.active_parse.is_none()
+                    && self.unresolved.is_empty()
+                    && index < self.pending.len()
+                {
+                    self.pending.remove(index);
+                    self.sync_pending_dialog();
+                }
+            }
+            PendingOut::Replace { index, version } => {
+                if self.active_parse.is_none()
+                    && self.unresolved.is_empty()
+                    && let Some(item) = self.pending.get_mut(index)
+                {
+                    item.version = *version;
+                    self.sync_pending_dialog();
+                }
+            }
+            PendingOut::Submit => {
+                if self.active_parse.is_none() && self.unresolved.is_empty() {
+                    self.submit_downloads();
+                }
+            }
+            PendingOut::Closed(id) => {
+                if self
+                    .pending_dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.id == id)
+                {
+                    self.pending_dialog = None;
+                    self.cancel_pending_resolution();
+                }
+            }
+        }
+    }
+
+    pub(super) fn handle_download_cmd(
+        &mut self,
+        message: DownloadCmd,
+        _sender: ComponentSender<Self>,
+    ) {
+        match message {
+            DownloadCmd::PendingResolved { result, parse_id } => {
                 // 切换实例会作废在途解析。
                 if self
                     .active_parse
@@ -183,16 +290,13 @@ impl ContentDownloadPage {
                         );
                     }
                     Err(err) => {
-                        if let Some(dialog) = self.pending_dialog.take() {
-                            dialog.controller.widget().close();
-                        }
+                        self.close_pending_dialog();
                         self.shell
                             .page_toast(&self.page_toast, &format!("解析依赖失败：{err}"));
                     }
                 }
-                self.sync_close_dirty();
             }
-            DownloadMsg::PendingStage { parse_id, stage } => {
+            DownloadCmd::PendingStage { parse_id, stage } => {
                 if self
                     .active_parse
                     .as_ref()
@@ -201,91 +305,22 @@ impl ContentDownloadPage {
                     self.set_pending_dialog_stage(stage);
                 }
             }
-            DownloadMsg::FabClicked => {
-                if let Some(dialog) = &self.pending_dialog {
-                    dialog.controller.widget().present(Some(&self.window));
-                    return;
-                }
-                let needs_resolve = !self.unresolved.is_empty();
-                let stage = if needs_resolve {
-                    PendingStage::LockingInstance
-                } else {
-                    PendingStage::Ready
-                };
-                let dialog_id = self.fresh_token();
-                let controller = PendingDialog::builder()
-                    .launch(PendingInit {
-                        id: dialog_id,
-                        window: self.window.clone(),
-                        providers: std::sync::Arc::clone(&self.providers),
-                        pending: self.pending.clone(),
-                        stage,
-                        source: self.source.clone(),
-                        icons: std::sync::Arc::clone(&self.icons),
-                        game_version: self.game_version.clone(),
-                        loader: if self.kind == ContentType::Mod {
-                            self.loader.clone()
-                        } else {
-                            None
-                        },
-                        kind: self.kind,
-                    })
-                    .forward(sender.input_sender(), |out| {
-                        ContentMsg::Download(DownloadMsg::PendingOut(out))
-                    });
-                self.pending_dialog = Some(PendingDialogHandle {
-                    id: dialog_id,
-                    controller,
-                });
-                if needs_resolve {
-                    self.start_pending_resolution(sender);
-                }
-            }
-            DownloadMsg::PendingOut(out) => match out {
-                PendingOut::Remove(index) => {
-                    if self.active_parse.is_none()
-                        && self.unresolved.is_empty()
-                        && index < self.pending.len()
-                    {
-                        self.pending.remove(index);
-                        self.sync_pending_dialog();
-                        self.sync_close_dirty();
-                    }
-                }
-                PendingOut::Replace { index, version } => {
-                    if self.active_parse.is_none()
-                        && self.unresolved.is_empty()
-                        && let Some(item) = self.pending.get_mut(index)
-                    {
-                        item.version = *version;
-                        self.sync_pending_dialog();
-                    }
-                }
-                PendingOut::Submit => {
-                    if self.active_parse.is_none() && self.unresolved.is_empty() {
-                        self.submit_downloads();
-                    }
-                }
-                PendingOut::Closed(id) => {
-                    if self
-                        .pending_dialog
-                        .as_ref()
-                        .is_some_and(|dialog| dialog.id == id)
-                    {
-                        self.pending_dialog = None;
-                        self.cancel_pending_resolution();
-                        self.sync_close_dirty();
-                    }
-                }
-            },
         }
     }
 
-    pub(super) fn restart_watch(&mut self) {
-        self.watch_task = Some(TaskGuard(relm4::spawn(watch_install_dir(
-            self.install_dir.clone(),
-            self.kind,
-        ))));
+    pub(super) fn restart_watch(&mut self, sender: &ComponentSender<Self>) {
+        let cancel = CancelHandle::default();
+        let task_cancel = cancel.clone();
+        let install_dir = self.install_dir.clone();
+        let kind = self.kind;
+        self.watch = Some(WatchHandle { cancel });
+        sender.command(move |_out, shutdown| async move {
+            tokio::select! {
+                _ = task_cancel.cancelled() => {}
+                _ = shutdown.wait() => {}
+                _ = watch_install_dir(install_dir, kind) => {}
+            }
+        });
     }
 
     fn fresh_token(&mut self) -> u64 {
@@ -302,13 +337,10 @@ impl ContentDownloadPage {
         }
     }
 
-    fn sync_close_dirty(&self) {
-        self.pending_dirty.set(
-            self.mode == ContentDownloadMode::Confirm
-                && (!self.pending.is_empty()
-                    || !self.unresolved.is_empty()
-                    || self.active_parse.is_some()),
-        );
+    fn close_pending_dialog(&self) {
+        if let Some(dialog) = &self.pending_dialog {
+            let _ = dialog.controller.sender().send(PendingMsg::Close);
+        }
     }
 
     fn set_pending_dialog_stage(&self, stage: PendingStage) {
@@ -323,13 +355,12 @@ impl ContentDownloadPage {
     }
 
     /// 等待前一个下载任务结束后，统一解析所有未解析的选择。
-    fn start_pending_resolution(&mut self, sender: ComponentSender<Self>) {
+    fn start_pending_resolution(&mut self, sender: &ComponentSender<Self>) {
         if self.active_parse.is_some() || self.unresolved.is_empty() {
             return;
         }
         let parse_id = self.fresh_token();
         self.set_pending_dialog_stage(PendingStage::LockingInstance);
-        self.sync_close_dirty();
         let providers = std::sync::Arc::clone(&self.providers);
         let kind = self.kind;
         let install_dir = self.install_dir.clone();
@@ -339,16 +370,21 @@ impl ContentDownloadPage {
         let pending = self.pending.clone();
         let selections = self.unresolved.clone();
         let concurrency = self.config.read().download.max_connections.max(1);
-        let task =
-            relm4::spawn(async move {
+        let cancel = CancelHandle::default();
+        let task_cancel = cancel.clone();
+        self.active_parse = Some(ActiveParse {
+            id: parse_id,
+            cancel,
+        });
+        sender.command(move |out, shutdown| async move {
+            let stage_out = out.clone();
+            let run = async {
+                let _lock = InstanceLock::acquire(&reference).await;
+                let _ = stage_out.send(ContentCmd::Download(DownloadCmd::PendingStage {
+                    parse_id,
+                    stage: PendingStage::Resolving,
+                }));
                 let result: Result<Vec<ResolvedContent>, String> = async {
-                    let _lock = InstanceLock::acquire(&reference).await;
-                    let _ = sender.input_sender().send(ContentMsg::Download(
-                        DownloadMsg::PendingStage {
-                            parse_id,
-                            stage: PendingStage::Resolving,
-                        },
-                    ));
                     let context = ContentContext {
                         providers: &providers,
                         kind,
@@ -372,13 +408,15 @@ impl ContentDownloadPage {
                     Ok(pending)
                 }
                 .await;
-                let _ = sender.input_sender().send(ContentMsg::Download(
-                    DownloadMsg::PendingResolved { result, parse_id },
-                ));
-            });
-        self.active_parse = Some(ActiveParse {
-            id: parse_id,
-            _task: TaskGuard(task),
+                ContentCmd::Download(DownloadCmd::PendingResolved { result, parse_id })
+            };
+            tokio::select! {
+                _ = task_cancel.cancelled() => {}
+                _ = shutdown.wait() => {}
+                cmd = run => {
+                    let _ = out.send(cmd);
+                }
+            }
         });
     }
 
@@ -425,7 +463,6 @@ impl ContentDownloadPage {
         let _ = self.shell.run(task_name, graph);
         self.pending.clear();
         self.sync_pending_dialog();
-        self.sync_close_dirty();
         self.shell.open_tasks();
         self.shell
             .page_toast(&self.page_toast, &format!("已提交 {count} 项下载任务"));

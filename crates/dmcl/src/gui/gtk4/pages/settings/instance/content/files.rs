@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
+use relm4::prelude::*;
 
-use super::Emit;
+use super::{ContentMsg, ContentPage, ContentPageCmd};
+use crate::gui::gtk4::widgets::content_list::ContentListMsg;
 
 /// 文件操作完成后交给页面的结果。
 #[derive(Debug)]
-pub(super) enum FilesOutcome {
+pub(crate) enum FilesOutcome {
     Toggled {
         action: &'static str,
         title: String,
@@ -28,18 +30,21 @@ pub(super) enum FilesOutcome {
 pub(crate) enum FilesMsg {
     /// 删除确认框的结果。
     DeleteResponse { path: PathBuf, confirmed: bool },
-    /// 禁用 / 启用重命名完成。
-    Toggled {
-        action: &'static str,
-        title: String,
-        result: Result<(), String>,
-    },
-    /// 删除内容文件完成。
-    Deleted {
-        path: PathBuf,
-        title: String,
-        result: Result<(), String>,
-    },
+}
+
+/// 文件操作状态机返回的下一步动作。
+#[derive(Debug)]
+pub(super) enum FilesEffect {
+    None,
+    StartDelete { path: PathBuf, title: String },
+}
+
+/// 一次禁用 / 启用重命名任务。
+pub(super) struct ToggleJob {
+    pub(super) action: &'static str,
+    pub(super) title: String,
+    pub(super) path: PathBuf,
+    pub(super) target: PathBuf,
 }
 
 /// 当前占用文件操作的状态；禁用 / 启用、删除与升级流程互斥。
@@ -74,78 +79,50 @@ impl FileActions {
     }
 
     /// 启动禁用 / 启用重命名；路径不可用时立即返回错误。
-    pub(super) fn toggle(
+    pub(super) fn begin_toggle(
         &mut self,
         path: PathBuf,
         title: String,
         disabled: bool,
-        emit: Emit<FilesMsg>,
-    ) -> Result<(), String> {
+    ) -> Result<ToggleJob, String> {
+        if let Some(text) = self.busy_text() {
+            return Err(text.to_string());
+        }
         let target = toggled_path(&path)?;
         let action = if disabled { "启用" } else { "禁用" };
         self.pending = Some(PendingOperation::TogglingDisabled);
-        relm4::spawn(async move {
-            let result = async {
-                match tokio::fs::try_exists(&target).await {
-                    Ok(true) => return Err(format!("目标已存在：{}", target.display())),
-                    Ok(false) => {}
-                    Err(err) => return Err(format!("{}：{err}", target.display())),
-                }
-                tokio::fs::rename(&path, &target)
-                    .await
-                    .map_err(|err| format!("{}：{err}", path.display()))
-            }
-            .await;
-            emit(FilesMsg::Toggled {
-                action,
-                title,
-                result,
-            });
-        });
-        Ok(())
+        Ok(ToggleJob {
+            action,
+            title,
+            path,
+            target,
+        })
     }
 
-    /// 弹出删除确认框；已有操作占用时返回 false。
-    pub(super) fn request_delete(
+    pub(super) fn finish_toggle(
         &mut self,
-        path: PathBuf,
+        action: &'static str,
         title: String,
-        window: &gtk::Window,
-        emit: Emit<FilesMsg>,
-    ) -> bool {
+        result: Result<(), String>,
+    ) -> FilesOutcome {
+        self.pending = None;
+        FilesOutcome::Toggled {
+            action,
+            title,
+            result,
+        }
+    }
+
+    /// 登记删除确认框；已有操作占用时返回 false。
+    pub(super) fn begin_delete(&mut self, path: PathBuf, title: String) -> bool {
         if self.pending.is_some() {
             return false;
         }
-        let filename = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let dialog = adw::AlertDialog::builder()
-            .heading(format!("删除「{title}」？"))
-            .body(format!("将永久删除「{filename}」且无法恢复。"))
-            .build();
-        dialog.add_response("cancel", "取消");
-        dialog.add_response("delete", "删除");
-        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
-        let response_path = path.clone();
-        dialog.connect_response(None, move |_, response| {
-            emit(FilesMsg::DeleteResponse {
-                path: response_path.clone(),
-                confirmed: response == "delete",
-            });
-        });
         self.pending = Some(PendingOperation::ConfirmingDelete { path, title });
-        dialog.present(Some(window));
         true
     }
 
-    pub(super) fn handle(
-        &mut self,
-        message: FilesMsg,
-        emit: Emit<FilesMsg>,
-    ) -> Option<FilesOutcome> {
+    pub(super) fn handle_message(&mut self, message: FilesMsg) -> FilesEffect {
         match message {
             FilesMsg::DeleteResponse { path, confirmed } => {
                 let title = match self.pending.as_ref() {
@@ -153,50 +130,32 @@ impl FileActions {
                         path: pending,
                         title,
                     }) if *pending == path => title.clone(),
-                    _ => return None,
+                    _ => return FilesEffect::None,
                 };
                 if !confirmed {
                     self.pending = None;
-                    return None;
+                    return FilesEffect::None;
                 }
                 self.pending = Some(PendingOperation::Deleting {
                     path: path.clone(),
                     title: title.clone(),
                 });
-                relm4::spawn(async move {
-                    let result = remove_paths(std::slice::from_ref(&path)).await;
-                    emit(FilesMsg::Deleted {
-                        path,
-                        title,
-                        result,
-                    });
-                });
-                None
+                FilesEffect::StartDelete { path, title }
             }
-            FilesMsg::Toggled {
-                action,
-                title,
-                result,
-            } => {
-                self.pending = None;
-                Some(FilesOutcome::Toggled {
-                    action,
-                    title,
-                    result,
-                })
-            }
-            FilesMsg::Deleted {
-                path,
-                title,
-                result,
-            } => {
-                self.pending = None;
-                Some(FilesOutcome::Deleted {
-                    path,
-                    title,
-                    result,
-                })
-            }
+        }
+    }
+
+    pub(super) fn finish_delete(
+        &mut self,
+        path: PathBuf,
+        title: String,
+        result: Result<(), String>,
+    ) -> FilesOutcome {
+        self.pending = None;
+        FilesOutcome::Deleted {
+            path,
+            title,
+            result,
         }
     }
 }
@@ -240,6 +199,185 @@ pub(super) async fn remove_paths(paths: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
+impl ContentPage {
+    pub(super) fn handle_files_message(
+        &mut self,
+        message: FilesMsg,
+        sender: &ComponentSender<Self>,
+    ) {
+        match self.files.handle_message(message) {
+            FilesEffect::None => {}
+            FilesEffect::StartDelete { path, title } => {
+                sender.oneshot_command(async move {
+                    let result = remove_paths(std::slice::from_ref(&path)).await;
+                    ContentPageCmd::Files(FilesOutcome::Deleted {
+                        path,
+                        title,
+                        result,
+                    })
+                });
+            }
+        }
+    }
+
+    pub(super) fn handle_files_outcome(&mut self, outcome: FilesOutcome) {
+        match outcome {
+            FilesOutcome::Toggled {
+                action,
+                title,
+                result,
+            } => {
+                match result {
+                    Ok(()) => self
+                        .shell
+                        .page_toast(&self.page_toast, &format!("已{action} {title}")),
+                    Err(err) => self
+                        .shell
+                        .page_toast(&self.page_toast, &format!("{action}失败：{err}")),
+                }
+                self.library.mark_stale();
+            }
+            FilesOutcome::Deleted {
+                path,
+                title,
+                result,
+            } => {
+                match result {
+                    Ok(()) => {
+                        self.detail.close_path(&path);
+                        self.shell
+                            .page_toast(&self.page_toast, &format!("已删除 {title}"));
+                    }
+                    Err(err) => self
+                        .shell
+                        .page_toast(&self.page_toast, &format!("删除失败：{err}")),
+                }
+                self.library.mark_stale();
+            }
+        }
+    }
+
+    pub(super) fn request_delete(&mut self, path: PathBuf, sender: &ComponentSender<Self>) {
+        if self.library.loading() || self.upgrade_flow_active() {
+            let text = self.operation_blocked_text();
+            self.shell.page_toast(&self.page_toast, text);
+            return;
+        }
+        let Some(row) = self.library.row_by_path(&path).cloned() else {
+            self.shell
+                .page_toast(&self.page_toast, "内容已变化，请重新打开");
+            return;
+        };
+        let Some(window) = relm4::main_adw_application().active_window() else {
+            return;
+        };
+        if !self.files.begin_delete(row.path.clone(), row.title.clone()) {
+            let text = self.operation_blocked_text();
+            self.shell.page_toast(&self.page_toast, text);
+            return;
+        }
+        show_delete_confirm(&window, row.path, row.title, sender.input_sender().clone());
+    }
+
+    pub(super) fn toggle_disabled(&mut self, index: usize, sender: &ComponentSender<Self>) {
+        let Some(row) = self.library.row(index).cloned() else {
+            return;
+        };
+        if self.library.loading() || self.upgrade_flow_active() {
+            self.revert_toggle(index, row.disabled);
+            let text = self.operation_blocked_text();
+            self.shell.page_toast(&self.page_toast, text);
+            return;
+        }
+        match self
+            .files
+            .begin_toggle(row.path.clone(), row.title.clone(), row.disabled)
+        {
+            Ok(job) => {
+                sender.oneshot_command(async move {
+                    let result = async {
+                        match tokio::fs::try_exists(&job.target).await {
+                            Ok(true) => {
+                                return Err(format!("目标已存在：{}", job.target.display()));
+                            }
+                            Ok(false) => {}
+                            Err(err) => {
+                                return Err(format!("{}：{err}", job.target.display()));
+                            }
+                        }
+                        tokio::fs::rename(&job.path, &job.target)
+                            .await
+                            .map_err(|err| format!("{}：{err}", job.path.display()))
+                    }
+                    .await;
+                    ContentPageCmd::Files(FilesOutcome::Toggled {
+                        action: job.action,
+                        title: job.title,
+                        result,
+                    })
+                });
+            }
+            Err(err) => {
+                self.revert_toggle(index, row.disabled);
+                self.shell.page_toast(&self.page_toast, &err);
+            }
+        }
+    }
+
+    fn revert_toggle(&self, index: usize, disabled: bool) {
+        let _ = self
+            .list
+            .sender()
+            .send(ContentListMsg::SetDisabled { index, disabled });
+    }
+
+    fn operation_blocked_text(&self) -> &'static str {
+        if self.library.loading() {
+            "正在读取内容，请稍候"
+        } else if self.upgrade.is_running() {
+            "正在升级，请稍候"
+        } else if let Some(text) = self.files.busy_text() {
+            text
+        } else if self.upgrade.has_checks() {
+            "正在检查更新，请稍候"
+        } else {
+            "正在处理升级确认，请稍候"
+        }
+    }
+}
+
+/// 删除内容的确认框；确认结果通过克隆的消息发送者送回页面。
+fn show_delete_confirm(
+    window: &gtk::Window,
+    path: PathBuf,
+    title: String,
+    input: relm4::Sender<ContentMsg>,
+) {
+    let filename = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("删除「{title}」？"))
+        .heading_use_markup(false)
+        .body_use_markup(false)
+        .body(format!("将永久删除「{filename}」且无法恢复。"))
+        .build();
+    dialog.add_response("cancel", "取消");
+    dialog.add_response("delete", "删除");
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |dialog, response| {
+        let _ = input.send(ContentMsg::Files(FilesMsg::DeleteResponse {
+            path: path.clone(),
+            confirmed: response == "delete",
+        }));
+        dialog.close();
+    });
+    dialog.present(Some(window));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,5 +387,41 @@ mod tests {
         assert_eq!(toggled_name("example.jar"), "example.jar.disabled");
         assert_eq!(toggled_name("example.jar.disabled"), "example.jar");
         assert_eq!(toggled_name("Pack.disabled"), "Pack");
+    }
+
+    #[test]
+    fn delete_confirmation_only_starts_delete_for_matching_path() {
+        let mut actions = FileActions::default();
+        let path = std::env::temp_dir().join("dmcl-content-delete-state.jar");
+        assert!(actions.begin_delete(path.clone(), "示例".to_string()));
+        assert!(actions.is_busy());
+
+        assert!(matches!(
+            actions.handle_message(FilesMsg::DeleteResponse {
+                path: path.with_extension("other"),
+                confirmed: true,
+            }),
+            FilesEffect::None
+        ));
+        assert!(actions.is_busy());
+
+        assert!(matches!(
+            actions.handle_message(FilesMsg::DeleteResponse {
+                path: path.clone(),
+                confirmed: false,
+            }),
+            FilesEffect::None
+        ));
+        assert!(!actions.is_busy());
+
+        assert!(actions.begin_delete(path.clone(), "示例".to_string()));
+        assert!(matches!(
+            actions.handle_message(FilesMsg::DeleteResponse {
+                path,
+                confirmed: true,
+            }),
+            FilesEffect::StartDelete { .. }
+        ));
+        assert_eq!(actions.busy_text(), Some("正在删除，请稍候"));
     }
 }

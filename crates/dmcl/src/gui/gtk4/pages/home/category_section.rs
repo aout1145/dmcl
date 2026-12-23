@@ -8,25 +8,27 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use super::InstanceState;
-use super::instance_card::{CardOut, InstanceCard};
-use crate::gui::gtk4::widgets::instance_icon::InstanceIcon;
+use super::instance_card::{CardOut, InstanceCard, InstanceCardInit};
 
 /// 没有分类（或分类为空白）的实例使用的组名。
 pub(crate) const UNCATEGORIZED: &str = "未分类";
 
+/// 一个分类分组的初始化数据。
+#[derive(Debug)]
+pub(crate) struct CategorySectionInit {
+    pub(crate) title: String,
+    pub(crate) cards: Vec<InstanceCardInit>,
+}
+
 /// 一个分类分组。
 pub(crate) struct CategorySection {
-    title: String,
+    pub(crate) title: String,
     pub(crate) cards: FactoryVecDeque<InstanceCard>,
 }
 
 #[relm4::factory(pub(crate))]
 impl FactoryComponent for CategorySection {
-    type Init = (
-        String,
-        Vec<(String, InstanceState, bool, Option<InstanceIcon>)>,
-    );
+    type Init = CategorySectionInit;
     type Input = ();
     type Output = CardOut;
     type CommandOutput = ();
@@ -53,21 +55,20 @@ impl FactoryComponent for CategorySection {
         }
     }
 
-    fn init_model(
-        (title, entries): Self::Init,
-        _index: &DynamicIndex,
-        sender: FactorySender<Self>,
-    ) -> Self {
+    fn init_model(init: Self::Init, _index: &DynamicIndex, sender: FactorySender<Self>) -> Self {
         let mut cards = FactoryVecDeque::builder()
             .launch(adw::WrapBox::new())
             .forward(sender.output_sender(), |out| out);
         {
             let mut guard = cards.guard();
-            for entry in entries {
-                guard.push_back(entry);
+            for card in init.cards {
+                guard.push_back(card);
             }
         }
-        Self { title, cards }
+        Self {
+            title: init.title,
+            cards,
+        }
     }
 
     fn init_widgets(

@@ -26,7 +26,7 @@ pub(crate) use task_card::CSS;
 /// 任务图的最终结果。
 pub(crate) use task_view::TaskOutcome;
 
-use super::ToastService;
+use super::{ToastService, main_window};
 use task_card::{CardOut, TaskCard};
 
 /// 任务对话框发给 root 的消息。
@@ -46,17 +46,23 @@ pub(crate) struct TaskCenter {
     cancels: HashMap<u64, CancelHandle>,
     /// 弹起止提示用。
     toasts: ToastService,
-    /// 主窗口：对话框和确认框都 `present` 在它里面。
-    window: adw::ApplicationWindow,
     /// 上次上报给标题栏的未结束任务数，只在变化时发消息。
     reported_running: usize,
+    /// 退出流程阶段；确认退出后等待所有任务（含回滚）结束。
+    quit: QuitPhase,
+}
+
+/// 关闭主窗口的退出流程阶段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuitPhase {
+    Idle,
     /// 已确认取消任务退出：等所有任务（含回滚）结束后再通知 app 层退出。
-    quitting: bool,
+    Canceling,
 }
 
 #[relm4::component(pub(crate))]
 impl SimpleComponent for TaskCenter {
-    type Init = (adw::ApplicationWindow, ToastService);
+    type Init = ToastService;
     type Input = TaskMsg;
     type Output = TaskCenterOut;
 
@@ -102,7 +108,7 @@ impl SimpleComponent for TaskCenter {
     }
 
     fn init(
-        (window, toasts): Self::Init,
+        toasts: Self::Init,
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
@@ -117,9 +123,8 @@ impl SimpleComponent for TaskCenter {
             cards,
             cancels: HashMap::new(),
             toasts,
-            window,
             reported_running: 0,
-            quitting: false,
+            quit: QuitPhase::Idle,
         };
 
         let cards_box = model.cards.widget();
@@ -131,7 +136,11 @@ impl SimpleComponent for TaskCenter {
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
         match message {
-            TaskMsg::Open => self.dialog.present(Some(&self.window)),
+            TaskMsg::Open => {
+                if let Some(window) = main_window() {
+                    self.dialog.present(Some(&window));
+                }
+            }
             TaskMsg::Start { id, name, cancel } => {
                 self.cards.guard().push_front((id, name.clone()));
                 self.cancels.insert(id, cancel);
@@ -152,7 +161,9 @@ impl SimpleComponent for TaskCenter {
                         .find(|card| card.id == id)
                         .map(|card| card.name().to_string())
                         .unwrap_or_else(|| "确认".to_string());
-                    confirm::ask(&self.window, &title, message, decision.clone());
+                    if let Some(window) = main_window() {
+                        confirm::ask(&window, &title, message, decision.clone());
+                    }
                 }
                 let index = self.cards.iter().position(|card| card.id == id);
                 if let Some(index) = index {
@@ -207,7 +218,7 @@ impl SimpleComponent for TaskCenter {
             }
             TaskMsg::Closed => self.clear_succeeded(),
             TaskMsg::CloseMain => {
-                if self.quitting {
+                if self.quit != QuitPhase::Idle {
                     return;
                 }
                 if self.cards.iter().any(|card| !card.is_finished()) {
@@ -217,10 +228,10 @@ impl SimpleComponent for TaskCenter {
                 }
             }
             TaskMsg::CancelAllAndQuit => {
-                if self.quitting {
+                if self.quit != QuitPhase::Idle {
                     return;
                 }
-                self.quitting = true;
+                self.quit = QuitPhase::Canceling;
                 self.cancel_unfinished();
                 self.finish_quit_if_ready(&sender);
             }
@@ -237,7 +248,7 @@ impl SimpleComponent for TaskCenter {
 impl TaskCenter {
     /// 所有任务都结束后才允许销毁窗口，否则进程退出会打断仍在执行的回滚。
     fn finish_quit_if_ready(&self, sender: &ComponentSender<Self>) {
-        if self.quitting && self.cards.iter().all(TaskCard::is_finished) {
+        if self.quit == QuitPhase::Canceling && self.cards.iter().all(TaskCard::is_finished) {
             let _ = sender.output(TaskCenterOut::Quit);
         }
     }
@@ -254,15 +265,17 @@ impl TaskCenter {
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
 
-        let sender = sender.clone();
+        let input = sender.input_sender().clone();
         dialog.connect_response(None, move |_, response| {
             if response == "quit" {
-                sender.input(TaskMsg::CancelAllAndQuit);
+                let _ = input.send(TaskMsg::CancelAllAndQuit);
             }
         });
 
         // 与任务对话框共用主窗口的对话框宿主，present 后显示在它上层。
-        dialog.present(Some(&self.window));
+        if let Some(window) = main_window() {
+            dialog.present(Some(&window));
+        }
     }
 
     /// 给所有还没结束的卡片发取消请求；已经结束的不动。

@@ -6,62 +6,246 @@
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
+use relm4::gtk::glib;
+use relm4::prelude::*;
 
-use crate::config::ConfigError;
+use crate::config::{ConfigError, LaunchConfig};
 use crate::gui::gtk4::app::config_warning::{backup_and_writeback_summary, warning_message};
+use crate::gui::gtk4::dialog_content;
 
-/// 在启动链开始前弹一个模态确认框。
-///
-/// 「取消」是默认响应；只有点「继续启动」才调用 `on_continue`。
-pub(crate) fn show<F, C>(
-    parent: &impl IsA<gtk::Widget>,
-    error: &ConfigError,
-    on_continue: F,
-    on_cancel: C,
-) where
-    F: Fn() + 'static,
-    C: Fn() + 'static,
-{
-    let body = backup_and_writeback_summary(error);
-    let dialog = adw::AlertDialog::new(Some("实例配置有警告"), body.as_deref());
-    dialog.add_response("cancel", "取消");
-    dialog.add_response("continue", "继续启动");
-    dialog.set_response_appearance("continue", adw::ResponseAppearance::Suggested);
-    dialog.set_default_response(Some("cancel"));
-    dialog.set_close_response("cancel");
+/// 警告确认框的初始化快照。
+pub(crate) struct InstanceWarningInit {
+    pub(crate) name: String,
+    pub(crate) token: u64,
+    pub(crate) launch: LaunchConfig,
+    pub(crate) error: ConfigError,
+}
 
-    let list = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    for warning in &error.warnings {
-        let item = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let message = gtk::Label::new(Some(&warning_message(warning)));
-        message.set_xalign(0.0);
-        message.set_wrap(true);
-        message.set_max_width_chars(48);
-        message.add_css_class("heading");
-        let detail = gtk::Label::new(Some(&warning.reason));
-        detail.set_xalign(0.0);
-        detail.set_wrap(true);
-        detail.set_max_width_chars(52);
-        detail.add_css_class("caption");
-        detail.add_css_class("dim-label");
-        item.append(&message);
-        item.append(&detail);
-        list.append(&item);
+/// 警告确认框发给主页的输出。
+#[derive(Debug)]
+pub(crate) enum InstanceWarningOut {
+    Continue {
+        name: String,
+        token: u64,
+        launch: LaunchConfig,
+    },
+    Cancelled {
+        name: String,
+        token: u64,
+    },
+    /// 对话框已关闭，父组件可以释放控制器。
+    Closed,
+}
+
+/// 警告确认框收到的消息。
+#[derive(Debug)]
+pub(crate) enum InstanceWarningMsg {
+    Continue,
+    Cancel,
+    Closed,
+}
+
+/// 一条警告的列表行。
+struct WarningItem {
+    message: String,
+    detail: String,
+}
+
+#[relm4::factory]
+impl FactoryComponent for WarningItem {
+    type Init = (String, String);
+    type Input = ();
+    type Output = ();
+    type CommandOutput = ();
+    type ParentWidget = gtk::Box;
+    type Index = DynamicIndex;
+
+    view! {
+        gtk::Box {
+            set_orientation: gtk::Orientation::Vertical,
+            set_spacing: 2,
+
+            gtk::Label {
+                set_label: &self.message,
+                set_xalign: 0.0,
+                set_wrap: true,
+                set_max_width_chars: 48,
+                add_css_class: "heading",
+            },
+
+            gtk::Label {
+                set_label: &self.detail,
+                set_xalign: 0.0,
+                set_wrap: true,
+                set_max_width_chars: 52,
+                add_css_class: "caption",
+                add_css_class: "dim-label",
+            },
+        }
     }
 
-    let scroll = gtk::ScrolledWindow::new();
-    scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
-    scroll.set_max_content_height(320);
-    scroll.set_propagate_natural_height(true);
-    scroll.set_child(Some(&list));
-    dialog.set_extra_child(Some(&scroll));
+    fn init_model(
+        (message, detail): Self::Init,
+        _index: &DynamicIndex,
+        _sender: FactorySender<Self>,
+    ) -> Self {
+        Self { message, detail }
+    }
 
-    dialog.connect_response(None, move |_, response| {
-        if response == "continue" {
-            on_continue();
-        } else {
-            on_cancel();
+    fn init_widgets(
+        &mut self,
+        _index: &DynamicIndex,
+        _root: Self::Root,
+        _returned_widget: &gtk::Widget,
+        _sender: FactorySender<Self>,
+    ) -> Self::Widgets {
+        let widgets = view_output!();
+        widgets
+    }
+}
+
+/// 实例配置警告确认框。
+pub(crate) struct InstanceWarningDialog {
+    dialog: adw::Dialog,
+    name: String,
+    token: u64,
+    launch: LaunchConfig,
+    body: String,
+    /// 已经通过按钮确认 / 取消；关闭信号只需通知父组件释放控制器。
+    resolved: bool,
+    warnings: FactoryVecDeque<WarningItem>,
+}
+
+#[relm4::component(pub(crate))]
+impl SimpleComponent for InstanceWarningDialog {
+    type Init = InstanceWarningInit;
+    type Input = InstanceWarningMsg;
+    type Output = InstanceWarningOut;
+
+    view! {
+        adw::Dialog {
+            set_title: "实例配置有警告",
+            set_content_width: 520,
+            connect_closed[sender] => move |_| {
+                sender.input(InstanceWarningMsg::Closed);
+            },
+
+            #[wrap(Some)]
+            set_child = &adw::ToolbarView {
+                add_top_bar = &adw::HeaderBar {},
+
+                #[wrap(Some)]
+                set_content = &dialog_content(12) {
+                    append = &gtk::Label {
+                        set_label: model.body.as_str(),
+                        set_visible: !model.body.is_empty(),
+                        set_wrap: true,
+                        set_xalign: 0.0,
+                    },
+
+                    append = &gtk::ScrolledWindow {
+                        set_hscrollbar_policy: gtk::PolicyType::Never,
+                        set_max_content_height: 320,
+                        set_propagate_natural_height: true,
+
+                        #[local_ref]
+                        warnings_widget -> gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 10,
+                        },
+                    },
+
+                    append = &gtk::Box {
+                        set_orientation: gtk::Orientation::Horizontal,
+                        set_spacing: 8,
+                        set_halign: gtk::Align::End,
+
+                        append = &gtk::Button {
+                            set_label: "取消",
+                            connect_clicked[sender] => move |_| {
+                                sender.input(InstanceWarningMsg::Cancel);
+                            },
+                        },
+
+                        append = &gtk::Button {
+                            set_label: "继续启动",
+                            add_css_class: "suggested-action",
+                            connect_clicked[sender] => move |_| {
+                                sender.input(InstanceWarningMsg::Continue);
+                            },
+                        },
+                    },
+                },
+            },
         }
-    });
-    dialog.present(Some(parent));
+    }
+
+    fn init(
+        init: Self::Init,
+        root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let InstanceWarningInit {
+            name,
+            token,
+            launch,
+            error,
+        } = init;
+        let mut warnings = FactoryVecDeque::builder()
+            .launch(gtk::Box::new(gtk::Orientation::Vertical, 10))
+            .detach();
+        {
+            let mut guard = warnings.guard();
+            for warning in &error.warnings {
+                guard.push_back((warning_message(warning), warning.reason.clone()));
+            }
+        }
+        let model = InstanceWarningDialog {
+            dialog: root.clone(),
+            name,
+            token,
+            launch,
+            body: backup_and_writeback_summary(&error).unwrap_or_default(),
+            resolved: false,
+            warnings,
+        };
+        let warnings_widget = model.warnings.widget();
+        let widgets = view_output!();
+        let parent = relm4::main_adw_application().active_window();
+        glib::idle_add_local_once(move || {
+            root.present(parent.as_ref());
+        });
+        ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+        match message {
+            InstanceWarningMsg::Continue => {
+                self.resolved = true;
+                let _ = sender.output(InstanceWarningOut::Continue {
+                    name: self.name.clone(),
+                    token: self.token,
+                    launch: self.launch.clone(),
+                });
+                self.dialog.close();
+            }
+            InstanceWarningMsg::Cancel => {
+                self.resolved = true;
+                let _ = sender.output(InstanceWarningOut::Cancelled {
+                    name: self.name.clone(),
+                    token: self.token,
+                });
+                self.dialog.close();
+            }
+            InstanceWarningMsg::Closed => {
+                if !self.resolved {
+                    let _ = sender.output(InstanceWarningOut::Cancelled {
+                        name: self.name.clone(),
+                        token: self.token,
+                    });
+                }
+                let _ = sender.output(InstanceWarningOut::Closed);
+            }
+        }
+    }
 }

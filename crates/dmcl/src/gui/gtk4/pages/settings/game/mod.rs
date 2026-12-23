@@ -11,7 +11,7 @@ mod target;
 
 pub(crate) use global::GlobalGameOptionsTarget;
 pub(crate) use page::{GameOptionsInit, GameOptionsMsg, GameOptionsPage};
-pub(crate) use target::InstanceGameOptionsTarget;
+pub(crate) use target::{InstanceGameOptionsTarget, SaveTask};
 
 use std::collections::BTreeSet;
 
@@ -193,8 +193,11 @@ pub(crate) trait GameOptionsTarget {
     /// 读取当前生效的启动配置和覆盖字段；账户 / Java 表由表单直接读全局配置。
     fn load(&self) -> GameOptionsState;
 
-    /// 写回一次改动；保存失败由目标自己提示。
-    fn save(&self, update: GameOptionsUpdate);
+    /// 写回一次改动；需要后台写盘的目标返回后台任务，由页面用命令执行并回收结果。
+    fn save(&self, update: GameOptionsUpdate) -> Option<SaveTask>;
+
+    /// 一次后台写盘结束；成功或失败都由目标更新自己的乐观状态并提示错误。
+    fn finish_save(&self, result: Result<(), String>);
 }
 
 /// 把 `source` 里列出的字段复制到 `target`。

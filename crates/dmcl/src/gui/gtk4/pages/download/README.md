@@ -8,6 +8,19 @@
   [content/README.md](content/README.md)。
 - `common/`：两个页面与实例设置页共用的下载域组件。
 
+## 文件布局
+
+```text
+download/
+├── common/
+│   ├── mod.rs                导出与共用样式
+│   ├── instance_summary.rs   实例概要：图标 / 名称 / 分类 / 安装按钮
+│   ├── loader_select.rs      加载器行集合：取数、显示范围与冲突
+│   └── version_select.rs     版本下拉：条目类型、过滤、组件与工厂行
+├── custom/                   见 custom/README.md
+└── content/                  见 content/README.md
+```
+
 ## 数据流
 
 ```text
@@ -20,13 +33,19 @@ CustomPage
   自动命名 / 图标 / 冲突检查 / InstallSpec
         │
         ▼
-  Shell::run(install_task) → 打开任务对话框 → 关闭页面
+  Shell::run(install_task) → 任务对话框 → 关闭页面
+        │
+        ▼
+  PostInstall（脱离页面生命周期）→ 安装成功后写分类与自定义图标
 ```
 
 页面拥有联动与安装流程，见 [custom/README.md](custom/README.md)。`InstanceSummary`、
 `VersionSelect` 与 `LoaderSelector` 位于 `common/`；`InstanceSummary` 只用于下载页，
 `VersionSelect` 是两者的选择行，`LoaderSelector` 被下载页与实例设置页共用。分类选择器在
 `widgets/category_picker.rs`，两个页面共用。
+
+公共组件都采用状态驱动写法：状态与派生值放在 Model，界面用 `view!` 刷新，后台取数通过
+完整 `Component` 的 `CommandOutput` 命令回传；Model 不保存普通 GTK 控件句柄。
 
 ## InstanceSummary
 
@@ -36,8 +55,9 @@ CustomPage
 名称与图标都有「当前值 + 用户是否改过」两个状态：外部推自动值时只在用户没改过时生效，
 用户改过就永不覆盖；名称清空视为从未编辑，自动命名重新接管。
 
-名称的格式校验、`versions/<名称>` 冲突检查与安装按钮可用性都在组件内完成；页面只告诉它
-「名称之外的条件是否满足」。
+名称输入框通过 `#[track = "..."]` + `#[block_signal]` 做受控回填，不重置光标；名称的
+格式校验、`versions/<名称>` 冲突检查与安装按钮可用性都由 Model 方法实时派生；页面只
+告诉它「名称之外的条件是否满足」。
 
 ## LoaderSelector
 
@@ -58,9 +78,10 @@ CustomPage
 - 列表按数据源顺序展示，带徽标的条目进入置顶区，同时仍保留在完整列表中；置顶行在版本名
   右侧以小字显示徽标、不显示类型 chip，完整列表中的普通行在版本名右侧以小字显示类型
   chip；每行最右侧显示发布时间等小字（数据源没有则留空）。搜索框是否显示由页面按行配置，
-  搜索对 id 与展示文案做大小写不敏感匹配。
-- 取数带代际计数，上下文变化后旧响应直接丢弃；换上下文或旧选择不在新列表中时清空选择。
-  实例设置页可先用初始选择指定已安装版本，这类选择即使不在远程列表里也保留。
+  搜索对 id 与展示文案做大小写不敏感匹配。筛选 chips 是工厂行，显示状态由 Model 驱动。
+- 取数走完整组件的 `CommandOutput` 命令并带代际计数，上下文变化后旧响应直接丢弃；换上下文
+  或旧选择不在新列表中时清空选择。实例设置页可先用初始选择指定已安装版本，这类选择即使不在
+  远程列表里也保留。
 - 过滤是纯函数并保持数据源顺序；选中标记只更新真正变化的两行，避免大列表整表重绘。
+- 展开状态由 Model 驱动，自动展开只消费一次，用户手动收起后不会被后续状态同步重新展开。
 - 用 `AdwExpanderRow` 承载展开内容，而不是 `AdwComboRow`：后者放不下分节标题与 chips。
-- 展开时机由页面控制；自动展开只消费一次，用户手动收起后不会被后续状态同步重新展开。

@@ -12,7 +12,9 @@ use relm4::gtk::gdk;
 use relm4::prelude::*;
 
 use crate::config::AccountConfig;
-use crate::gui::gtk4::widgets::account_avatar::{AccountAvatar, start_account_avatar};
+use crate::gui::gtk4::widgets::account_avatar::{
+    cache_avatar, fetch_avatar_pixels, initial_avatar,
+};
 
 use super::collapse_expander;
 
@@ -22,8 +24,8 @@ pub(crate) struct ChoiceRow {
     title: String,
     subtitle: String,
     detail: String,
-    /// 行首账户头像；`None` 表示不显示头像。
-    avatar: Option<AccountAvatar>,
+    /// 行首账户头像的当前图像；`None` 表示不显示头像。
+    avatar: Option<gdk::Paintable>,
     selected: bool,
 }
 
@@ -50,8 +52,16 @@ pub(crate) enum ChoiceRowMsg {
         subtitle: String,
         detail: String,
     },
-    /// 账户头像加载完成。
-    AvatarLoaded(Option<gdk::Texture>),
+    /// 开始后台加载微软账户头像。
+    LoadAvatar(String),
+}
+
+#[derive(Debug)]
+pub(crate) enum ChoiceRowCmd {
+    AvatarLoaded {
+        uuid: String,
+        pixels: Option<crate::gui::gtk4::widgets::account_avatar::FacePixels>,
+    },
 }
 
 /// 选择行发出的动作。
@@ -67,7 +77,7 @@ impl FactoryComponent for ChoiceRow {
     type Init = ChoiceRowInit;
     type Input = ChoiceRowMsg;
     type Output = ChoiceRowOut;
-    type CommandOutput = ();
+    type CommandOutput = ChoiceRowCmd;
     type Index = DynamicIndex;
 
     view! {
@@ -81,6 +91,15 @@ impl FactoryComponent for ChoiceRow {
             set_subtitle_lines: 1,
             set_subtitle_selectable: false,
             set_activatable: true,
+
+            #[name(avatar_image)]
+            add_prefix = &gtk::Image {
+                set_pixel_size: 32,
+                set_halign: gtk::Align::Center,
+                set_valign: gtk::Align::Center,
+                #[watch]
+                set_paintable: self.avatar.as_ref(),
+            },
 
             add_suffix = &gtk::Label {
                 #[watch]
@@ -117,14 +136,11 @@ impl FactoryComponent for ChoiceRow {
             selected,
         } = init;
         let avatar = avatar.map(|account| {
-            let avatar = AccountAvatar::new(32);
-            start_account_avatar(
-                &account,
-                &avatar,
-                sender.input_sender().clone(),
-                ChoiceRowMsg::AvatarLoaded,
-            );
-            avatar
+            let initial = initial_avatar(&account);
+            if let Some(uuid) = initial.load_uuid {
+                sender.input(ChoiceRowMsg::LoadAvatar(uuid));
+            }
+            initial.texture.upcast()
         });
         Self {
             index,
@@ -143,17 +159,17 @@ impl FactoryComponent for ChoiceRow {
         _returned_widget: &<Self::ParentWidget as FactoryView>::ReturnedWidget,
         sender: FactorySender<Self>,
     ) -> Self::Widgets {
-        // 只有账户行有头像。`AdwActionRow` 会给任何前缀留出缩进，空头像也会让整行
-        // 比「使用全局配置」行更靠右，所以没有头像时干脆不挂前缀。
-        if let Some(avatar) = &self.avatar {
-            root.add_prefix(avatar.widget());
-        }
         let index = self.index;
         let widgets = view_output!();
+        // 只有账户行有头像。`AdwActionRow` 会给任何前缀留出缩进，没有头像时干脆不挂
+        // 前缀，免得整行比「使用全局配置」行更靠右。
+        if self.avatar.is_none() {
+            root.remove(&widgets.avatar_image);
+        }
         widgets
     }
 
-    fn update(&mut self, message: Self::Input, _sender: FactorySender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: FactorySender<Self>) {
         match message {
             ChoiceRowMsg::SetSelected(selected) => self.selected = selected,
             ChoiceRowMsg::SetInfo {
@@ -165,9 +181,23 @@ impl FactoryComponent for ChoiceRow {
                 self.subtitle = subtitle;
                 self.detail = detail;
             }
-            ChoiceRowMsg::AvatarLoaded(texture) => {
-                if let Some(avatar) = &self.avatar {
-                    avatar.show_loaded(texture);
+            ChoiceRowMsg::LoadAvatar(uuid) => {
+                sender.oneshot_command(async move {
+                    let pixels = fetch_avatar_pixels(uuid.clone()).await;
+                    ChoiceRowCmd::AvatarLoaded { uuid, pixels }
+                });
+            }
+        }
+    }
+
+    fn update_cmd(&mut self, message: ChoiceRowCmd, _sender: FactorySender<Self>) {
+        match message {
+            ChoiceRowCmd::AvatarLoaded { uuid, pixels } => {
+                if let Some(pixels) = pixels
+                    && let Some(texture) = pixels.into_texture()
+                {
+                    cache_avatar(&uuid, &texture);
+                    self.avatar = Some(texture.upcast());
                 }
             }
         }

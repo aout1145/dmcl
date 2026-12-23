@@ -2,123 +2,164 @@
 
 use relm4::adw;
 use relm4::adw::prelude::*;
+use relm4::gtk;
 use relm4::prelude::*;
 
 use crate::config::GameIntegrity;
-use crate::gui::gtk4::pages::settings::common::FixedRow;
+use crate::gui::gtk4::pages::settings::common::collapse_expander;
 
-use super::super::{GameOptionField, GameOptionGroup};
-use super::{GameOptionsMsg, GameOptionsPage, GroupView, notify};
+use super::state::{group_subtitle, option_selected};
+
+#[derive(Debug, Clone)]
+pub(super) struct GameIntegritySync {
+    pub allow_inherit: bool,
+    pub inherited: bool,
+    pub value: GameIntegrity,
+    pub global: GameIntegrity,
+}
+
+#[derive(Debug)]
+pub(super) enum GameIntegrityMsg {
+    Sync(GameIntegritySync),
+}
+
+#[derive(Debug)]
+pub(super) enum GameIntegrityOut {
+    Inherit,
+    Select(GameIntegrity),
+}
 
 pub(super) struct GameIntegrityGroup {
-    pub(super) expander: adw::ExpanderRow,
-    inherit: FixedRow,
-    ignore: FixedRow,
-    check: FixedRow,
-    complete: FixedRow,
+    allow_inherit: bool,
+    inherited: bool,
+    value: GameIntegrity,
+    global: GameIntegrity,
 }
 
 impl GameIntegrityGroup {
-    pub(super) fn new(allow_inherit: bool, sender: &ComponentSender<GameOptionsPage>) -> Self {
-        let expander = adw::ExpanderRow::builder()
-            .title("游戏完整性")
-            .use_markup(false)
-            .show_enable_switch(false)
-            .build();
-        let inherit = FixedRow::builder("使用全局配置").build();
-        inherit.row().connect_activated({
-            let sender = sender.clone();
-            move |_| {
-                notify(
-                    &sender,
-                    GameOptionsMsg::Inherit(GameOptionGroup::GameIntegrity),
-                )
-            }
-        });
-        if allow_inherit {
-            expander.add_row(inherit.row());
-        }
-
-        let ignore = FixedRow::builder("忽略").build();
-        ignore.set_subtitle("不检查游戏文件");
-        ignore.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::GameIntegritySelected(1))
-        });
-        let check = FixedRow::builder("仅检查").build();
-        check.set_subtitle("在不完整时提示");
-        check.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::GameIntegritySelected(2))
-        });
-        let complete = FixedRow::builder("检查并补全").build();
-        complete.set_subtitle("自动下载缺失或损坏的文件");
-        complete.row().connect_activated({
-            let sender = sender.clone();
-            move |_| notify(&sender, GameOptionsMsg::GameIntegritySelected(3))
-        });
-        expander.add_row(ignore.row());
-        expander.add_row(check.row());
-        expander.add_row(complete.row());
-
+    fn from_sync(sync: GameIntegritySync) -> Self {
         Self {
-            expander,
-            inherit,
-            ignore,
-            check,
-            complete,
+            allow_inherit: sync.allow_inherit,
+            inherited: sync.inherited,
+            value: sync.value,
+            global: sync.global,
         }
+    }
+
+    fn subtitle(&self) -> String {
+        group_subtitle(self.inherited, integrity_label(self.value))
+    }
+
+    fn selected(&self, value: GameIntegrity) -> bool {
+        option_selected(self.inherited, self.value == value)
     }
 }
 
-/// 同步对勾、继承状态与小字。
-pub(super) fn sync(group: &GameIntegrityGroup, view: GroupView<'_>) {
-    group.inherit.set_selected(view.inherited);
-    let integrity = view.launch.game_integrity;
-    group
-        .ignore
-        .set_selected(!view.inherited && integrity == GameIntegrity::Ignore);
-    group
-        .check
-        .set_selected(!view.inherited && integrity == GameIntegrity::Check);
-    group
-        .complete
-        .set_selected(!view.inherited && integrity == GameIntegrity::Complete);
-    group
-        .expander
-        .set_subtitle(&view.subtitle(integrity_label(integrity)));
-    if view.allow_inherit {
-        group
-            .inherit
-            .set_subtitle(&integrity_label(view.global.game_integrity));
-    }
-}
+#[relm4::component(pub(super))]
+impl SimpleComponent for GameIntegrityGroup {
+    type Init = GameIntegritySync;
+    type Input = GameIntegrityMsg;
+    type Output = GameIntegrityOut;
 
-/// 选中完整性处理方式；0 表示恢复继承。
-pub(super) fn selected(
-    page: &mut GameOptionsPage,
-    index: u32,
-    sender: &ComponentSender<GameOptionsPage>,
-) {
-    match index {
-        0 => page.inherit_group(GameOptionGroup::GameIntegrity, sender),
-        1..=3 => {
-            let integrity = match index {
-                1 => GameIntegrity::Ignore,
-                2 => GameIntegrity::Check,
-                _ => GameIntegrity::Complete,
-            };
-            if integrity == page.launch.game_integrity
-                && !page.inherited(GameOptionGroup::GameIntegrity)
-            {
-                return;
-            }
-            page.launch.game_integrity = integrity;
-            page.mark_override([GameOptionField::GameIntegrity]);
-            page.sync_ui();
-            page.schedule_flush(sender);
+    view! {
+        adw::ExpanderRow {
+            set_title: "游戏完整性",
+            set_use_markup: false,
+            set_show_enable_switch: false,
+            #[watch]
+            set_subtitle: &model.subtitle(),
+
+            add_row = &adw::ActionRow {
+                set_title: "使用全局配置",
+                set_use_markup: false,
+                set_activatable: true,
+                #[watch]
+                set_visible: model.allow_inherit,
+                #[watch]
+                set_subtitle: &integrity_label(model.global),
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.inherited,
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(GameIntegrityOut::Inherit);
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "忽略",
+                set_subtitle: "不检查游戏文件",
+                set_use_markup: false,
+                set_activatable: true,
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.selected(GameIntegrity::Ignore),
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(GameIntegrityOut::Select(GameIntegrity::Ignore));
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "仅检查",
+                set_subtitle: "在不完整时提示",
+                set_use_markup: false,
+                set_activatable: true,
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.selected(GameIntegrity::Check),
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(GameIntegrityOut::Select(GameIntegrity::Check));
+                },
+            },
+
+            add_row = &adw::ActionRow {
+                set_title: "检查并补全",
+                set_subtitle: "自动下载缺失或损坏的文件",
+                set_use_markup: false,
+                set_activatable: true,
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                    #[watch]
+                    set_visible: model.selected(GameIntegrity::Complete),
+                },
+                connect_activated[sender] => move |row| {
+                    collapse_expander(row);
+                    let _ = sender.output(GameIntegrityOut::Select(GameIntegrity::Complete));
+                },
+            },
         }
-        _ => {}
+    }
+
+    fn init(
+        init: Self::Init,
+        _root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let model = Self::from_sync(init);
+        let widgets = view_output!();
+        ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, message: Self::Input, _sender: ComponentSender<Self>) {
+        match message {
+            GameIntegrityMsg::Sync(sync) => *self = Self::from_sync(sync),
+        }
     }
 }
 

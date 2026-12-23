@@ -15,7 +15,7 @@ use relm4::prelude::*;
 pub(crate) mod about;
 mod root_row;
 
-use root_row::{RootRow, RootRowOut};
+use root_row::{RootRow, RootRowMsg, RootRowOut};
 
 /// 标题栏的样式补丁（全局 CSS）：
 /// * 收紧标签栏竖向内边距，让标题栏保持 libadwaita 正常的 47px 高度；
@@ -47,21 +47,15 @@ pub(crate) enum HeaderMsg {
     SetRoots(Vec<(String, PathBuf)>),
     /// 根目录行发出的动作。
     RootAction(RootRowOut),
-    /// 打开「关于」。
-    About,
 }
 
 pub(crate) struct Header {
-    /// 「关于」对话框的 parent。
-    window: adw::ApplicationWindow,
     /// 当前运行中的任务数（任务按钮角标）。
     running: usize,
     /// 根目录菜单里的行。
     roots: FactoryVecDeque<RootRow>,
     /// 菜单行当前对应的配置内容；配置变化时用来判断要不要重建。
     configured_roots: Vec<(String, PathBuf)>,
-    /// 根目录菜单按钮；选中某一行后主动收起。
-    root_menu_button: Option<gtk::MenuButton>,
     /// 当前已经打开的主页名字。
     open_roots: BTreeSet<String>,
 }
@@ -76,7 +70,7 @@ pub(crate) struct Header {
 /// 目录按钮并占满中间宽度，右侧留一小段固定的 `GtkWindowHandle` 当窗口拖拽区。
 #[relm4::component(pub(crate))]
 impl SimpleComponent for Header {
-    type Init = (adw::TabView, adw::ApplicationWindow, Vec<(String, PathBuf)>);
+    type Init = (adw::TabView, Vec<(String, PathBuf)>);
     type Input = HeaderMsg;
     type Output = HeaderOut;
 
@@ -99,7 +93,6 @@ impl SimpleComponent for Header {
                     set_hexpand: true,
 
                     // Minecraft 根目录：打开其它 root 的主页。
-                    #[name(root_menu_button)]
                     gtk::MenuButton {
                         set_icon_name: "folder-symbolic",
                         set_tooltip_text: Some("Minecraft 目录"),
@@ -177,7 +170,7 @@ impl SimpleComponent for Header {
     }
 
     fn init(
-        (tab_view, window, roots): Self::Init,
+        (tab_view, roots): Self::Init,
         _root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
@@ -196,19 +189,16 @@ impl SimpleComponent for Header {
             root_rows.guard().push_back(root.clone());
         }
         let roots_widget = root_rows.widget().clone();
-        let mut model = Header {
-            window,
+        let model = Header {
             running: 0,
             roots: root_rows,
             configured_roots: roots,
-            root_menu_button: None,
             open_roots: BTreeSet::new(),
         };
 
         let tab_bar_widget = &tab_bar;
         let roots_widget = &roots_widget;
         let widgets = view_output!();
-        model.root_menu_button = Some(widgets.root_menu_button.clone());
 
         // 主菜单用 GNOME 应用常见的 GtkPopoverMenu + GMenu：普通项由 GTK 生成标准
         // GtkModelButton。
@@ -238,13 +228,8 @@ impl SimpleComponent for Header {
                     return;
                 };
                 let name = row.name.clone();
-                if let Some(button) = self.root_menu_button.clone() {
-                    // 等这次点击完全结束再收菜单，避免 popover 消失后同一次点击漏到页面上。
-                    gtk::glib::idle_add_local_once(move || button.set_active(false));
-                }
                 let _ = sender.output(HeaderOut::Home(name));
             }
-            HeaderMsg::About => about::show(&self.window),
         }
     }
 }
@@ -263,9 +248,14 @@ impl Header {
     }
 
     fn sync_root_rows(&mut self) {
-        let mut guard = self.roots.guard();
-        for row in guard.iter_mut() {
-            row.open = self.open_roots.contains(&row.name);
+        let states: Vec<_> = self
+            .roots
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (index, self.open_roots.contains(&row.name)))
+            .collect();
+        for (index, open) in states {
+            self.roots.send(index, RootRowMsg::SetOpen(open));
         }
     }
 }

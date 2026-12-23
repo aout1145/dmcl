@@ -1,6 +1,6 @@
 //! 首选项里的「外观」分类：界面颜色样式、强调色、字体大小与渲染器。
 
-use std::cell::{Cell, LazyCell};
+use std::cell::LazyCell;
 use std::rc::Rc;
 
 use relm4::adw;
@@ -8,8 +8,14 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::config::{FONT_SCALE_MAX, FONT_SCALE_MIN, Gtk4Accent, Gtk4Renderer, Gtk4Theme};
+use crate::config::{Config, FONT_SCALE_MAX, FONT_SCALE_MIN, Gtk4Accent, Gtk4Renderer, Gtk4Theme};
 use crate::gui::gtk4::app::{Shell, config_store, renderer};
+
+mod state;
+
+use state::{
+    AppearanceState, AppearanceValues, RENDERER_LABELS, active_renderer_label, renderer_from_index,
+};
 
 /// 外观分类的样式：主题三色样张与强调色样张。
 pub(crate) const CSS: &str = "\
@@ -115,21 +121,6 @@ fn font_css(percent: u32) -> String {
     format!(":root {{ font-size: {}em; }}", f64::from(percent) / 100.0)
 }
 
-const FONT_SCALE_STEP: u32 = 5;
-
-/// 把一次步进方向对齐到相邻的 5 的倍数。
-///
-/// 只用于 +/- 步进；直接输入的值不经过这里，保留用户输入的任意整数。
-fn stepped_font_scale(current: u32, next: u32) -> u32 {
-    if next > current {
-        ((current / FONT_SCALE_STEP) + 1) * FONT_SCALE_STEP
-    } else if next < current {
-        ((current - 1) / FONT_SCALE_STEP) * FONT_SCALE_STEP
-    } else {
-        current
-    }
-}
-
 /// 「外观」分类收到的消息。
 #[derive(Debug)]
 pub(crate) enum AppearanceMsg {
@@ -137,8 +128,10 @@ pub(crate) enum AppearanceMsg {
     Theme(Gtk4Theme),
     /// 用户选了另一种强调色。
     Accent(Gtk4Accent),
-    /// 用户调整了字体缩放比例。
-    FontScale(u32),
+    /// 字体大小输入框里正在输入的文字。
+    FontScaleInput(String),
+    /// 字体大小 SpinRow 的值变化。
+    FontScaleValue(u32),
     /// 用户选了另一种渲染器。
     Renderer(Gtk4Renderer),
     /// 页面显示出来了：读取 GTK 实际生效的渲染器。
@@ -147,110 +140,32 @@ pub(crate) enum AppearanceMsg {
     ConfigChanged,
 }
 
+/// 「外观」分类的后台命令结果。
+#[derive(Debug)]
+pub(crate) enum AppearanceCmd {
+    RendererSaved(Result<(), String>),
+}
+
 pub(crate) struct AppearancePage {
     shell: Rc<Shell>,
-    theme: Gtk4Theme,
-    accent: Gtk4Accent,
-    font_scale: u32,
-    renderer: Gtk4Renderer,
-    /// 启动时选用的渲染器；可能来自命令行，用来判断「已回落」说的是本次启动的选择。
-    initial_renderer: Gtk4Renderer,
-    /// GTK 实际生效的渲染器；页面显示后才知道。
-    active_renderer: Option<String>,
-    /// 同步控件时临时屏蔽信号。
-    syncing: Rc<Cell<bool>>,
-    /// 字体大小行最近一次显示的值，用来识别 +/- 步进的方向。
-    font_scale_value: Rc<Cell<u32>>,
-    font_scale_row: adw::SpinRow,
-    renderer_row: adw::ComboRow,
-}
-
-/// 渲染器选项的顺序，与 [`Gtk4Renderer`] 一一对应。
-const RENDERER_LABELS: [&str; 4] = [
-    "自动（GTK 默认）",
-    "OpenGL（硬件加速）",
-    "Vulkan（硬件加速）",
-    "软件（Cairo）",
-];
-
-fn renderer_index(renderer: Gtk4Renderer) -> u32 {
-    match renderer {
-        Gtk4Renderer::Auto => 0,
-        Gtk4Renderer::OpenGl => 1,
-        Gtk4Renderer::Vulkan => 2,
-        Gtk4Renderer::Cairo => 3,
-    }
-}
-
-fn renderer_from_index(index: u32) -> Gtk4Renderer {
-    match index {
-        1 => Gtk4Renderer::OpenGl,
-        2 => Gtk4Renderer::Vulkan,
-        3 => Gtk4Renderer::Cairo,
-        _ => Gtk4Renderer::Auto,
-    }
-}
-
-/// 所选渲染器成功启用时需要出现的渲染器名；`Auto` 没有预期值。
-fn expected_renderer(renderer: Gtk4Renderer) -> Option<&'static str> {
-    match renderer {
-        Gtk4Renderer::Auto => None,
-        Gtk4Renderer::OpenGl => Some("OpenGL"),
-        Gtk4Renderer::Vulkan => Some("Vulkan"),
-        Gtk4Renderer::Cairo => Some("软件（Cairo）"),
-    }
-}
-
-/// 把 GSK 渲染器的类型名换成界面文案。
-fn active_renderer_label(name: &str) -> String {
-    match name {
-        "GskGLRenderer" => "OpenGL".to_string(),
-        "GskVulkanRenderer" => "Vulkan".to_string(),
-        "GskCairoRenderer" => "软件（Cairo）".to_string(),
-        other => other.to_string(),
-    }
+    state: AppearanceState,
 }
 
 impl AppearancePage {
-    fn renderer_subtitle(&self) -> String {
-        let Some(active) = self.active_renderer.as_deref() else {
-            return String::new();
-        };
-        // 用户刚改了选择、还没重启时，当前渲染器当然还是旧的，不能说「已回落」。
-        let fallen_back = self.renderer == self.initial_renderer
-            && expected_renderer(self.renderer).is_some_and(|expected| expected != active);
-        if fallen_back {
-            format!("当前：{active}（已回落）")
-        } else {
-            format!("当前：{active}")
-        }
-    }
-
-    fn sync_renderer_row(&self) {
-        self.syncing.set(true);
-        self.renderer_row
-            .set_selected(renderer_index(self.renderer));
-        self.syncing.set(false);
-        self.renderer_row.set_subtitle(&self.renderer_subtitle());
-    }
-
-    fn sync_font_scale_row(&self) {
-        self.font_scale_value.set(self.font_scale);
-        let value = f64::from(self.font_scale);
-        if self.font_scale_row.value() == value {
-            return;
-        }
-        self.syncing.set(true);
-        self.font_scale_row.set_value(value);
-        self.syncing.set(false);
+    fn persist(&self, f: impl FnOnce(&mut Config) + 'static) {
+        let shell = Rc::clone(&self.shell);
+        config_store::store().update(f, move |err| {
+            shell.global_toast(&format!("无法保存外观设置：{err:#}"));
+        });
     }
 }
 
 #[relm4::component(pub(crate))]
-impl SimpleComponent for AppearancePage {
+impl Component for AppearancePage {
     type Init = Rc<Shell>;
     type Input = AppearanceMsg;
     type Output = ();
+    type CommandOutput = AppearanceCmd;
 
     view! {
         adw::PreferencesPage {
@@ -280,12 +195,13 @@ impl SimpleComponent for AppearancePage {
                                 set_halign: gtk::Align::Center,
                                 set_focus_on_click: false,
                                 #[watch]
-                                set_active: model.theme == Gtk4Theme::System,
+                                #[block_signal(theme_system_handler)]
+                                set_active: model.state.theme() == Gtk4Theme::System,
                                 connect_toggled[sender] => move |button| {
                                     if button.is_active() {
                                         sender.input(AppearanceMsg::Theme(Gtk4Theme::System));
                                     }
-                                },
+                                } @theme_system_handler,
                             },
 
                             gtk::Label {
@@ -304,12 +220,13 @@ impl SimpleComponent for AppearancePage {
                                 set_halign: gtk::Align::Center,
                                 set_focus_on_click: false,
                                 #[watch]
-                                set_active: model.theme == Gtk4Theme::Light,
+                                #[block_signal(theme_light_handler)]
+                                set_active: model.state.theme() == Gtk4Theme::Light,
                                 connect_toggled[sender] => move |button| {
                                     if button.is_active() {
                                         sender.input(AppearanceMsg::Theme(Gtk4Theme::Light));
                                     }
-                                },
+                                } @theme_light_handler,
                             },
 
                             gtk::Label {
@@ -328,12 +245,13 @@ impl SimpleComponent for AppearancePage {
                                 set_halign: gtk::Align::Center,
                                 set_focus_on_click: false,
                                 #[watch]
-                                set_active: model.theme == Gtk4Theme::Dark,
+                                #[block_signal(theme_dark_handler)]
+                                set_active: model.state.theme() == Gtk4Theme::Dark,
                                 connect_toggled[sender] => move |button| {
                                     if button.is_active() {
                                         sender.input(AppearanceMsg::Theme(Gtk4Theme::Dark));
                                     }
-                                },
+                                } @theme_dark_handler,
                             },
 
                             gtk::Label {
@@ -373,12 +291,13 @@ impl SimpleComponent for AppearancePage {
                                 set_tooltip_text: Some("跟随系统"),
                                 set_focus_on_click: false,
                                 #[watch]
-                                set_active: model.accent == Gtk4Accent::FollowSystem,
+                                #[block_signal(accent_system_handler)]
+                                set_active: model.state.accent() == Gtk4Accent::FollowSystem,
                                 connect_toggled[sender] => move |button| {
                                     if button.is_active() {
                                         sender.input(AppearanceMsg::Accent(Gtk4Accent::FollowSystem));
                                     }
-                                },
+                                } @accent_system_handler,
                             },
 
                             #[name(accent_blue)]
@@ -387,12 +306,13 @@ impl SimpleComponent for AppearancePage {
                                 set_tooltip_text: Some("蓝色"),
                                 set_focus_on_click: false,
                                 #[watch]
-                                set_active: model.accent == Gtk4Accent::Blue,
+                                #[block_signal(accent_blue_handler)]
+                                set_active: model.state.accent() == Gtk4Accent::Blue,
                                 connect_toggled[sender] => move |button| {
                                     if button.is_active() {
                                         sender.input(AppearanceMsg::Accent(Gtk4Accent::Blue));
                                     }
-                                },
+                                } @accent_blue_handler,
                             },
 
                             #[name(accent_teal)]
@@ -401,12 +321,13 @@ impl SimpleComponent for AppearancePage {
                                 set_tooltip_text: Some("青色"),
                                 set_focus_on_click: false,
                                 #[watch]
-                                set_active: model.accent == Gtk4Accent::Teal,
+                                #[block_signal(accent_teal_handler)]
+                                set_active: model.state.accent() == Gtk4Accent::Teal,
                                 connect_toggled[sender] => move |button| {
                                     if button.is_active() {
                                         sender.input(AppearanceMsg::Accent(Gtk4Accent::Teal));
                                     }
-                                },
+                                } @accent_teal_handler,
                             },
 
                             #[name(accent_green)]
@@ -415,12 +336,13 @@ impl SimpleComponent for AppearancePage {
                                 set_tooltip_text: Some("绿色"),
                                 set_focus_on_click: false,
                                 #[watch]
-                                set_active: model.accent == Gtk4Accent::Green,
+                                #[block_signal(accent_green_handler)]
+                                set_active: model.state.accent() == Gtk4Accent::Green,
                                 connect_toggled[sender] => move |button| {
                                     if button.is_active() {
                                         sender.input(AppearanceMsg::Accent(Gtk4Accent::Green));
                                     }
-                                },
+                                } @accent_green_handler,
                             },
 
                             #[name(accent_yellow)]
@@ -429,12 +351,13 @@ impl SimpleComponent for AppearancePage {
                                 set_tooltip_text: Some("黄色"),
                                 set_focus_on_click: false,
                                 #[watch]
-                                set_active: model.accent == Gtk4Accent::Yellow,
+                                #[block_signal(accent_yellow_handler)]
+                                set_active: model.state.accent() == Gtk4Accent::Yellow,
                                 connect_toggled[sender] => move |button| {
                                     if button.is_active() {
                                         sender.input(AppearanceMsg::Accent(Gtk4Accent::Yellow));
                                     }
-                                },
+                                } @accent_yellow_handler,
                             },
                         },
 
@@ -450,12 +373,13 @@ impl SimpleComponent for AppearancePage {
                                 set_tooltip_text: Some("橙色"),
                                 set_focus_on_click: false,
                                 #[watch]
-                                set_active: model.accent == Gtk4Accent::Orange,
+                                #[block_signal(accent_orange_handler)]
+                                set_active: model.state.accent() == Gtk4Accent::Orange,
                                 connect_toggled[sender] => move |button| {
                                     if button.is_active() {
                                         sender.input(AppearanceMsg::Accent(Gtk4Accent::Orange));
                                     }
-                                },
+                                } @accent_orange_handler,
                             },
 
                             #[name(accent_red)]
@@ -464,12 +388,13 @@ impl SimpleComponent for AppearancePage {
                                 set_tooltip_text: Some("红色"),
                                 set_focus_on_click: false,
                                 #[watch]
-                                set_active: model.accent == Gtk4Accent::Red,
+                                #[block_signal(accent_red_handler)]
+                                set_active: model.state.accent() == Gtk4Accent::Red,
                                 connect_toggled[sender] => move |button| {
                                     if button.is_active() {
                                         sender.input(AppearanceMsg::Accent(Gtk4Accent::Red));
                                     }
-                                },
+                                } @accent_red_handler,
                             },
 
                             #[name(accent_pink)]
@@ -478,12 +403,13 @@ impl SimpleComponent for AppearancePage {
                                 set_tooltip_text: Some("粉色"),
                                 set_focus_on_click: false,
                                 #[watch]
-                                set_active: model.accent == Gtk4Accent::Pink,
+                                #[block_signal(accent_pink_handler)]
+                                set_active: model.state.accent() == Gtk4Accent::Pink,
                                 connect_toggled[sender] => move |button| {
                                     if button.is_active() {
                                         sender.input(AppearanceMsg::Accent(Gtk4Accent::Pink));
                                     }
-                                },
+                                } @accent_pink_handler,
                             },
 
                             #[name(accent_purple)]
@@ -492,12 +418,13 @@ impl SimpleComponent for AppearancePage {
                                 set_tooltip_text: Some("紫色"),
                                 set_focus_on_click: false,
                                 #[watch]
-                                set_active: model.accent == Gtk4Accent::Purple,
+                                #[block_signal(accent_purple_handler)]
+                                set_active: model.state.accent() == Gtk4Accent::Purple,
                                 connect_toggled[sender] => move |button| {
                                     if button.is_active() {
                                         sender.input(AppearanceMsg::Accent(Gtk4Accent::Purple));
                                     }
-                                },
+                                } @accent_purple_handler,
                             },
 
                             #[name(accent_slate)]
@@ -506,12 +433,13 @@ impl SimpleComponent for AppearancePage {
                                 set_tooltip_text: Some("灰色"),
                                 set_focus_on_click: false,
                                 #[watch]
-                                set_active: model.accent == Gtk4Accent::Slate,
+                                #[block_signal(accent_slate_handler)]
+                                set_active: model.state.accent() == Gtk4Accent::Slate,
                                 connect_toggled[sender] => move |button| {
                                     if button.is_active() {
                                         sender.input(AppearanceMsg::Accent(Gtk4Accent::Slate));
                                     }
-                                },
+                                } @accent_slate_handler,
                             },
                         },
                     },
@@ -522,16 +450,55 @@ impl SimpleComponent for AppearancePage {
                 set_title: "文字",
                 set_description: Some("调整界面文字大小。图标和间距不随字体缩放。"),
 
-                #[local_ref]
-                font_scale_row -> adw::SpinRow {},
+                #[name(font_scale_row)]
+                adw::SpinRow {
+                    set_title: "字体大小",
+                    set_subtitle: "百分比；100% 跟随系统文字大小",
+                    set_adjustment: Some(&gtk::Adjustment::new(
+                        f64::from(model.state.font_scale()),
+                        f64::from(FONT_SCALE_MIN),
+                        f64::from(FONT_SCALE_MAX),
+                        5.0,
+                        10.0,
+                        0.0,
+                    )),
+                    set_climb_rate: 1.0,
+                    set_digits: 0,
+                    set_numeric: true,
+                    #[track = "model.state.spin_needs_sync(font_scale_row.value())"]
+                    #[block_signal(font_scale_handler)]
+                    set_value: f64::from(model.state.font_scale()),
+                    connect_input[sender] => move |row| {
+                        sender.input(AppearanceMsg::FontScaleInput(
+                            row.text().to_string(),
+                        ));
+                        None
+                    },
+                    connect_value_notify[sender] => move |row| {
+                        sender.input(AppearanceMsg::FontScaleValue(
+                            row.value().round() as u32,
+                        ));
+                    } @font_scale_handler,
+                },
             },
 
             adw::PreferencesGroup {
                 set_title: "渲染（实验性）",
                 set_description: Some("选择界面使用的渲染方式。重启 Dacite 后生效。"),
 
-                #[local_ref]
-                renderer_row -> adw::ComboRow {},
+                #[name(renderer_row)]
+                adw::ComboRow {
+                    set_title: "渲染器",
+                    set_model: Some(&gtk::StringList::new(&RENDERER_LABELS)),
+                    #[watch]
+                    set_subtitle: &model.state.renderer_subtitle(),
+                    #[track = "model.state.renderer_index() != renderer_row.selected()"]
+                    #[block_signal(renderer_handler)]
+                    set_selected: model.state.renderer_index(),
+                    connect_selected_notify[sender] => move |row| {
+                        sender.input(AppearanceMsg::Renderer(renderer_from_index(row.selected())));
+                    } @renderer_handler,
+                },
             },
         }
     }
@@ -543,122 +510,21 @@ impl SimpleComponent for AppearancePage {
     ) -> ComponentParts<Self> {
         // 本次启动实际选用的渲染器可能来自命令行，与配置里的保存值不同。
         let initial_renderer = renderer::startup();
-        let config = config_store::store().config();
-        let (theme, accent, font_scale, renderer) = {
+        let values = {
+            let config = config_store::store().config();
             let config = config.read();
-            (
-                config.gtk4.theme,
-                config.gtk4.accent,
-                config.gtk4.font_scale,
-                config.gtk4.renderer,
-            )
+            AppearanceValues {
+                theme: config.gtk4.theme,
+                accent: config.gtk4.accent,
+                font_scale: config.gtk4.font_scale,
+                renderer: config.gtk4.renderer,
+            }
         };
-        let syncing = Rc::new(Cell::new(false));
-        let font_scale_value = Rc::new(Cell::new(font_scale));
-        let typed_font_scale = Rc::new(Cell::new(None::<u32>));
-
-        let font_scale_row = adw::SpinRow::builder()
-            .title("字体大小")
-            .subtitle("百分比；100% 跟随系统文字大小")
-            .adjustment(&gtk::Adjustment::new(
-                f64::from(font_scale),
-                f64::from(FONT_SCALE_MIN),
-                f64::from(FONT_SCALE_MAX),
-                f64::from(FONT_SCALE_STEP),
-                10.0,
-                0.0,
-            ))
-            .climb_rate(1.0)
-            .digits(0)
-            .numeric(true)
-            .value(f64::from(font_scale))
-            .build();
-        font_scale_row.connect_input({
-            let typed_font_scale = Rc::clone(&typed_font_scale);
-            move |row| {
-                let value = row
-                    .text()
-                    .trim()
-                    .parse::<f64>()
-                    .unwrap_or(0.0)
-                    .round()
-                    .clamp(f64::from(FONT_SCALE_MIN), f64::from(FONT_SCALE_MAX));
-                typed_font_scale.set(Some(value as u32));
-                None
-            }
-        });
-        font_scale_row.connect_value_notify({
-            let syncing = Rc::clone(&syncing);
-            let font_scale_value = Rc::clone(&font_scale_value);
-            let typed_font_scale = Rc::clone(&typed_font_scale);
-            let sender = sender.clone();
-            move |row| {
-                if syncing.get() {
-                    return;
-                }
-                let raw = row.value().round() as u32;
-                let typed = typed_font_scale.replace(None) == Some(raw);
-                let value = if typed {
-                    raw
-                } else {
-                    stepped_font_scale(font_scale_value.get(), raw)
-                };
-                font_scale_value.set(value);
-                if value != raw {
-                    syncing.set(true);
-                    row.set_value(f64::from(value));
-                    syncing.set(false);
-                }
-                let _ = sender.input_sender().send(AppearanceMsg::FontScale(value));
-            }
-        });
-
-        let renderer_row = adw::ComboRow::builder()
-            .title("渲染器")
-            .model(&gtk::StringList::new(&RENDERER_LABELS))
-            .selected(renderer_index(renderer))
-            .build();
-        renderer_row.connect_selected_notify({
-            let syncing = Rc::clone(&syncing);
-            let sender = sender.clone();
-            move |row| {
-                if syncing.get() {
-                    return;
-                }
-                let _ = sender
-                    .input_sender()
-                    .send(AppearanceMsg::Renderer(renderer_from_index(row.selected())));
-            }
-        });
-
-        // 实际生效的渲染器要等窗口 map 之后才读得到；它只在重启后变化，
-        // 每次页面显示时读一次就够。
-        root_widget.connect_map({
-            let sender = sender.clone();
-            move |widget| {
-                let active = widget
-                    .native()
-                    .and_then(|native| native.renderer())
-                    .map(|renderer| active_renderer_label(renderer.type_().name()));
-                let _ = sender.input_sender().send(AppearanceMsg::Shown(active));
-            }
-        });
-
         let model = Self {
             shell,
-            theme,
-            accent,
-            font_scale,
-            renderer,
-            initial_renderer,
-            active_renderer: None,
-            syncing,
-            font_scale_value,
-            font_scale_row: font_scale_row.clone(),
-            renderer_row: renderer_row.clone(),
+            state: AppearanceState::new(values, initial_renderer),
         };
         let widgets = view_output!();
-        model.sync_renderer_row();
 
         // 三个色板互斥；分组后点击已选中的那个也不会把它取消。
         widgets.theme_light.set_group(Some(&widgets.theme_system));
@@ -693,118 +559,91 @@ impl SimpleComponent for AppearancePage {
             button.update_property(&[gtk::accessible::Property::Label(label)]);
         }
 
+        // 实际生效的渲染器要等窗口 map 之后才读得到；它只在重启后变化，
+        // 每次页面显示时读一次就够。
+        let input = sender.input_sender().clone();
+        root_widget.connect_map(move |widget| {
+            let active = widget
+                .native()
+                .and_then(|native| native.renderer())
+                .map(|renderer| active_renderer_label(renderer.type_().name()));
+            let _ = input.send(AppearanceMsg::Shown(active));
+        });
+
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, message: Self::Input, _sender: ComponentSender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
         match message {
             AppearanceMsg::Theme(theme) => {
-                if self.theme == theme {
-                    return;
+                if let Some(theme) = self.state.select_theme(theme) {
+                    apply_theme(theme);
+                    self.persist(move |config| config.gtk4.theme = theme);
                 }
-                self.theme = theme;
-                apply_theme(theme);
-                let shell = self.shell.clone();
-                config_store::store().update(
-                    move |config| config.gtk4.theme = theme,
-                    move |err| shell.global_toast(&format!("无法保存外观设置：{err:#}")),
-                );
             }
             AppearanceMsg::Accent(accent) => {
-                if self.accent == accent {
-                    return;
+                if let Some(accent) = self.state.select_accent(accent) {
+                    apply_accent(accent);
+                    self.persist(move |config| config.gtk4.accent = accent);
                 }
-                self.accent = accent;
-                apply_accent(accent);
-                let shell = self.shell.clone();
-                config_store::store().update(
-                    move |config| config.gtk4.accent = accent,
-                    move |err| shell.global_toast(&format!("无法保存外观设置：{err:#}")),
-                );
             }
-            AppearanceMsg::FontScale(font_scale) => {
-                if self.font_scale == font_scale {
-                    return;
+            AppearanceMsg::FontScaleInput(text) => self.state.record_font_input(&text),
+            AppearanceMsg::FontScaleValue(raw) => {
+                if let Some(font_scale) = self.state.apply_font_spin(raw) {
+                    apply_font_scale(font_scale);
+                    self.persist(move |config| config.gtk4.font_scale = font_scale);
                 }
-                self.font_scale = font_scale;
-                apply_font_scale(font_scale);
-                let shell = self.shell.clone();
-                config_store::store().update(
-                    move |config| config.gtk4.font_scale = font_scale,
-                    move |err| shell.global_toast(&format!("无法保存外观设置：{err:#}")),
-                );
             }
             AppearanceMsg::Renderer(renderer) => {
-                if self.renderer == renderer {
-                    return;
+                if let Some(renderer) = self.state.select_renderer(renderer) {
+                    let saving = config_store::store()
+                        .update_async(move |config| config.gtk4.renderer = renderer);
+                    sender.oneshot_command(async move {
+                        AppearanceCmd::RendererSaved(saving.await.map_err(|err| format!("{err:#}")))
+                    });
                 }
-                self.renderer = renderer;
-                self.renderer_row.set_subtitle(&self.renderer_subtitle());
-                let shell = self.shell.clone();
-                let saving = config_store::store()
-                    .update_async(move |config| config.gtk4.renderer = renderer);
-                relm4::spawn_local(async move {
-                    match saving.await {
-                        Ok(()) => shell.global_toast("渲染器已保存，重启 Dacite 后生效"),
-                        Err(err) => {
-                            shell.global_toast(&format!("无法保存渲染器设置：{err:#}"));
-                        }
-                    }
-                });
             }
             AppearanceMsg::Shown(active) => {
-                if self.active_renderer == active {
-                    return;
-                }
-                self.active_renderer = active;
-                self.renderer_row.set_subtitle(&self.renderer_subtitle());
+                self.state.set_active_renderer(active);
             }
             AppearanceMsg::ConfigChanged => {
-                let config = config_store::store().config();
-                let config = config.read();
-                let theme = config.gtk4.theme;
-                if self.theme != theme {
-                    self.theme = theme;
+                let values = {
+                    let config = config_store::store().config();
+                    let config = config.read();
+                    AppearanceValues {
+                        theme: config.gtk4.theme,
+                        accent: config.gtk4.accent,
+                        font_scale: config.gtk4.font_scale,
+                        renderer: config.gtk4.renderer,
+                    }
+                };
+                let changes = self.state.reload(values);
+                if let Some(theme) = changes.theme {
                     apply_theme(theme);
                 }
-                let accent = config.gtk4.accent;
-                if self.accent != accent {
-                    self.accent = accent;
+                if let Some(accent) = changes.accent {
                     apply_accent(accent);
                 }
-                let font_scale = config.gtk4.font_scale;
-                if self.font_scale != font_scale {
-                    self.font_scale = font_scale;
+                if let Some(font_scale) = changes.font_scale {
                     apply_font_scale(font_scale);
-                    self.sync_font_scale_row();
-                }
-                let renderer = config.gtk4.renderer;
-                if self.renderer != renderer {
-                    self.renderer = renderer;
-                    self.sync_renderer_row();
                 }
             }
         }
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn font_scale_step_aligns_to_multiples_of_five() {
-        assert_eq!(stepped_font_scale(100, 105), 105);
-        assert_eq!(stepped_font_scale(100, 95), 95);
-        assert_eq!(stepped_font_scale(103, 108), 105);
-        assert_eq!(stepped_font_scale(103, 98), 100);
-        assert_eq!(stepped_font_scale(105, 111), 110);
-        assert_eq!(stepped_font_scale(103, 113), 105);
-        assert_eq!(stepped_font_scale(148, 150), 150);
-        assert_eq!(stepped_font_scale(82, 80), 80);
-        assert_eq!(
-            stepped_font_scale(FONT_SCALE_MAX, FONT_SCALE_MAX),
-            FONT_SCALE_MAX
-        );
+    fn update_cmd(
+        &mut self,
+        message: Self::CommandOutput,
+        _sender: ComponentSender<Self>,
+        _root: &Self::Root,
+    ) {
+        match message {
+            AppearanceCmd::RendererSaved(result) => match result {
+                Ok(()) => self.shell.global_toast("渲染器已保存，重启 Dacite 后生效"),
+                Err(err) => self
+                    .shell
+                    .global_toast(&format!("无法保存渲染器设置：{err}")),
+            },
+        }
     }
 }

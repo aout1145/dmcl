@@ -1,7 +1,5 @@
 //! 项目详情对话框：项目信息、推荐下载项与按游戏版本分组的下载列表。
 
-use std::cell::Cell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use relm4::adw;
@@ -17,9 +15,9 @@ use dmcl_content::{
 use dmcl_mirror::Source;
 
 use super::confirm::{ConfirmDialog, ConfirmInit, ConfirmOut};
+use super::icon::{RemoteIcon, RemoteIconInit};
 use super::versions::{VersionBrowser, VersionBrowserInit};
 use crate::gui::gtk4::dialog_content;
-use crate::gui::gtk4::widgets::online_icon::{IconCache, OnlineIcon, spawn_icon_load};
 
 /// 详情对话框初始化参数。
 pub(crate) struct DetailInit {
@@ -27,7 +25,7 @@ pub(crate) struct DetailInit {
     pub(crate) summary: ProjectSummary,
     pub(crate) providers: Arc<Providers>,
     pub(crate) source: Source,
-    pub(crate) icons: IconCache,
+    pub(crate) icons: crate::gui::gtk4::widgets::online_icon::IconCache,
     pub(crate) game_version: Option<String>,
     /// 检索时选择的加载器 id。
     pub(crate) loader: Option<String>,
@@ -43,7 +41,6 @@ pub(crate) struct DetailInit {
 pub(crate) enum DetailMsg {
     Closed,
     Chosen(Box<VersionSummary>),
-    IconLoaded(Option<gtk::gdk::Texture>),
     FitCategories,
     ConfirmOut(ConfirmOut),
 }
@@ -59,25 +56,14 @@ pub(crate) enum DetailOut {
     Closed,
 }
 
-struct CategoryLayout {
-    names: Vec<String>,
-    title_row: gtk::Box,
-    title_label: gtk::Label,
-    categories_label: gtk::Label,
-    link_button: gtk::LinkButton,
-}
-
 pub(crate) struct DetailDialog {
-    dialog: adw::Dialog,
     window: gtk::Window,
     summary: ProjectSummary,
-    header_icon: OnlineIcon,
-    categories_text: Option<String>,
-    category_layout: Option<CategoryLayout>,
     provider_label: &'static str,
     providers: Arc<Providers>,
     source: Source,
-    icons: IconCache,
+    icons: crate::gui::gtk4::widgets::online_icon::IconCache,
+    icon: Controller<RemoteIcon>,
     browser: Controller<VersionBrowser>,
     confirm_dialog: Option<Controller<ConfirmDialog>>,
     instance_game_version: Option<String>,
@@ -85,19 +71,12 @@ pub(crate) struct DetailDialog {
     concurrency: usize,
 }
 
-impl DetailDialog {
-    fn fit_categories(&mut self) {
-        if let Some(layout) = &self.category_layout {
-            self.categories_text = fit_categories_text(layout);
-        }
-    }
-}
-
 #[relm4::component(pub(crate))]
-impl SimpleComponent for DetailDialog {
+impl Component for DetailDialog {
     type Init = DetailInit;
     type Input = DetailMsg;
     type Output = DetailOut;
+    type CommandOutput = ();
 
     view! {
         adw::Dialog {
@@ -123,7 +102,7 @@ impl SimpleComponent for DetailDialog {
                             set_spacing: 16,
 
                             #[local_ref]
-                            header_icon_widget -> gtk::Box {
+                            icon_widget -> gtk::Box {
                                 set_valign: gtk::Align::Start,
                             },
 
@@ -163,10 +142,7 @@ impl SimpleComponent for DetailDialog {
                                             set_ellipsize: gtk::pango::EllipsizeMode::End,
                                             set_use_markup: false,
                                             add_css_class: "dim-label",
-                                            #[watch]
-                                            set_visible: model.categories_text.is_some(),
-                                            #[watch]
-                                            set_label: model.categories_text.as_deref().unwrap_or_default(),
+                                            set_visible: false,
                                         },
                                     },
 
@@ -227,77 +203,55 @@ impl SimpleComponent for DetailDialog {
                 recommendations_enabled,
             })
             .forward(sender.input_sender(), DetailMsg::Chosen);
-        let categories_text = categories_text(&summary);
-        let category_names: Vec<String> = summary
-            .categories
-            .iter()
-            .map(|category| category.name.clone())
-            .filter(|name| !name.is_empty())
-            .collect();
         let provider_label = summary.project.provider.display_name();
-        let header_icon = OnlineIcon::new(72, 72, super::content_icon_name(kind), 48);
-        header_icon.widget().set_valign(gtk::Align::Start);
-        let icon_url = summary.icon_url.clone();
-        let icon_source = source.clone();
-        let icon_cache = Arc::clone(&icons);
-        let mut model = DetailDialog {
-            dialog: root.clone(),
+        let icon = RemoteIcon::builder()
+            .launch(RemoteIconInit {
+                container_size: 72,
+                icon_size: 72,
+                fallback_icon: super::content_icon_name(kind),
+                fallback_pixel_size: 48,
+                source: source.clone(),
+                icons: Arc::clone(&icons),
+                url: summary.icon_url.clone(),
+            })
+            .detach();
+        let model = DetailDialog {
             window: window.clone(),
             summary,
-            header_icon,
-            categories_text,
-            category_layout: None,
             provider_label,
             providers,
             source,
             icons,
+            icon,
             browser,
             confirm_dialog: None,
             instance_game_version,
             instance_loader,
             concurrency,
         };
-        let header_icon_widget = model.header_icon.widget().clone();
+        let icon_widget = model.icon.widget().clone();
         let browser_widget = model.browser.widget().clone();
         let widgets = view_output!();
 
-        model.category_layout = Some(CategoryLayout {
-            names: category_names,
-            title_row: widgets.title_row.clone(),
-            title_label: widgets.title_label.clone(),
-            categories_label: widgets.categories_label.clone(),
-            link_button: widgets.link_button.clone(),
-        });
-        model.fit_categories();
-
-        // 图标地址在搜索结果里已经知道，弹窗时立即开始加载，不等待版本信息。
-        if let Some(url) = icon_url {
-            let sender = sender.clone();
-            spawn_icon_load(icon_source, icon_cache, url, move |icon| {
-                let _ = sender.input_sender().send(DetailMsg::IconLoaded(icon));
-            });
-        }
-        let fit_title_row = widgets.title_row.clone();
-        let surface_watched = Rc::new(Cell::new(false));
-        model.dialog.connect_map(move |_| {
-            if !surface_watched.replace(true)
-                && let Some(surface) = fit_title_row.native().and_then(|native| native.surface())
-            {
-                let width_sender = sender.clone();
+        let input = sender.input_sender().clone();
+        widgets.title_row.connect_realize(move |title_row| {
+            if let Some(surface) = title_row.native().and_then(|native| native.surface()) {
+                let input = input.clone();
                 surface.connect_width_notify(move |_| {
-                    let _ = width_sender.input_sender().send(DetailMsg::FitCategories);
+                    let _ = input.send(DetailMsg::FitCategories);
                 });
             }
-            let idle_sender = sender.clone();
-            glib::idle_add_local_once(move || {
-                let _ = idle_sender.input_sender().send(DetailMsg::FitCategories);
-            });
         });
-        model.dialog.present(Some(&window));
+        let input = sender.input_sender().clone();
+        glib::idle_add_local_once(move || {
+            let _ = input.send(DetailMsg::FitCategories);
+        });
+        glib::idle_add_local_once(move || root.present(Some(&window)));
+
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
         match message {
             DetailMsg::Closed => {
                 let _ = sender.output(DetailOut::Closed);
@@ -321,10 +275,8 @@ impl SimpleComponent for DetailDialog {
                     .forward(sender.input_sender(), DetailMsg::ConfirmOut);
                 self.confirm_dialog = Some(controller);
             }
-            DetailMsg::IconLoaded(icon) => {
-                self.header_icon.set_icon(icon.as_ref());
-            }
-            DetailMsg::FitCategories => self.fit_categories(),
+            // 空消息只用来触发下一次 view 刷新，让 post_view 重新测量分类文字。
+            DetailMsg::FitCategories => {}
             DetailMsg::ConfirmOut(out) => match out {
                 ConfirmOut::Add { version, optional } => {
                     let _ = sender.output(DetailOut::Chosen {
@@ -337,26 +289,40 @@ impl SimpleComponent for DetailDialog {
             },
         }
     }
+
+    /// 分类文字需要按标题行实际宽度做 Pango 测量后截断，`view!` 无法表达。
+    fn post_view() {
+        let text = fit_categories_text(
+            &model.summary,
+            &widgets.title_row,
+            &widgets.title_label,
+            &widgets.categories_label,
+            &widgets.link_button,
+        );
+        let label = text.as_deref().unwrap_or("");
+        if widgets.categories_label.text().as_str() != label {
+            widgets.categories_label.set_label(label);
+        }
+        let visible = text.is_some();
+        if widgets.categories_label.is_visible() != visible {
+            widgets.categories_label.set_visible(visible);
+        }
+    }
 }
 
-fn categories_text(summary: &ProjectSummary) -> Option<String> {
+fn fit_categories_text(
+    summary: &ProjectSummary,
+    title_row: &gtk::Box,
+    title_label: &gtk::Label,
+    categories_label: &gtk::Label,
+    link_button: &gtk::LinkButton,
+) -> Option<String> {
     let names: Vec<&str> = summary
         .categories
         .iter()
         .map(|category| category.name.as_str())
         .filter(|name| !name.is_empty())
         .collect();
-    (!names.is_empty()).then(|| names.join(" / "))
-}
-
-fn fit_categories_text(layout: &CategoryLayout) -> Option<String> {
-    let CategoryLayout {
-        names,
-        title_row,
-        title_label,
-        categories_label,
-        link_button,
-    } = layout;
     if names.is_empty() {
         return None;
     }
@@ -380,7 +346,7 @@ fn fit_categories_text(layout: &CategoryLayout) -> Option<String> {
     let mut text = String::new();
     for (index, name) in names.iter().enumerate() {
         let candidate = if index == 0 {
-            name.clone()
+            name.to_string()
         } else {
             format!(" / {name}")
         };
@@ -417,7 +383,7 @@ fn fit_categories_text(layout: &CategoryLayout) -> Option<String> {
     Some(text)
 }
 
-fn channel_label(channel: Channel) -> &'static str {
+pub(super) fn channel_label(channel: Channel) -> &'static str {
     match channel {
         Channel::Release => "正式版",
         Channel::Beta | Channel::Alpha => "测试版",
@@ -499,42 +465,69 @@ pub(super) fn is_downloadable(version: &VersionSummary) -> bool {
         .is_some()
 }
 
-/// 一个下载版本行（推荐区和分组列表共用）。
-pub(super) fn download_row(
-    version: VersionSummary,
-    on_chosen: impl Fn(VersionSummary) + 'static,
-) -> adw::ActionRow {
-    let downloadable = is_downloadable(&version);
-    let row = adw::ActionRow::builder()
-        .use_markup(true)
-        .activatable(downloadable)
-        .sensitive(downloadable)
-        .title(download_title_markup(&version, downloadable))
-        .title_lines(1)
-        .subtitle(published_label(&version))
-        .subtitle_lines(1)
-        .build();
-    let channel = version.channel;
-    let badge = gtk::Label::builder()
-        .label(channel_letter(channel))
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Center)
-        .width_request(24)
-        .height_request(24)
-        .build();
-    badge.add_css_class("dmcl-channel-icon");
-    badge.add_css_class(channel_icon_class(channel));
-    row.add_prefix(&badge);
-    row.connect_activated(move |_| {
-        on_chosen(version.clone());
-    });
-    row
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dmcl_content::{ProjectRef, ProviderId};
+
+    #[test]
+    fn channel_labels_are_localized() {
+        assert_eq!(channel_label(Channel::Release), "正式版");
+        assert_eq!(channel_label(Channel::Beta), "测试版");
+        assert_eq!(channel_label(Channel::Alpha), "测试版");
+    }
+
+    #[test]
+    fn published_label_includes_seconds() {
+        let timestamp = time::OffsetDateTime::from_unix_timestamp(1_700_000_123).unwrap();
+        let version = VersionSummary {
+            project: ProjectRef::new(ProviderId::Modrinth, "p"),
+            id: "v".to_string(),
+            version: Some("1.0".to_string()),
+            display_name: "Example 1.0".to_string(),
+            channel: Channel::Release,
+            published: timestamp,
+            game_versions: Vec::new(),
+            loaders: Vec::new(),
+            files: Vec::new(),
+        };
+        assert_eq!(published_label(&version), "2023-11-14 22:15:23");
+    }
 }
 
 /// 按游戏版本分组的可折叠下载列表小节；展开时才加载该游戏版本的具体版本。
 #[derive(Debug)]
+enum SectionState {
+    Idle,
+    Loading,
+    Loaded,
+    Empty,
+    Failed(String),
+}
+
+impl SectionState {
+    fn status_text(&self) -> String {
+        match self {
+            Self::Idle | Self::Loaded => String::new(),
+            Self::Loading => "正在加载版本…".to_string(),
+            Self::Empty => "没有可用版本".to_string(),
+            Self::Failed(err) => format!("加载失败：{err}"),
+        }
+    }
+
+    fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading)
+    }
+}
+
+#[derive(Debug)]
 pub(crate) enum SectionMsg {
     Expanded,
+    Chosen(Box<VersionSummary>),
+}
+
+#[derive(Debug)]
+pub(crate) enum SectionCmd {
     Loaded(Result<Vec<VersionSummary>, String>),
 }
 
@@ -542,21 +535,8 @@ pub(crate) struct VersionSection {
     title: String,
     project: ProjectRef,
     providers: Arc<Providers>,
-    loading: bool,
-    loaded: bool,
-    root: Option<adw::ExpanderRow>,
-    status_row: adw::PreferencesRow,
-    status_spinner: adw::Spinner,
-    status_label: gtk::Label,
-    rows: Vec<adw::ActionRow>,
-}
-
-impl VersionSection {
-    fn set_status(&self, text: &str, loading: bool) {
-        self.status_label.set_text(text);
-        self.status_spinner.set_visible(loading);
-        self.status_row.set_visible(true);
-    }
+    state: SectionState,
+    rows: Option<FactoryVecDeque<SectionVersionRow>>,
 }
 
 #[relm4::factory(pub(crate))]
@@ -564,7 +544,7 @@ impl FactoryComponent for VersionSection {
     type Init = (String, ProjectRef, Arc<Providers>);
     type Input = SectionMsg;
     type Output = Box<VersionSummary>;
-    type CommandOutput = ();
+    type CommandOutput = SectionCmd;
     type ParentWidget = gtk::ListBox;
     type Index = DynamicIndex;
 
@@ -574,10 +554,18 @@ impl FactoryComponent for VersionSection {
             set_use_markup: false,
             set_show_enable_switch: false,
             set_expanded: false,
+            #[watch]
+            set_subtitle: &self.state.status_text(),
             connect_expanded_notify[sender] => move |row| {
                 if row.is_expanded() {
                     sender.input(SectionMsg::Expanded);
                 }
+            },
+
+            add_suffix = &adw::Spinner {
+                set_valign: gtk::Align::Center,
+                #[watch]
+                set_visible: self.state.is_loading(),
             },
         }
     }
@@ -587,32 +575,12 @@ impl FactoryComponent for VersionSection {
         _index: &DynamicIndex,
         _sender: FactorySender<Self>,
     ) -> Self {
-        let status_spinner = adw::Spinner::new();
-        status_spinner.set_valign(gtk::Align::Center);
-        let status_label = gtk::Label::new(Some("正在加载版本…"));
-        status_label.set_valign(gtk::Align::Center);
-        let status_content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        status_content.set_halign(gtk::Align::Center);
-        status_content.set_valign(gtk::Align::Center);
-        status_content.set_margin_top(12);
-        status_content.set_margin_bottom(12);
-        status_content.append(&status_spinner);
-        status_content.append(&status_label);
-        let status_row = adw::PreferencesRow::builder()
-            .child(&status_content)
-            .build();
-        status_row.set_visible(false);
         Self {
             title,
             project,
             providers,
-            loading: false,
-            loaded: false,
-            root: None,
-            status_row,
-            status_spinner,
-            status_label,
-            rows: Vec::new(),
+            state: SectionState::Idle,
+            rows: None,
         }
     }
 
@@ -623,8 +591,10 @@ impl FactoryComponent for VersionSection {
         _returned_widget: &gtk::ListBoxRow,
         sender: FactorySender<Self>,
     ) -> Self::Widgets {
-        root.add_row(&self.status_row);
-        self.root = Some(root.clone());
+        let rows = FactoryVecDeque::builder()
+            .launch(root.clone())
+            .forward(sender.input_sender(), SectionMsg::Chosen);
+        self.rows = Some(rows);
         let widgets = view_output!();
         widgets
     }
@@ -632,15 +602,17 @@ impl FactoryComponent for VersionSection {
     fn update(&mut self, message: Self::Input, sender: FactorySender<Self>) {
         match message {
             SectionMsg::Expanded => {
-                if self.loading || self.loaded {
+                if matches!(
+                    self.state,
+                    SectionState::Loading | SectionState::Loaded | SectionState::Empty
+                ) {
                     return;
                 }
-                self.loading = true;
-                self.set_status("正在加载版本…", true);
+                self.state = SectionState::Loading;
                 let providers = Arc::clone(&self.providers);
                 let project = self.project.clone();
                 let game_version = self.title.clone();
-                relm4::spawn(async move {
+                sender.oneshot_command(async move {
                     let result = providers
                         .versions(
                             &project,
@@ -653,55 +625,101 @@ impl FactoryComponent for VersionSection {
                         )
                         .await
                         .map_err(|err| format!("{err:#}"));
-                    let _ = sender.input_sender().send(SectionMsg::Loaded(result));
+                    SectionCmd::Loaded(result)
                 });
             }
-            SectionMsg::Loaded(result) => {
-                self.loading = false;
-                match result {
-                    Ok(mut versions) => {
-                        self.loaded = true;
-                        versions.sort_by(|a, b| {
-                            b.published.cmp(&a.published).then_with(|| b.id.cmp(&a.id))
-                        });
-                        if versions.is_empty() {
-                            self.set_status("没有可用版本", false);
-                        } else {
-                            self.status_row.set_visible(false);
-                        }
-                        if let Some(root) = &self.root {
-                            for row in self.rows.drain(..) {
-                                root.remove(&row);
-                            }
-                            let output = sender.output_sender().clone();
-                            for version in versions {
-                                let output = output.clone();
-                                let row = download_row(version, move |version| {
-                                    let _ = output.send(Box::new(version));
-                                });
-                                root.add_row(&row);
-                                self.rows.push(row);
-                            }
-                        }
+            SectionMsg::Chosen(version) => {
+                let _ = sender.output(version);
+            }
+        }
+    }
+
+    fn update_cmd(&mut self, message: Self::CommandOutput, _sender: FactorySender<Self>) {
+        match message {
+            SectionCmd::Loaded(Ok(mut versions)) => {
+                versions
+                    .sort_by(|a, b| b.published.cmp(&a.published).then_with(|| b.id.cmp(&a.id)));
+                self.state = if versions.is_empty() {
+                    SectionState::Empty
+                } else {
+                    SectionState::Loaded
+                };
+                if let Some(rows) = &mut self.rows {
+                    let mut guard = rows.guard();
+                    guard.clear();
+                    for version in versions {
+                        guard.push_back(version);
                     }
-                    Err(err) => {
-                        self.loaded = false;
-                        self.set_status(&format!("加载失败：{err}"), false);
-                    }
+                }
+            }
+            SectionCmd::Loaded(Err(err)) => {
+                self.state = SectionState::Failed(err);
+                if let Some(rows) = &mut self.rows {
+                    rows.guard().clear();
                 }
             }
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[derive(Debug)]
+pub(crate) enum SectionVersionRowMsg {
+    Chosen,
+}
 
-    #[test]
-    fn channel_labels_are_localized() {
-        assert_eq!(channel_label(Channel::Release), "正式版");
-        assert_eq!(channel_label(Channel::Beta), "测试版");
-        assert_eq!(channel_label(Channel::Alpha), "测试版");
+/// 下载版本行（分组列表内使用）：点击上报所选版本。
+pub(super) struct SectionVersionRow {
+    version: VersionSummary,
+    downloadable: bool,
+}
+
+#[relm4::factory(pub(super))]
+impl FactoryComponent for SectionVersionRow {
+    type Init = VersionSummary;
+    type Input = SectionVersionRowMsg;
+    type Output = Box<VersionSummary>;
+    type CommandOutput = ();
+    type ParentWidget = adw::ExpanderRow;
+    type Index = DynamicIndex;
+
+    view! {
+        adw::ActionRow {
+            set_use_markup: true,
+            set_activatable: self.downloadable,
+            set_sensitive: self.downloadable,
+            set_title: &download_title_markup(&self.version, self.downloadable),
+            set_title_lines: 1,
+            set_subtitle: &published_label(&self.version),
+            set_subtitle_lines: 1,
+
+            add_prefix = &gtk::Label {
+                set_label: channel_letter(self.version.channel),
+                set_halign: gtk::Align::Center,
+                set_valign: gtk::Align::Center,
+                set_width_request: 24,
+                set_height_request: 24,
+                add_css_class: "dmcl-channel-icon",
+                add_css_class: channel_icon_class(self.version.channel),
+            },
+
+            connect_activated[sender] => move |_| {
+                sender.input(SectionVersionRowMsg::Chosen);
+            },
+        }
+    }
+
+    fn init_model(init: Self::Init, _index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
+        Self {
+            downloadable: is_downloadable(&init),
+            version: init,
+        }
+    }
+
+    fn update(&mut self, message: Self::Input, sender: FactorySender<Self>) {
+        match message {
+            SectionVersionRowMsg::Chosen => {
+                let _ = sender.output(Box::new(self.version.clone()));
+            }
+        }
     }
 }
