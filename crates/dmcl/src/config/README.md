@@ -53,10 +53,11 @@ stderr、GUI 弹窗提示。备份失败时不覆盖原文件。警告只记录 
   第一项。`launch.java` 与 `java.installer` 写 `"autoselect"` 或某个 Java 的路径，指向
   不存在的路径时回退自动选择；Java 路径编辑会把两个选择里的旧路径同步到新路径。
 - `accounts` 是数组，每项保存账户记录 `id`（`account:<UUIDv7>`）与 Minecraft 档案 `uuid`
-  （均必填非空）以及玩家名；`id` 与 `uuid` 各自唯一。`launch.account` 引用账户记录 `id`。
-  微软账户凭据存在系统钥匙串，按账户记录 `id` 存取；刷新 / 重新登录只更新玩家名与档案
-  `uuid`，账户记录 `id`、默认选择和实例覆盖保持不变。离线账户 UUID 由玩家名按官方离线
-  规则派生。
+  （均必填；`id` 须为 `account:<UUID>`，`uuid` 须为合法 UUID，加载时统一规范化为小写连字符
+  形式）以及玩家名；`id` 与 `uuid` 各自唯一。`launch.account` 引用账户记录 `id`。微软账户
+  凭据存在系统钥匙串，按账户记录 `id` 存取；刷新 / 重新登录只更新玩家名与档案 `uuid`，
+  账户记录 `id`、默认选择和实例覆盖保持不变。创建离线账户时 UUID 按玩家名由官方离线规则
+  派生，加载时只校验其格式并保留配置里写的值。
 - 镜像策略、并发、分块、重试、跳过音乐、CurseForge API key 与两个进程内缓存开关都在
   `download` 段；安装器 processor 的 Java 选择在 `java.installer`。
 

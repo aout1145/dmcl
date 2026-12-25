@@ -20,23 +20,37 @@ use crate::config::warning::{ConfigWarning, WarningAction};
 /// 表示「自动选择」的哨兵字符串。
 pub const JAVA_AUTOSELECT: &str = "autoselect";
 
-/// 把 Java 目录规范化为绝对路径：路径存在时解析符号链接并规范路径，否则做字面清理。
+/// 把 Java 路径（可执行文件或所在目录）规范化为配置里保存的目录绝对路径。
+///
+/// 路径存在时解析符号链接并规范路径，否则做字面清理；Windows 的 `canonicalize` 会带
+/// `\\?\` 前缀，写回配置前去掉以保持路径可读。
 pub fn normalize_java_path(path: &Path) -> PathBuf {
     if path.as_os_str().is_empty() {
         return PathBuf::new();
     }
+    let path = dmcl_java::java_dir(path);
     match path.canonicalize() {
-        Ok(canonical) => canonical,
+        Ok(canonical) => strip_verbatim(canonical),
         Err(_) => absolute(path),
     }
 }
 
-/// 把用户输入的 Java 命令（可执行文件或所在目录）规范化为配置里保存的目录路径。
-pub fn normalize_java_input_path(path: &Path) -> PathBuf {
-    if path.as_os_str().is_empty() {
-        return PathBuf::new();
+/// 去掉 Windows `canonicalize` 的 verbatim 前缀；其它平台原样返回。
+#[cfg(windows)]
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
     }
-    normalize_java_path(&dmcl_java::java_dir(&absolute(path)))
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path,
+    }
+}
+
+#[cfg(not(windows))]
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    path
 }
 
 /// `java.installations` 里的一项：规范化后的 Java 目录与探测结果缓存。
@@ -388,6 +402,8 @@ pub fn merge_javas(javas: &mut JavaInstallations, found: &JavaInstallations) -> 
 }
 
 pub fn same_java_path(left: &Path, right: &Path) -> bool {
+    let left = dmcl_java::java_dir(left);
+    let right = dmcl_java::java_dir(right);
     match (left.canonicalize(), right.canonicalize()) {
         (Ok(left), Ok(right)) => left == right,
         _ => absolute(left) == absolute(right),

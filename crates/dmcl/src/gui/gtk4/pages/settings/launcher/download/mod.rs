@@ -508,11 +508,9 @@ impl Component for DownloadPage {
                 self.java_list.set_visible(false);
             }
             DownloadMsg::ConfigChanged => {
-                // 正在编辑时不覆盖用户还没写回的值；写回后根组件会再发一次。
-                if !self.draft.is_dirty() {
-                    self.reload();
-                    self.probe_missing(&sender);
-                }
+                // 草稿只保留仍有本地改动的部分，其余部分接受外部配置更新。
+                self.reload();
+                self.probe_missing(&sender);
             }
             DownloadMsg::MirrorSelected(index) => {
                 if let Some(generation) = self.draft.set_mirror(index) {
@@ -615,8 +613,12 @@ impl Component for DownloadPage {
             DownloadCmd::FlushDue { generation } => {
                 if let Some((download, installer)) = self.draft.take_flush_due(generation) {
                     self.save_config(move |config| {
-                        config.download = download;
-                        config.java.installer = installer;
+                        if let Some(download) = download {
+                            config.download = download;
+                        }
+                        if let Some(installer) = installer {
+                            config.java.installer = installer;
+                        }
                     });
                 }
             }

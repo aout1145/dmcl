@@ -44,7 +44,11 @@ pub(super) struct DownloadDraft {
     installer: JavaChoice,
     /// CurseForge API key 输入框的原始文本；写配置时才去掉首尾空白。
     curseforge_text: String,
-    dirty: bool,
+    /// 下载设置部分是否有还没写回的改动。
+    download_dirty: bool,
+    /// 安装器 Java 选择是否有还没写回的改动；与下载设置分开跟踪，
+    /// 外部修改其中一部分时不会把另一部分的本地编辑覆盖掉。
+    installer_dirty: bool,
     /// 每次改动加一；防抖到点后只接受最新一次改动对应的写回。
     generation: u64,
 }
@@ -56,7 +60,8 @@ impl DownloadDraft {
             download,
             installer,
             curseforge_text,
-            dirty: false,
+            download_dirty: false,
+            installer_dirty: false,
             generation: 0,
         }
     }
@@ -74,25 +79,35 @@ impl DownloadDraft {
     }
 
     pub(super) fn is_dirty(&self) -> bool {
-        self.dirty
+        self.download_dirty || self.installer_dirty
     }
 
-    /// 从共享配置重新读取；有还没写回的本地改动时保留本地值。
+    /// 从共享配置重新读取；只保留仍有本地改动的那一部分。
     pub(super) fn reload(&mut self, download: DownloadConfig, installer: JavaChoice) {
-        if self.dirty {
-            return;
+        if !self.download_dirty {
+            // 仅当外部确实改了规范化后的 key 才回填输入框；否则保留草稿里的原始文本
+            // （例如刚防抖写回后共享配置存的是 trim 后的值，不能把用户输入的空格改掉）。
+            if self.download.curseforge_api_key != download.curseforge_api_key {
+                self.curseforge_text = download.curseforge_api_key.clone().unwrap_or_default();
+            }
+            self.download = download;
         }
-        // 仅当外部确实改了规范化后的 key 才回填输入框；否则保留草稿里的原始文本
-        // （例如刚防抖写回后共享配置存的是 trim 后的值，不能把用户输入的空格改掉）。
-        if self.download.curseforge_api_key != download.curseforge_api_key {
-            self.curseforge_text = download.curseforge_api_key.clone().unwrap_or_default();
+        if !self.installer_dirty {
+            self.installer = installer;
         }
-        self.download = download;
-        self.installer = installer;
+    }
+
+    fn touch_download(&mut self) -> u64 {
+        self.download_dirty = true;
+        self.touch()
+    }
+
+    fn touch_installer(&mut self) -> u64 {
+        self.installer_dirty = true;
+        self.touch()
     }
 
     fn touch(&mut self) -> u64 {
-        self.dirty = true;
         self.generation = self.generation.wrapping_add(1);
         self.generation
     }
@@ -103,7 +118,7 @@ impl DownloadDraft {
             return None;
         }
         self.download.mirror = value;
-        Some(self.touch())
+        Some(self.touch_download())
     }
 
     pub(super) fn set_skip_music(&mut self, active: bool) -> Option<u64> {
@@ -111,7 +126,7 @@ impl DownloadDraft {
             return None;
         }
         self.download.skip_music = active;
-        Some(self.touch())
+        Some(self.touch_download())
     }
 
     pub(super) fn set_max_connections(&mut self, value: u32) -> Option<u64> {
@@ -120,7 +135,7 @@ impl DownloadDraft {
             return None;
         }
         self.download.max_connections = value;
-        Some(self.touch())
+        Some(self.touch_download())
     }
 
     pub(super) fn set_max_active_files(&mut self, value: u32) -> Option<u64> {
@@ -129,7 +144,7 @@ impl DownloadDraft {
             return None;
         }
         self.download.max_active_files = value;
-        Some(self.touch())
+        Some(self.touch_download())
     }
 
     pub(super) fn set_max_workers(&mut self, value: u32) -> Option<u64> {
@@ -138,7 +153,7 @@ impl DownloadDraft {
             return None;
         }
         self.download.max_workers = value;
-        Some(self.touch())
+        Some(self.touch_download())
     }
 
     pub(super) fn set_chunk_threshold_mib(&mut self, value: u32) -> Option<u64> {
@@ -147,7 +162,7 @@ impl DownloadDraft {
             return None;
         }
         self.download.chunk_threshold_mib = value;
-        Some(self.touch())
+        Some(self.touch_download())
     }
 
     pub(super) fn set_chunk_size_mib(&mut self, value: u32) -> Option<u64> {
@@ -156,7 +171,7 @@ impl DownloadDraft {
             return None;
         }
         self.download.chunk_size_mib = value;
-        Some(self.touch())
+        Some(self.touch_download())
     }
 
     pub(super) fn set_max_retries(&mut self, value: u32) -> Option<u64> {
@@ -164,7 +179,7 @@ impl DownloadDraft {
             return None;
         }
         self.download.max_retries = value;
-        Some(self.touch())
+        Some(self.touch_download())
     }
 
     pub(super) fn set_retry_base_delay_ms(&mut self, value: u32) -> Option<u64> {
@@ -173,7 +188,7 @@ impl DownloadDraft {
             return None;
         }
         self.download.retry_base_delay_ms = value;
-        Some(self.touch())
+        Some(self.touch_download())
     }
 
     pub(super) fn set_retry_max_delay_ms(&mut self, value: u32) -> Option<u64> {
@@ -182,7 +197,7 @@ impl DownloadDraft {
             return None;
         }
         self.download.retry_max_delay_ms = value;
-        Some(self.touch())
+        Some(self.touch_download())
     }
 
     pub(super) fn set_curseforge_text(&mut self, text: String) -> Option<u64> {
@@ -193,7 +208,7 @@ impl DownloadDraft {
             return None;
         }
         self.download.curseforge_api_key = next;
-        Some(self.touch())
+        Some(self.touch_download())
     }
 
     pub(super) fn set_java(&mut self, java: JavaChoice) -> Option<u64> {
@@ -201,7 +216,7 @@ impl DownloadDraft {
             return None;
         }
         self.installer = java;
-        Some(self.touch())
+        Some(self.touch_installer())
     }
 
     /// 缓存开关立即生效，不进入防抖草稿；返回值表示字段是否真的变化。
@@ -221,21 +236,30 @@ impl DownloadDraft {
         true
     }
 
-    /// 防抖到点：只接受最新一次改动对应的 generation，并取出要写回的配置。
+    /// 防抖到点：只接受最新一次改动对应的 generation，并取出确实改过的部分。
     pub(super) fn take_flush_due(
         &mut self,
         generation: u64,
-    ) -> Option<(DownloadConfig, JavaChoice)> {
-        if !self.dirty || generation != self.generation {
+    ) -> Option<(Option<DownloadConfig>, Option<JavaChoice>)> {
+        if !self.is_dirty() || generation != self.generation {
             return None;
         }
-        self.dirty = false;
-        Some((self.download.clone(), self.installer.clone()))
+        let download = self.download_dirty.then(|| {
+            self.download_dirty = false;
+            self.download.clone()
+        });
+        let installer = self.installer_dirty.then(|| {
+            self.installer_dirty = false;
+            self.installer.clone()
+        });
+        Some((download, installer))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -270,6 +294,7 @@ mod tests {
         assert!(draft.is_dirty());
 
         let (flushed, _) = draft.take_flush_due(second).expect("最新一次到点应写回");
+        let flushed = flushed.expect("下载设置应写回");
         assert!(flushed.skip_music);
         assert_eq!(flushed.max_retries, 7);
         assert!(!draft.is_dirty());
@@ -292,6 +317,36 @@ mod tests {
         assert!(draft.take_flush_due(generation).is_some());
         draft.reload(external, JavaChoice::Auto);
         assert_eq!(draft.download().max_retries, 42);
+    }
+
+    #[test]
+    fn reload_updates_the_part_without_local_changes() {
+        let mut draft = DownloadDraft::new(DownloadConfig::default(), JavaChoice::Auto);
+        let generation = draft.set_skip_music(true).unwrap();
+        let external = DownloadConfig {
+            max_retries: 42,
+            ..DownloadConfig::default()
+        };
+        let new_installer = JavaChoice::Selected(PathBuf::from("/jvm/external/bin"));
+        draft.reload(external.clone(), new_installer.clone());
+        // 下载设置有本地改动：保留本地值。
+        assert!(draft.download().skip_music);
+        assert_ne!(draft.download().max_retries, 42);
+        // 安装器选择没有本地改动：接受外部更新。
+        assert_eq!(draft.installer(), &new_installer);
+
+        let (download, installer) = draft.take_flush_due(generation).unwrap();
+        assert!(download.is_some());
+        assert!(installer.is_none());
+
+        // 只在本地改安装器时，外部下载设置变化应刷新下载草稿。
+        let generation = draft.set_java(JavaChoice::Auto).unwrap();
+        draft.reload(external, new_installer);
+        assert_eq!(draft.download().max_retries, 42);
+        assert_eq!(draft.installer(), &JavaChoice::Auto);
+        let (download, installer) = draft.take_flush_due(generation).unwrap();
+        assert!(download.is_none());
+        assert_eq!(installer, Some(JavaChoice::Auto));
     }
 
     #[test]
@@ -318,7 +373,10 @@ mod tests {
         let mut draft = DownloadDraft::new(DownloadConfig::default(), JavaChoice::Auto);
         let generation = draft.set_curseforge_text("  abc  ".to_string()).unwrap();
         let (saved, installer) = draft.take_flush_due(generation).unwrap();
-        draft.reload(saved, installer);
+        draft.reload(
+            saved.expect("下载设置应写回"),
+            installer.unwrap_or(JavaChoice::Auto),
+        );
         assert_eq!(draft.curseforge_text(), "  abc  ");
 
         let external = DownloadConfig {

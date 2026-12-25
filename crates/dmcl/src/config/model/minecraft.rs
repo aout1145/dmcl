@@ -199,7 +199,7 @@ impl MinecraftConfig {
     /// 校验根目录列表：名字不能为空或重复，恰好一个默认目录。
     pub(super) fn validate(&mut self) -> Vec<ConfigWarning> {
         let mut warnings = Vec::new();
-        let mut checked: Vec<MinecraftRoot> = Vec::with_capacity(self.roots.len());
+        let mut checked: Vec<(usize, MinecraftRoot)> = Vec::with_capacity(self.roots.len());
         for (index, mut root) in std::mem::take(&mut self.roots).into_iter().enumerate() {
             let name = root.name.trim().to_string();
             if name.is_empty() {
@@ -218,7 +218,7 @@ impl MinecraftConfig {
                 });
                 continue;
             }
-            if checked.iter().any(|existing| existing.name == name) {
+            if checked.iter().any(|(_, existing)| existing.name == name) {
                 warnings.push(ConfigWarning {
                     path: Some(format!("minecraft.roots[{index}]")),
                     action: WarningAction::Ignored,
@@ -227,11 +227,11 @@ impl MinecraftConfig {
                 continue;
             }
             root.name = name;
-            checked.push(root);
+            checked.push((index, root));
         }
 
         if checked.is_empty() {
-            checked = default_roots();
+            checked = default_roots().into_iter().enumerate().collect();
             warnings.push(ConfigWarning {
                 path: Some("minecraft.roots".to_string()),
                 action: WarningAction::Repaired,
@@ -240,8 +240,8 @@ impl MinecraftConfig {
         }
 
         let mut default_seen = false;
-        let had_default = checked.iter().any(|root| root.default);
-        for (index, root) in checked.iter_mut().enumerate() {
+        let had_default = checked.iter().any(|(_, root)| root.default);
+        for (index, root) in checked.iter_mut() {
             if !root.default {
                 continue;
             }
@@ -256,16 +256,16 @@ impl MinecraftConfig {
                 default_seen = true;
             }
         }
-        if !had_default && let Some(first) = checked.first_mut() {
+        if !had_default && let Some((index, first)) = checked.first_mut() {
             first.default = true;
             warnings.push(ConfigWarning {
-                path: Some("minecraft.roots[0].default".to_string()),
+                path: Some(format!("minecraft.roots[{index}].default")),
                 action: WarningAction::Repaired,
                 reason: "没有默认根目录，已使用第一个目录".to_string(),
             });
         }
 
-        self.roots = checked;
+        self.roots = checked.into_iter().map(|(_, root)| root).collect();
         warnings
     }
 }

@@ -47,6 +47,12 @@ pub fn normalize_account_id(raw: &str) -> Option<String> {
     Some(format!("{ACCOUNT_ID_PREFIX}:{}", uuid.hyphenated()))
 }
 
+/// 规范化 Minecraft 档案 uuid：必须是合法 UUID，输出统一的小写连字符形式。
+pub fn normalize_account_uuid(raw: &str) -> Option<String> {
+    let uuid = uuid::Uuid::parse_str(raw.trim()).ok()?;
+    Some(uuid.hyphenated().to_string())
+}
+
 /// 生成一个新的账户记录 id。
 pub fn new_account_id() -> String {
     format!("{ACCOUNT_ID_PREFIX}:{}", uuid::Uuid::now_v7().hyphenated())
@@ -232,8 +238,8 @@ pub(super) fn validate_accounts(accounts: &mut Vec<AccountConfig>) -> Vec<Config
             continue;
         };
         account.set_id(id.clone());
-        let uuid = account.uuid().trim().to_string();
-        if uuid.is_empty() {
+        let raw_uuid = account.uuid().trim().to_string();
+        if raw_uuid.is_empty() {
             warnings.push(ConfigWarning {
                 path: Some(format!("accounts[{index}]")),
                 action: WarningAction::Ignored,
@@ -241,6 +247,14 @@ pub(super) fn validate_accounts(accounts: &mut Vec<AccountConfig>) -> Vec<Config
             });
             continue;
         }
+        let Some(uuid) = normalize_account_uuid(&raw_uuid) else {
+            warnings.push(ConfigWarning {
+                path: Some(format!("accounts[{index}]")),
+                action: WarningAction::Ignored,
+                reason: format!("uuid 不合法：{raw_uuid}（应为 UUID）"),
+            });
+            continue;
+        };
         account.set_uuid(uuid.clone());
         if checked.iter().any(|existing| existing.id() == id) {
             warnings.push(ConfigWarning {
@@ -320,10 +334,13 @@ impl Config {
                 account.id()
             ));
         };
-        let uuid = account.uuid().trim().to_string();
-        if uuid.is_empty() {
+        let raw_uuid = account.uuid().trim().to_string();
+        if raw_uuid.is_empty() {
             return Err(anyhow!("账户 uuid 不能为空"));
         }
+        let Some(uuid) = normalize_account_uuid(&raw_uuid) else {
+            return Err(anyhow!("账户 uuid 不合法：{raw_uuid}（应为 UUID）"));
+        };
         if self.account(&id).is_some() {
             return Err(anyhow!("已存在相同 id 的账户：{id}"));
         }
@@ -352,6 +369,10 @@ impl Config {
         if !matches!(self.accounts[index], AccountConfig::Microsoft { .. }) {
             return Err(anyhow!("账户「{id}」不是 Microsoft 账户"));
         }
+        let raw_uuid = uuid.trim().to_string();
+        let Some(uuid) = normalize_account_uuid(&raw_uuid) else {
+            return Err(anyhow!("账户 uuid 不合法：{raw_uuid}（应为 UUID）"));
+        };
         if self
             .accounts
             .iter()

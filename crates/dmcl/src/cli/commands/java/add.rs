@@ -6,14 +6,14 @@ use anyhow::{Context, Result, anyhow};
 use dmcl_java::JavaDetails;
 
 use super::summary;
-use crate::config::{Config, JavaInstallation, normalize_java_input_path};
+use crate::config::{Config, JavaInstallation, normalize_java_path};
 
 /// `dacite java add <path>`。
 ///
 /// 路径按 GUI 的做法存成规范化绝对路径；配置里只记 java / javaw 所在的目录。
 pub(crate) async fn run(path: &Path, config: &mut Config) -> Result<()> {
     // 配置存 java/javaw 所在的目录；`add` 同时接受目录和可执行文件。
-    let dir = normalize_java_input_path(path);
+    let dir = normalize_java_path(path);
     let executable = dmcl_java::executable(&dir);
     match std::fs::metadata(&executable) {
         Ok(metadata) if metadata.is_file() => {}

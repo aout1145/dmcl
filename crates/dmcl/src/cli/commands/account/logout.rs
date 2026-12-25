@@ -7,7 +7,7 @@ use crate::config::{AccountConfig, Config, KeyringTokenStore};
 /// `dacite account logout <id-or-username>`。
 ///
 /// 先删配置并保存，再尽力清理钥匙串：凭据库不可用时账户仍然能删掉，
-/// 只是留一条无主凭据，下次注册同一个账户 uuid 会被覆盖。
+/// 只是留一条无主凭据；新账户使用新的账户记录 id，不会复用这个钥匙串条目。
 pub(crate) async fn run(selector: &str, config: &mut Config) -> Result<()> {
     let id = config.resolve_account_id(selector)?.to_string();
     let account = config

@@ -61,8 +61,7 @@ pub use model::gtk4::{
 };
 pub use model::java::{
     JAVA_AUTOSELECT, JavaChoice, JavaConfig, JavaInstallation, JavaInstallations,
-    configs_from_details, merge_javas, normalize_java_input_path, normalize_java_path,
-    same_java_path,
+    configs_from_details, merge_javas, normalize_java_path, same_java_path,
 };
 #[cfg(feature = "gtk4")]
 pub(crate) use model::java::{configured_java, scan_configs};

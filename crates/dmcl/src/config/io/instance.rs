@@ -343,6 +343,7 @@ fn repair_instance_document(text: &str, warnings: &[ConfigWarning]) -> Option<Ma
 fn remove_warned_parts(document: &mut Map<String, Value>, warnings: &[ConfigWarning]) -> bool {
     let mut launch_fields = Vec::new();
     let mut remove_launch = false;
+    let mut instance_fields = Vec::new();
     let mut remove_sections = Vec::new();
     for warning in warnings {
         let Some(path) = warning.path.as_deref() else {
@@ -363,6 +364,8 @@ fn remove_warned_parts(document: &mut Map<String, Value>, warnings: &[ConfigWarn
             WarningAction::Ignored => {
                 if let Some(field) = path.strip_prefix("launch.") {
                     launch_fields.push(field.to_string());
+                } else if let Some(field) = path.strip_prefix("instance.") {
+                    instance_fields.push(field.to_string());
                 } else if path == "format" {
                     return false;
                 } else {
@@ -389,6 +392,20 @@ fn remove_warned_parts(document: &mut Map<String, Value>, warnings: &[ConfigWarn
         };
         if empty {
             document.remove("launch");
+        }
+    }
+    if !instance_fields.is_empty() {
+        let empty = match document.get_mut("instance") {
+            Some(Value::Object(instance)) => {
+                for field in instance_fields {
+                    instance.remove(&field);
+                }
+                instance.is_empty()
+            }
+            _ => false,
+        };
+        if empty {
+            document.remove("instance");
         }
     }
     true
@@ -518,8 +535,23 @@ impl Config {
                         "实例配置的「launch」段不是 JSON 对象".to_string(),
                     )),
                 },
-                // 实例元数据（分类等）不参与启动配置，由 read_instance_category 单独读取。
-                "instance" => {}
+                // 实例元数据（分类等）不参与启动配置，但坏掉的段 / 分类类型可以安全修复。
+                "instance" => match body {
+                    Value::Object(instance) => {
+                        if let Some(category) = instance.get("category")
+                            && !category.is_string()
+                        {
+                            warnings.push(ConfigWarning::ignored(
+                                "instance.category",
+                                "实例分类不是字符串",
+                            ));
+                        }
+                    }
+                    _ => warnings.push(ConfigWarning::ignored(
+                        "instance",
+                        "实例配置的「instance」段不是 JSON 对象",
+                    )),
+                },
                 _ => warnings.push(ConfigWarning::ignored(
                     section,
                     "实例配置只支持 launch / instance",

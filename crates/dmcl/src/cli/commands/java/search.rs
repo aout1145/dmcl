@@ -128,11 +128,18 @@ mod tests {
 
     #[test]
     fn preview_merge_only_reports_new_paths() {
-        let existing = vec![entry("/jdk17", 17)];
-        let found = vec![entry("/jdk17", 21), entry("/jdk21", 21)];
+        let base =
+            std::env::temp_dir().join(format!("dmcl-java-search-preview-{}", std::process::id()));
+        let jdk17 = base.join("jdk17");
+        let jdk21 = base.join("jdk21");
+        let existing = vec![entry(jdk17.to_str().unwrap(), 17)];
+        let found = vec![
+            entry(jdk17.to_str().unwrap(), 21),
+            entry(jdk21.to_str().unwrap(), 21),
+        ];
 
         let (merged, added) = preview_merge(&existing, &found);
-        assert_eq!(added, [PathBuf::from("/jdk21")]);
+        assert_eq!(added, [jdk21]);
         assert_eq!(merged.len(), 2);
         // 同一路径只刷新缓存，不新增条目
         assert_eq!(merged[0].major, 21);

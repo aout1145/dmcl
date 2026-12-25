@@ -4,11 +4,11 @@ use std::path::Path;
 
 use anyhow::{Result, anyhow};
 
-use crate::config::{Config, JavaChoice, normalize_java_input_path, same_java_path};
+use crate::config::{Config, JavaChoice, normalize_java_path, same_java_path};
 
 /// `dacite java remove <path>`。
 pub(crate) async fn run(path: &Path, config: &mut Config) -> Result<()> {
-    let normalized = normalize_java_input_path(path);
+    let normalized = normalize_java_path(path);
     let index = config
         .java
         .find_index(&normalized)

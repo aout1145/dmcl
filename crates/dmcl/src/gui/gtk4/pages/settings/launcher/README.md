@@ -41,7 +41,8 @@ java/           Java 分类
   编辑对话框是独立的组件，页面持有 `Option<Controller<RootDialog>>`，保存输出写配置，关闭
   输出后释放控制器。
 - **账户**：存为 `accounts` 数组，每项有稳定记录 `id`（`account:<UUIDv7>`）、Minecraft
-  档案 `uuid` 与玩家名；`launch.account` 与实例覆盖引用记录 `id`。支持离线账户与 Microsoft
+  档案 `uuid` 与玩家名；`uuid` 必须是合法 UUID，加载时规范化为小写连字符形式并参与判重。
+  `launch.account` 与实例覆盖引用记录 `id`。支持离线账户与 Microsoft
   账户；微软凭据按记录 `id` 存在系统钥匙串，保存成功后配置才写入。没有默认账户时新账户
   自动成为默认；删除默认账户后回到未选择。微软账户行提供刷新按钮：忽略会话缓存强制完整
   刷新，成功后用最新档案更新配置里的玩家名与档案 `uuid`，记录 `id` 与引用保持不变；凭据
