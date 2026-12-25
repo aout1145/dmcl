@@ -18,8 +18,16 @@ fn main() {
     }
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    track_git_head(&root);
+    let in_git_repo = track_git_head(&root);
     let commit_time = resolve_commit_time(&root);
+    if commit_time.is_none() && in_git_repo {
+        // git 可能只是当前构建环境的 PATH 里没有；换到带 git 的环境时也该重跑，
+        // 免得把不带提交时间的版本号一直缓存下去。
+        println!("cargo:rerun-if-env-changed=PATH");
+        println!(
+            "cargo:warning=无法从 git 读取提交时间，显示版本号不带提交时间；请确认 git 可用或设置 DMCL_COMMIT_TIME / SOURCE_DATE_EPOCH"
+        );
+    }
     let channel = build_channel();
     println!("cargo:rustc-env=DMCL_BUILD_CHANNEL={channel}");
     println!(
@@ -69,26 +77,63 @@ fn display_version(channel: &str, commit_time: Option<u64>) -> String {
 }
 
 /// 让构建脚本在 HEAD / 当前分支变化后重新运行，避免新提交继续沿用旧提交时间。
-fn track_git_head(root: &Path) {
-    let Some(git_dir) = git_output(root, &["rev-parse", "--git-dir"]) else {
-        return;
+///
+/// 不依赖 git 命令是否成功：git 不可用时仍直接从 `.git` 解析路径并登记依赖，
+/// 否则一次失败的构建会因没有 `rerun-if-changed` 而被 Cargo 一直缓存。
+/// 返回是否找到了 git 仓库目录。
+fn track_git_head(root: &Path) -> bool {
+    let Some((git_dir, common_dir)) = git_dirs(root) else {
+        return false;
     };
-    let git_dir = PathBuf::from(git_dir);
-    let git_dir = if git_dir.is_absolute() {
-        git_dir
-    } else {
-        root.join(git_dir)
-    };
-    println!("cargo:rerun-if-changed={}", git_dir.join("HEAD").display());
+    let head = git_dir.join("HEAD");
+    println!("cargo:rerun-if-changed={}", head.display());
     println!(
         "cargo:rerun-if-changed={}",
-        git_dir.join("packed-refs").display()
+        common_dir.join("packed-refs").display()
     );
-    if let Some(reference) = git_output(root, &["symbolic-ref", "-q", "HEAD"]) {
+    if let Ok(text) = std::fs::read_to_string(&head)
+        && let Some(reference) = text.trim().strip_prefix("ref:")
+    {
         println!(
             "cargo:rerun-if-changed={}",
-            git_dir.join(reference).display()
+            common_dir.join(reference.trim()).display()
         );
+    }
+    true
+}
+
+/// 定位 git 目录与公共目录（worktree 的引用和 packed-refs 在公共目录）。
+/// 优先问 git，同时兼容 `GIT_DIR` 等配置；git 不可用时再直接读 `.git`。
+fn git_dirs(root: &Path) -> Option<(PathBuf, PathBuf)> {
+    if let Some(dir) = git_output(root, &["rev-parse", "--git-dir"]) {
+        let git_dir = resolve_path(root, &dir);
+        let common_dir = git_output(root, &["rev-parse", "--git-common-dir"])
+            .map(|dir| resolve_path(root, &dir))
+            .unwrap_or_else(|| git_dir.clone());
+        return Some((git_dir, common_dir));
+    }
+
+    let dot_git = root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let dir = text.trim().strip_prefix("gitdir:")?.trim();
+        resolve_path(root, dir)
+    };
+    let common_dir = std::fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|dir| resolve_path(&git_dir, dir.trim()))
+        .unwrap_or_else(|| git_dir.clone());
+    Some((git_dir, common_dir))
+}
+
+fn resolve_path(root: &Path, raw: &str) -> PathBuf {
+    let path = PathBuf::from(raw);
+    if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
     }
 }
 
