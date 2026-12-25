@@ -564,7 +564,7 @@ impl ChangeSession {
                 continue;
             }
             pending.push(Candidate {
-                slug: summary.slug.clone(),
+                slug: summary.slug,
                 version,
             });
         }
