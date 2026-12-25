@@ -1,7 +1,7 @@
 //! 展开式选择行里的一项。
 //!
 //! 账户、Java 和窗口大小等选择器都用 `AdwExpanderRow`：收起时显示当前值，展开后列出全部
-//! 选项。每一项是一行 `AdwActionRow`：主标题、下方小字和右侧信息都由调用方给出，
+//! 选项。每一项是一行 `AdwActionRow`：主标题（可带标题右侧小字）和下方小字由调用方给出，
 //! 最右侧用对勾表示当前选择。账户项可以在行首带账户头像。
 
 use relm4::adw;
@@ -9,6 +9,7 @@ use relm4::adw::prelude::*;
 use relm4::factory::FactoryView;
 use relm4::gtk;
 use relm4::gtk::gdk;
+use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use crate::config::AccountConfig;
@@ -34,7 +35,7 @@ pub(crate) struct ChoiceRowInit {
     pub index: u32,
     pub title: String,
     pub subtitle: String,
-    /// 右侧小字，例如 Java 的供应商与架构。
+    /// 标题右侧小字，例如 Java 的供应商与架构。
     pub detail: String,
     /// 行首账户头像所属的账户；`None` 表示不显示头像。
     pub avatar: Option<AccountConfig>,
@@ -71,6 +72,16 @@ pub(crate) enum ChoiceRowOut {
     Selected(u32),
 }
 
+impl ChoiceRow {
+    fn title_markup(&self) -> String {
+        super::title_with_detail_markup(&self.title, &self.detail)
+    }
+
+    fn subtitle_markup(&self) -> String {
+        glib::markup_escape_text(&self.subtitle).to_string()
+    }
+}
+
 #[relm4::factory(pub(crate))]
 impl FactoryComponent for ChoiceRow {
     type ParentWidget = adw::ExpanderRow;
@@ -82,12 +93,12 @@ impl FactoryComponent for ChoiceRow {
 
     view! {
         adw::ActionRow {
-            // 账户名、Java 名和路径都是纯文本，不能按 Pango 标记解析。
-            set_use_markup: false,
+            // 标题和副标题都先转义，再拼上标题右侧小字的标记。
+            set_use_markup: true,
             #[watch]
-            set_title: &self.title,
+            set_title: &self.title_markup(),
             #[watch]
-            set_subtitle: &self.subtitle,
+            set_subtitle: &self.subtitle_markup(),
             set_subtitle_lines: 1,
             set_subtitle_selectable: false,
             set_activatable: true,
@@ -99,16 +110,6 @@ impl FactoryComponent for ChoiceRow {
                 set_valign: gtk::Align::Center,
                 #[watch]
                 set_paintable: self.avatar.as_ref(),
-            },
-
-            add_suffix = &gtk::Label {
-                #[watch]
-                set_label: &self.detail,
-                #[watch]
-                set_visible: !self.detail.is_empty(),
-                add_css_class: "dim-label",
-                add_css_class: "caption",
-                set_valign: gtk::Align::Center,
             },
 
             add_suffix = &gtk::Image {

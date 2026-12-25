@@ -16,7 +16,7 @@ use relm4::adw::prelude::*;
 use relm4::prelude::*;
 
 use crate::config::{
-    Config, JavaInstallation, configs_from_details, invalid_java_paths, merge_javas,
+    Config, JavaInstallation, configs_from_details, invalid_java_paths, merge_javas, same_java_path,
 };
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::settings::common::{JavaProbeCache, details_title, drag_list};
@@ -60,6 +60,12 @@ pub(super) enum JavaMsg {
     Remove(PathBuf),
     /// 确认框里点了删除。
     RemoveConfirmed(PathBuf),
+    /// 某个现有 Java 探测失败或版本不可用。
+    Invalid(PathBuf),
+    /// 请求移除所有失效条目（先弹确认框）。
+    RemoveInvalid,
+    /// 确认框里确认移除这些失效条目。
+    RemoveInvalidConfirmed(Vec<PathBuf>),
     /// 拖动排序。
     MoveJava(drag_list::DragMove),
     /// 后台扫描本机 Java。
@@ -101,6 +107,8 @@ pub(super) struct JavaPage {
     /// 页面是否可见；不可见时不发起探测。
     visible: bool,
     search: SearchState,
+    /// 最近一次搜索或探测发现的失效条目，按配置顺序保留其中仍存在的路径。
+    invalid: Vec<PathBuf>,
     /// 当前打开的添加 / 编辑对话框；同一时间只允许一个。
     dialog: Option<Controller<JavaDialog>>,
 }
@@ -135,6 +143,20 @@ impl Component for JavaPage {
                         sender.input(JavaMsg::Search);
                     },
                 },
+
+                add = &adw::ButtonRow {
+                    #[watch]
+                    set_visible: model.has_invalid(),
+                    #[watch]
+                    set_sensitive: model.can_remove_invalid(),
+                    #[watch]
+                    set_title: &model.remove_invalid_title(),
+                    set_start_icon_name: Some("user-trash-symbolic"),
+                    add_css_class: "error",
+                    connect_activated[sender] => move |_| {
+                        sender.input(JavaMsg::RemoveInvalid);
+                    },
+                },
             },
 
             add = &adw::PreferencesGroup {
@@ -164,6 +186,7 @@ impl Component for JavaPage {
                 JavaRowOut::Remove(path) => JavaMsg::Remove(path),
                 JavaRowOut::Move(mv) => JavaMsg::MoveJava(mv),
                 JavaRowOut::Probed { path, details } => JavaMsg::Probed { path, details },
+                JavaRowOut::Invalid(path) => JavaMsg::Invalid(path),
             },
         );
 
@@ -175,6 +198,7 @@ impl Component for JavaPage {
             cache,
             visible: false,
             search: SearchState::Idle,
+            invalid: Vec::new(),
             dialog: None,
         };
 
@@ -202,7 +226,8 @@ impl Component for JavaPage {
             JavaMsg::Hidden => self.visible = false,
             JavaMsg::ConfigChanged => self.reload(),
             JavaMsg::Probed { path, details } => {
-                self.cache.insert(path, details);
+                self.cache.insert(path.clone(), details);
+                self.clear_invalid(&path);
             }
             JavaMsg::Add => self.open_add_dialog(&sender),
             JavaMsg::Edit(path) => self.open_edit_dialog(&path, &sender),
@@ -212,7 +237,29 @@ impl Component for JavaPage {
             }
             JavaMsg::RemoveConfirmed(path) => {
                 self.update_config(|config| config.remove_java(&path));
+                self.clear_invalid(&path);
                 self.reload();
+            }
+            JavaMsg::Invalid(path) => self.mark_invalid(path),
+            JavaMsg::RemoveInvalid => {
+                if !self.invalid.is_empty() {
+                    confirm_remove_invalid(self.invalid.clone(), sender.input_sender().clone());
+                }
+            }
+            JavaMsg::RemoveInvalidConfirmed(paths) => {
+                let mut removed = 0;
+                self.update_config(|config| {
+                    removed = config.remove_java_paths(&paths);
+                    Ok(())
+                });
+                for path in &paths {
+                    self.clear_invalid(path);
+                }
+                self.reload();
+                if removed > 0 {
+                    self.shell
+                        .page_toast(&self.page_toast, &format!("已移除 {removed} 个失效条目。"));
+                }
             }
             JavaMsg::MoveJava(mv) => self.move_java(mv),
             JavaMsg::Search => self.search(&sender),
@@ -250,6 +297,33 @@ impl JavaPage {
 
     fn can_search(&self) -> bool {
         self.search == SearchState::Idle
+    }
+
+    fn has_invalid(&self) -> bool {
+        !self.invalid.is_empty()
+    }
+
+    fn can_remove_invalid(&self) -> bool {
+        !self.invalid.is_empty() && self.search == SearchState::Idle
+    }
+
+    fn remove_invalid_title(&self) -> String {
+        format!("移除失效条目（{}）", self.invalid.len())
+    }
+
+    fn mark_invalid(&mut self, path: PathBuf) {
+        if !self
+            .invalid
+            .iter()
+            .any(|invalid| same_java_path(invalid, &path))
+        {
+            self.invalid.push(path);
+        }
+    }
+
+    fn clear_invalid(&mut self, path: &Path) {
+        self.invalid
+            .retain(|invalid| !(invalid == path || same_java_path(invalid, path)));
     }
 
     fn open_add_dialog(&mut self, sender: &ComponentSender<Self>) {
@@ -326,15 +400,33 @@ impl JavaPage {
     fn reload(&mut self) {
         let javas: Vec<JavaInstallation> = self.config.read().java.installations.clone();
 
+        self.invalid.retain(|invalid| {
+            javas
+                .iter()
+                .any(|java| invalid == &java.path || same_java_path(invalid, &java.path))
+        });
         let paths: Vec<PathBuf> = javas.iter().map(|java| absolute(&java.path)).collect();
         self.cache.retain(&paths);
 
+        let rows: Vec<JavaRowInit> = javas
+            .into_iter()
+            .map(|java| {
+                let invalid = self
+                    .invalid
+                    .iter()
+                    .any(|path| path == &java.path || same_java_path(path, &java.path));
+                JavaRowInit {
+                    details: self.cache.get(&java.path),
+                    java,
+                    invalid,
+                }
+            })
+            .collect();
         {
             let mut guard = self.javas.guard();
             guard.clear();
-            for java in javas {
-                let details = self.cache.get(&java.path);
-                guard.push_back(JavaRowInit { java, details });
+            for row in rows {
+                guard.push_back(row);
             }
         }
 
@@ -411,7 +503,7 @@ impl JavaPage {
         });
     }
 
-    /// 合并扫描结果，删除探测失败的条目，并提示各计数。
+    /// 合并扫描结果，只标记探测失败的条目，不自动删除。
     fn finish_search(&mut self, outcome: SearchOutcome) {
         let SearchOutcome { found, invalid } = outcome;
 
@@ -424,22 +516,14 @@ impl JavaPage {
         let count = found.len();
         let found = configs_from_details(found);
         let mut added = 0;
-        let mut removed = 0;
         self.update_config(|config| {
             added = merge_javas(&mut config.java.installations, &found);
-            removed = config.remove_java_paths(&invalid);
             Ok(())
         });
+        self.invalid = invalid;
         self.reload();
 
-        let text = match (count, removed) {
-            (0, 0) => "没有找到已安装的 Java。".to_string(),
-            (0, removed) => format!("没有找到已安装的 Java，移除 {removed} 个失效条目。"),
-            (count, 0) => format!("找到 {count} 个 Java，新增 {added} 个。"),
-            (count, removed) => {
-                format!("找到 {count} 个 Java，新增 {added} 个，移除 {removed} 个失效条目。")
-            }
-        };
+        let text = search_message(count, added, self.invalid.len());
         self.shell.page_toast(&self.page_toast, &text);
     }
 
@@ -461,6 +545,39 @@ impl JavaPage {
                 .page_toast(&self.page_toast, &format!("无法修改 Java：{err:#}"));
         }
     }
+}
+
+/// 搜索完成后的提示文案。
+fn search_message(found: usize, added: usize, invalid: usize) -> String {
+    match (found, added, invalid) {
+        (0, _, 0) => "没有找到已安装的 Java。".to_string(),
+        (0, _, invalid) => format!("没有找到已安装的 Java，{invalid} 个配置条目失效。"),
+        (found, added, 0) => format!("找到 {found} 个 Java，新增 {added} 个。"),
+        (found, added, invalid) => {
+            format!("找到 {found} 个 Java，新增 {added} 个，{invalid} 个配置条目失效。")
+        }
+    }
+}
+
+/// 移除全部失效条目前的确认框。
+fn confirm_remove_invalid(paths: Vec<PathBuf>, input: relm4::Sender<JavaMsg>) {
+    let title = format!("移除 {} 个失效条目？", paths.len());
+    let body = "这些 Java 当前无法执行或版本不可用。移除只删除配置条目，不删除磁盘上的文件；如果启动或安装 Java 当前指向它们，将改为自动选择。";
+    let dialog = adw::AlertDialog::new(Some(&title), Some(body));
+    dialog.add_response("cancel", "取消");
+    dialog.add_response("remove", "移除");
+    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+
+    dialog.connect_response(None, move |_, response| {
+        if response == "remove" {
+            let _ = input.send(JavaMsg::RemoveInvalidConfirmed(paths.clone()));
+        }
+    });
+
+    let parent = relm4::main_adw_application().active_window();
+    dialog.present(parent.as_ref());
 }
 
 /// 删除前的确认框；`title` 是行上显示的类型与版本。

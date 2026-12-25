@@ -374,3 +374,20 @@ fn missing_file_cannot_be_saved_even_with_stale_detected() {
     assert!(!state.can_submit());
     cleanup(&dir);
 }
+
+#[test]
+fn search_message_reports_added_and_invalid_counts() {
+    assert_eq!(super::search_message(0, 0, 0), "没有找到已安装的 Java。");
+    assert_eq!(
+        super::search_message(0, 0, 2),
+        "没有找到已安装的 Java，2 个配置条目失效。"
+    );
+    assert_eq!(
+        super::search_message(3, 1, 0),
+        "找到 3 个 Java，新增 1 个。"
+    );
+    assert_eq!(
+        super::search_message(3, 1, 2),
+        "找到 3 个 Java，新增 1 个，2 个配置条目失效。"
+    );
+}

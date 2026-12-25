@@ -10,10 +10,11 @@ use dmcl_mcmeta::layout::absolute;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
+use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use crate::config::JavaInstallation;
-use crate::gui::gtk4::pages::settings::common::{details_arch_text, details_title, drag_list};
+use crate::gui::gtk4::pages::settings::common::{details_title_markup, drag_list};
 
 /// 一行的探测状态。
 #[derive(Debug)]
@@ -32,6 +33,8 @@ enum RowState {
 pub(super) struct JavaRowInit {
     pub(super) java: JavaInstallation,
     pub(super) details: Option<JavaDetails>,
+    /// 最近一次搜索或探测判定该条目无法执行 / 版本不可用。
+    pub(super) invalid: bool,
 }
 
 /// Java 行发出的动作；带上名字，避免列表顺序变化后索引失效。
@@ -41,6 +44,7 @@ pub(super) enum JavaRowOut {
     Remove(PathBuf),
     Move(drag_list::DragMove),
     Probed { path: PathBuf, details: JavaDetails },
+    Invalid(PathBuf),
 }
 
 /// Java 行收到的消息。
@@ -59,7 +63,7 @@ pub(super) enum JavaRowCmd {
     Probed(Result<JavaDetails, String>),
 }
 
-/// 一个 Java 行：标题显示 JDK/JRE 与完整版本，右侧供应商与架构，下方是路径。
+/// 一个 Java 行：标题显示 JDK/JRE 与完整版本，标题右侧附供应商与架构小字，下方是路径。
 pub(super) struct JavaRow {
     java: JavaInstallation,
     state: RowState,
@@ -72,22 +76,21 @@ impl JavaRow {
     }
 
     fn has_info(&self) -> bool {
-        !self.is_loading()
+        matches!(self.state, RowState::Failed)
     }
 
-    fn title(&self) -> String {
+    fn title_markup(&self) -> String {
         match &self.state {
             RowState::Pending | RowState::Probing => String::new(),
-            RowState::Ready(details) => details_title(details),
+            RowState::Ready(details) => details_title_markup(details),
             RowState::Failed => format!("Java {}", self.java.major),
         }
     }
 
-    fn info_text(&self) -> String {
+    fn info_text(&self) -> &'static str {
         match &self.state {
-            RowState::Pending | RowState::Probing => String::new(),
-            RowState::Ready(details) => details_arch_text(details),
-            RowState::Failed => self.java.arch.name().to_string(),
+            RowState::Failed => "失效",
+            RowState::Pending | RowState::Probing | RowState::Ready(_) => "",
         }
     }
 
@@ -117,10 +120,10 @@ impl FactoryComponent for JavaRow {
 
     view! {
         adw::ActionRow {
-            // Java 名和路径由用户输入，不能按 Pango 标记解析。
-            set_use_markup: false,
+            // 标题和副标题都先转义，再拼上标题右侧小字的标记。
+            set_use_markup: true,
             #[watch]
-            set_title: &self.title(),
+            set_title: &self.title_markup(),
             set_subtitle: &self.subtitle,
 
             #[name(drag_handle)]
@@ -128,10 +131,10 @@ impl FactoryComponent for JavaRow {
 
             add_suffix = &gtk::Label {
                 #[watch]
-                set_label: &self.info_text(),
+                set_label: self.info_text(),
                 #[watch]
                 set_visible: self.has_info(),
-                add_css_class: "dim-label",
+                add_css_class: "error",
                 add_css_class: "caption",
                 set_valign: gtk::Align::Center,
             },
@@ -166,12 +169,19 @@ impl FactoryComponent for JavaRow {
     }
 
     fn init_model(init: Self::Init, _index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
-        let subtitle = absolute(dmcl_java::executable(&init.java.path))
-            .display()
-            .to_string();
-        let state = match init.details {
-            Some(details) => RowState::Ready(details),
-            None => RowState::Pending,
+        let subtitle = glib::markup_escape_text(
+            &absolute(dmcl_java::executable(&init.java.path))
+                .display()
+                .to_string(),
+        )
+        .to_string();
+        let state = if init.invalid {
+            RowState::Failed
+        } else {
+            match init.details {
+                Some(details) => RowState::Ready(details),
+                None => RowState::Pending,
+            }
         };
         Self {
             java: init.java,
@@ -225,7 +235,10 @@ impl FactoryComponent for JavaRow {
                         details,
                     });
                 }
-                _ => self.state = RowState::Failed,
+                _ => {
+                    self.state = RowState::Failed;
+                    let _ = sender.output(JavaRowOut::Invalid(self.java.path.clone()));
+                }
             },
         }
     }

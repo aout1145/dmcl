@@ -1,7 +1,7 @@
 //! 展开行里的 Java 选项列表。
 //!
 //! 游戏设置和下载设置都按全局 Java 表的顺序列出 Java。条目构造、下标与 [`JavaChoice`]
-//! 的映射、探测目标选择与结果回填放在这里，保证两处显示同样的标题、路径和右侧信息。
+//! 的映射、探测目标选择与结果回填放在这里，保证两处显示同样的标题、路径和标题右侧信息。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -233,7 +233,7 @@ fn java_title(entry: &JavaEntry) -> String {
     }
 }
 
-/// 选项右侧的小字：供应商与架构；没探测到时只显示架构。
+/// 选项标题右侧的小字：供应商与架构；没探测到时只显示架构。
 fn java_detail(entry: &JavaEntry) -> String {
     match &entry.details {
         Some(details) => details_arch_text(details),
