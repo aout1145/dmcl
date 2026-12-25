@@ -25,6 +25,8 @@ pub(super) struct NodeRowInit {
     pub(super) provider: String,
     pub(super) subtitle: String,
     pub(super) badge: &'static str,
+    pub(super) is_dependency: bool,
+    pub(super) cancel_label: &'static str,
     pub(super) icon_url: Option<String>,
     pub(super) icon_name: &'static str,
     pub(super) url: Option<String>,
@@ -52,6 +54,7 @@ pub(super) struct RowsSnapshot {
     pub(super) installed: Vec<AddRowInit>,
     pub(super) missing: Vec<AddRowInit>,
     pub(super) optional: Vec<AddRowInit>,
+    pub(super) optional_has_unavailable: bool,
 }
 
 pub(super) fn derive_rows(
@@ -161,15 +164,18 @@ pub(super) fn derive_rows(
                     icons: Arc::clone(icons),
                 });
             } else {
+                let resolved = session.resolved_relation_target(relation);
                 let subtitle = match relation.version.as_deref() {
                     Some(version) => {
-                        let label = session
-                            .resolved_relation_target(relation)
+                        let label = resolved
                             .map(version_label)
                             .unwrap_or_else(|| version.to_string());
-                        format!("需要手动安装 · 指定版本 {label}")
+                        format!("指定版本 {label} · 点击添加")
                     }
-                    None => "已移除或缺失的必需依赖".to_string(),
+                    None => match resolved {
+                        Some(target) => format!("未安装 → {}", version_label(target)),
+                        None => "未安装 · 点击添加".to_string(),
+                    },
                 };
                 missing.push(AddRowInit {
                     title,
@@ -188,6 +194,7 @@ pub(super) fn derive_rows(
     }
 
     let mut optional = Vec::new();
+    let mut optional_has_unavailable = false;
     for candidate in &session.graph().pending {
         let summary = session.summary_for_version(&candidate.version);
         let title = summary
@@ -267,6 +274,7 @@ pub(super) fn derive_rows(
                 continue;
             }
             let (title, icon_url, url) = relation_display(session, relation);
+            optional_has_unavailable = true;
             optional.push(AddRowInit {
                 title,
                 provider: relation.project.provider.display_name().to_string(),
@@ -289,6 +297,7 @@ pub(super) fn derive_rows(
         installed,
         missing,
         optional,
+        optional_has_unavailable,
     }
 }
 
@@ -398,12 +407,11 @@ fn node_row_init(
             None => new_label,
         },
     };
-    let badge = match (action, is_root) {
-        (ChangeAction::New, true) => "新增",
-        (ChangeAction::New, false) => "新增依赖",
-        (ChangeAction::Upgrade, _) => "升级",
-        (ChangeAction::Downgrade, _) => "降级",
-        (ChangeAction::Replace, _) => "替换",
+    let badge = match action {
+        ChangeAction::New => "新增",
+        ChangeAction::Upgrade => "升级",
+        ChangeAction::Downgrade => "降级",
+        ChangeAction::Replace => "替换",
     };
     NodeRowInit {
         slug: node.slug.clone(),
@@ -411,10 +419,22 @@ fn node_row_init(
         provider,
         subtitle,
         badge,
+        is_dependency: !is_root,
+        cancel_label: cancel_label(Some(action)),
         icon_url,
         icon_name,
         url,
         source: source.clone(),
         icons: Arc::clone(icons),
+    }
+}
+
+pub(super) fn cancel_label(action: Option<ChangeAction>) -> &'static str {
+    match action {
+        Some(ChangeAction::New) => "取消添加",
+        Some(ChangeAction::Upgrade) => "取消升级",
+        Some(ChangeAction::Downgrade) => "取消降级",
+        Some(ChangeAction::Replace) => "取消替换",
+        None => "取消更改",
     }
 }

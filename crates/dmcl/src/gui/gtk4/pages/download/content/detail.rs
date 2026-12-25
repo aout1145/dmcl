@@ -187,6 +187,7 @@ impl Component for DetailDialog {
                 loader,
                 recommendations_enabled,
                 restricted: false,
+                installed_files: Vec::new(),
             })
             .forward(sender.input_sender(), DetailMsg::Chosen);
         let provider_label = summary.project.provider.display_name();

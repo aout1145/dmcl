@@ -6,11 +6,13 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
-use dmcl_content::{ContentType, ProjectRef, ProjectSummary, Providers, VersionSummary};
+use dmcl_content::{
+    ContentType, InstalledFile, ProjectRef, ProjectSummary, Providers, VersionSummary,
+};
 
 use crate::gui::gtk4::dialog_content;
 use crate::gui::gtk4::pages::download::content::versions::{
-    VersionBrowser, VersionBrowserInit, VersionBrowserMsg,
+    VersionBrowser, VersionBrowserInit, VersionBrowserMsg, installed_matches_version,
 };
 
 pub(super) struct ChooserInit {
@@ -19,6 +21,7 @@ pub(super) struct ChooserInit {
     pub(super) title: String,
     pub(super) kind: ContentType,
     pub(super) current_summary: ProjectSummary,
+    pub(super) installed_files: Vec<InstalledFile>,
     pub(super) providers: Providers,
     pub(super) game_version: Option<String>,
     pub(super) loader: Option<String>,
@@ -53,6 +56,7 @@ pub(super) struct VersionChooser {
     kind: ContentType,
     platforms: Vec<ProjectSummary>,
     selected: u32,
+    installed_files: Vec<InstalledFile>,
     providers: Providers,
     browser: Controller<VersionBrowser>,
 }
@@ -169,6 +173,7 @@ impl Component for VersionChooser {
             title,
             kind,
             current_summary,
+            installed_files,
             providers,
             game_version,
             loader,
@@ -181,6 +186,7 @@ impl Component for VersionChooser {
                 loader,
                 recommendations_enabled: false,
                 restricted: true,
+                installed_files: installed_files.clone(),
             })
             .forward(sender.input_sender(), ChooserMsg::Chosen);
         let dialog_window = window;
@@ -190,6 +196,7 @@ impl Component for VersionChooser {
             kind,
             platforms: vec![current_summary],
             selected: 0,
+            installed_files,
             providers,
             browser,
         };
@@ -237,8 +244,10 @@ impl Component for VersionChooser {
                     .send(VersionBrowserMsg::SetProject(project));
             }
             ChooserMsg::Chosen(version) => {
-                let project = version.project.clone();
-                let _ = sender.output(ChooserOut::Chosen { project, version });
+                if !installed_matches_version(&self.installed_files, &version) {
+                    let project = version.project.clone();
+                    let _ = sender.output(ChooserOut::Chosen { project, version });
+                }
                 root.close();
             }
             ChooserMsg::Closed => {

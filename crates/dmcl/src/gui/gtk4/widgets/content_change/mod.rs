@@ -3,6 +3,7 @@
 mod actions;
 mod chooser;
 mod derive;
+mod removal;
 mod rows;
 
 use relm4::adw;
@@ -22,7 +23,17 @@ use crate::gui::gtk4::{
 use actions::{EditAction, run_edit};
 use chooser::{ChooserOut, VersionChooser};
 use derive::derive_rows;
+use removal::{RemovalOut, RemoveDialog};
 use rows::{AddRow, AddRowOut, NodeRow, NodeRowOut};
+
+/// 取消确认框里的独立卡片样式：不用 `boxed-list`，避免滚动容器里露出四角深色阴影。
+pub(crate) const CSS: &str = "\
+.dmcl-content-change-scroll, .dmcl-content-change-scroll > viewport { background: none; }
+.dmcl-content-change-card {
+    background-color: @card_bg_color;
+    color: @card_fg_color;
+    border-radius: 12px;
+}";
 
 pub(crate) struct ChangeDialogInit {
     pub(crate) window: gtk::Window,
@@ -53,7 +64,7 @@ pub(crate) enum ChangeDialogMsg {
     NodeRow(NodeRowOut),
     AddRow(AddRowOut),
     ChooserOut(ChooserOut),
-    RemoveConfirmed(String),
+    RemovalOut(RemovalOut),
 }
 
 #[derive(Debug)]
@@ -99,6 +110,8 @@ pub(crate) struct ChangeDialog {
     retry: Option<RetryAction>,
     conflict_error: Option<String>,
     has_changes: bool,
+    has_rows: bool,
+    optional_has_unavailable: bool,
     warnings_text: Option<String>,
     change_rows: FactoryVecDeque<NodeRow>,
     installed_rows: FactoryVecDeque<AddRow>,
@@ -106,6 +119,8 @@ pub(crate) struct ChangeDialog {
     optional_rows: FactoryVecDeque<AddRow>,
     chooser: Option<Controller<VersionChooser>>,
     editing_slug: Option<String>,
+    removal: Option<Controller<RemoveDialog>>,
+    removing_slug: Option<String>,
 }
 
 impl ChangeDialog {
@@ -181,25 +196,37 @@ impl ChangeDialog {
             "failed"
         } else if self.session.is_none() {
             "loading"
+        } else if !self.has_rows && self.warnings_text.is_none() {
+            "empty"
         } else {
             "content"
+        }
+    }
+
+    fn has_action_bar(&self) -> bool {
+        matches!(self.stack_page(), "content" | "empty")
+    }
+
+    fn optional_description(&self) -> &'static str {
+        if self.optional_has_unavailable {
+            "默认不安装；无兼容版本的条目无法添加"
+        } else {
+            "默认不安装，可点击一并安装或升级"
         }
     }
 
     fn loading_label(&self) -> &'static str {
         if self.waiting_for_lock {
             "正在获取实例锁…"
-        } else if self.session.is_none() || matches!(self.retry, Some(RetryAction::Open)) {
-            "正在读取当前内容并解析依赖…"
         } else {
             "正在解析依赖…"
         }
     }
 
-    fn failure_markup(&self) -> String {
+    fn failure_markup(&self) -> Option<String> {
         match &self.phase {
-            Phase::Failed(err) => glib::markup_escape_text(err).to_string(),
-            _ => String::new(),
+            Phase::Failed(err) => Some(glib::markup_escape_text(err).to_string()),
+            _ => None,
         }
     }
 
@@ -244,6 +271,11 @@ impl ChangeDialog {
         );
         self.warnings_text = snapshot.warnings_text;
         self.has_changes = snapshot.has_changes;
+        self.has_rows = !snapshot.changed.is_empty()
+            || !snapshot.installed.is_empty()
+            || !snapshot.missing.is_empty()
+            || !snapshot.optional.is_empty();
+        self.optional_has_unavailable = snapshot.optional_has_unavailable;
         {
             let mut guard = self.change_rows.guard();
             guard.clear();
@@ -330,36 +362,14 @@ impl Component for ChangeDialog {
                             },
                         },
 
-                        add_named[Some("failed")] = &gtk::Box {
-                            set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 12,
-                            set_halign: gtk::Align::Center,
-                            set_valign: gtk::Align::Center,
-                            set_vexpand: true,
-                            set_margin_start: 32,
-                            set_margin_end: 32,
+                        add_named[Some("failed")] = &adw::StatusPage {
+                            set_icon_name: Some("dialog-error-symbolic"),
+                            set_title: "加载失败",
+                            #[watch]
+                            set_description: model.failure_markup().as_deref(),
 
-                            gtk::Image {
-                                set_icon_name: Some("dialog-error-symbolic"),
-                                set_pixel_size: 48,
-                                add_css_class: "error",
-                            },
-
-                            gtk::Label {
-                                set_label: "加载失败",
-                                add_css_class: "title-2",
-                            },
-
-                            gtk::Label {
-                                set_use_markup: true,
-                                #[watch]
-                                set_label: &model.failure_markup(),
-                                set_wrap: true,
-                                set_justify: gtk::Justification::Center,
-                                add_css_class: "dim-label",
-                            },
-
-                            gtk::Box {
+                            #[wrap(Some)]
+                            set_child = &gtk::Box {
                                 set_orientation: gtk::Orientation::Horizontal,
                                 set_spacing: 8,
                                 set_halign: gtk::Align::Center,
@@ -377,6 +387,11 @@ impl Component for ChangeDialog {
                                     },
                                 },
                             },
+                        },
+
+                        add_named[Some("empty")] = &adw::StatusPage {
+                            set_icon_name: Some("object-select-symbolic"),
+                            set_title: "没有需要更改的内容",
                         },
 
                         add_named[Some("content")] = &gtk::ScrolledWindow {
@@ -447,7 +462,8 @@ impl Component for ChangeDialog {
                                     #[local_ref]
                                     optional_group -> adw::PreferencesGroup {
                                         set_title: "可选",
-                                        set_description: Some("默认不安装，可点击一并安装或升级"),
+                                        #[watch]
+                                        set_description: Some(model.optional_description()),
                                     },
                                 },
                             },
@@ -500,39 +516,42 @@ impl Component for ChangeDialog {
                             set_label: model.loading_label(),
                         },
                     },
+                },
 
-                    #[name(actions)]
-                    gtk::Box {
-                        set_orientation: gtk::Orientation::Horizontal,
-                        set_spacing: 8,
-                        set_margin_top: 6,
+                add_bottom_bar: actions = &gtk::Box {
+                    set_orientation: gtk::Orientation::Horizontal,
+                    set_spacing: 8,
+                    set_margin_top: 6,
+                    #[watch]
+                    set_visible: model.has_action_bar(),
+
+                    gtk::Label {
+                        add_css_class: "dim-label",
                         #[watch]
-                        set_visible: model.stack_page() == "content",
+                        set_visible: !model.has_changes && model.stack_page() != "empty",
+                        set_label: "没有需要更改的内容",
+                    },
 
-                        gtk::Label {
-                            add_css_class: "dim-label",
-                            #[watch]
-                            set_visible: !model.has_changes,
-                            set_label: "没有需要更改的内容",
+                    gtk::Box {
+                        set_hexpand: true,
+                    },
+
+                    gtk::Button::with_label("取消") {
+                        #[watch]
+                        set_label: if model.stack_page() == "empty" { "关闭" } else { "取消" },
+                        connect_clicked[sender] => move |_| {
+                            sender.input(ChangeDialogMsg::Cancel);
                         },
+                    },
 
-                        gtk::Box {
-                            set_hexpand: true,
-                        },
-
-                        gtk::Button::with_label("取消") {
-                            connect_clicked[sender] => move |_| {
-                                sender.input(ChangeDialogMsg::Cancel);
-                            },
-                        },
-
-                        gtk::Button::with_label("应用更改") {
-                            add_css_class: "suggested-action",
-                            #[watch]
-                            set_sensitive: model.can_confirm(),
-                            connect_clicked[sender] => move |_| {
-                                sender.input(ChangeDialogMsg::Confirm);
-                            },
+                    gtk::Button::with_label("应用更改") {
+                        add_css_class: "suggested-action",
+                        #[watch]
+                        set_visible: model.stack_page() != "empty",
+                        #[watch]
+                        set_sensitive: model.can_confirm(),
+                        connect_clicked[sender] => move |_| {
+                            sender.input(ChangeDialogMsg::Confirm);
                         },
                     },
                 },
@@ -582,6 +601,8 @@ impl Component for ChangeDialog {
             retry: Some(RetryAction::Open),
             conflict_error: None,
             has_changes: false,
+            has_rows: false,
+            optional_has_unavailable: false,
             warnings_text: None,
             change_rows,
             installed_rows,
@@ -589,6 +610,8 @@ impl Component for ChangeDialog {
             optional_rows,
             chooser: None,
             editing_slug: None,
+            removal: None,
+            removing_slug: None,
         };
         let change_group = model.change_rows.widget().clone();
         let installed_group = model.installed_rows.widget().clone();
@@ -653,9 +676,7 @@ impl Component for ChangeDialog {
                 }
             }
             ChangeDialogMsg::ChooserOut(out) => self.handle_chooser_out(out, &sender),
-            ChangeDialogMsg::RemoveConfirmed(slug) => {
-                self.start_edit(EditAction::Remove { slug }, &sender);
-            }
+            ChangeDialogMsg::RemovalOut(out) => self.handle_removal_out(out, &sender),
             ChangeDialogMsg::Confirm => {
                 if !self.can_confirm() {
                     return;

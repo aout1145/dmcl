@@ -11,6 +11,7 @@ use crate::gui::gtk4::pages::download::content::CSS as CONTENT_DOWNLOAD_CSS;
 use crate::gui::gtk4::pages::settings::{
     APPEARANCE_CSS, apply_accent, apply_font_scale, apply_theme,
 };
+use crate::gui::gtk4::widgets::content_change::CSS as CONTENT_CHANGE_CSS;
 use crate::gui::gtk4::widgets::content_list::CSS as CONTENT_LIST_CSS;
 
 /// 注册主菜单项对应的应用级 action 与快捷键。
@@ -73,6 +74,7 @@ pub(crate) fn run(
         header::CSS,
         APPEARANCE_CSS,
         CONTENT_LIST_CSS,
+        CONTENT_CHANGE_CSS,
         crate::gui::gtk4::pages::home::CSS,
         crate::gui::gtk4::pages::settings::CSS,
         common::CSS,

@@ -1,22 +1,15 @@
-//! 内容更改确认的交互动作：改版本、移除与命令转换。
+//! 内容更改确认的交互动作：改版本、取消更改与命令转换。
 
-use std::sync::Arc;
-
-use dmcl_content::{ChangeAction, ChangeSession, ContentType, ProjectRef, Relation, RelationKind};
-use dmcl_mirror::Source;
-use relm4::adw;
-use relm4::adw::prelude::*;
-use relm4::gtk;
-use relm4::gtk::glib;
+use dmcl_content::{ChangeAction, ChangeSession, ProjectRef, Relation, RelationKind};
 use relm4::prelude::*;
 
-use crate::gui::gtk4::pages::download::content::{content_icon_name, content_kind_label};
-use crate::gui::gtk4::widgets::online_icon::IconCache;
-use crate::gui::gtk4::widgets::remote_icon::{RemoteIcon, RemoteIconInit};
+use crate::gui::gtk4::pages::download::content::content_kind_label;
 
 use super::chooser::{ChooserInit, ChooserOut, VersionChooser};
-use super::derive::{display_name, installed_labels, node_display_name, version_label};
-use super::rows::title_with_provider;
+use super::derive::{
+    cancel_label, display_name, installed_labels, node_display_name, version_label,
+};
+use super::removal::{RemovalOut, RemovalRow, RemovalSection, RemoveDialog, RemoveDialogInit};
 use super::{ChangeDialog, ChangeDialogMsg};
 
 #[derive(Clone)]
@@ -59,31 +52,27 @@ pub(super) async fn run_edit(
     }
 }
 
-struct RemovalRowInfo {
-    name: String,
-    provider: &'static str,
-    subtitle: String,
-    icon_url: Option<String>,
-}
-
 fn node_subtitle(session: &ChangeSession, slug: &str, node: &dmcl_content::Node) -> String {
     let new_label = version_label(&node.version);
-    if let Some(current) = session.current().projects.get(slug) {
-        let old_label = installed_labels(current);
-        if session.action(node).is_some() && old_label != new_label {
-            format!("{old_label} → {new_label}")
-        } else {
-            old_label
-        }
+    let Some(current) = session.current().projects.get(slug) else {
+        return format!("未安装 → {new_label}");
+    };
+    let old_label = installed_labels(current);
+    let transition = if old_label == new_label {
+        old_label.clone()
     } else {
-        format!("未安装 → {new_label}")
+        format!("{old_label} → {new_label}")
+    };
+    match session.action(node) {
+        Some(ChangeAction::New) => format!("未安装 → {new_label}"),
+        Some(ChangeAction::Upgrade) => format!("将升级 {transition}"),
+        Some(ChangeAction::Downgrade) => format!("将降级 {transition}"),
+        Some(ChangeAction::Replace) => format!("将替换 {transition}"),
+        None => format!("当前 {old_label}"),
     }
 }
 
-fn collect_dependents(
-    session: &ChangeSession,
-    slug: &str,
-) -> (Vec<RemovalRowInfo>, Vec<RemovalRowInfo>) {
+fn collect_dependents(session: &ChangeSession, slug: &str) -> (Vec<RemovalRow>, Vec<RemovalRow>) {
     let mut required = Vec::new();
     let mut optional = Vec::new();
     for parent in &session.graph().nodes {
@@ -125,7 +114,7 @@ fn collect_dependents(
             summary.map(|summary| summary.name.as_str()).unwrap_or(""),
             &parent.slug,
         );
-        let row = RemovalRowInfo {
+        let row = RemovalRow {
             name,
             provider: parent.version.summary.project.provider.display_name(),
             subtitle: node_subtitle(session, &parent.slug, parent),
@@ -140,7 +129,7 @@ fn collect_dependents(
     (required, optional)
 }
 
-fn collect_cascade(session: &ChangeSession, slug: &str) -> Vec<RemovalRowInfo> {
+fn collect_cascade(session: &ChangeSession, slug: &str) -> Vec<RemovalRow> {
     session
         .nodes_removed_with(slug)
         .into_iter()
@@ -156,7 +145,7 @@ fn collect_cascade(session: &ChangeSession, slug: &str) -> Vec<RemovalRowInfo> {
                 summary.map(|summary| summary.name.as_str()).unwrap_or(""),
                 &node.slug,
             );
-            RemovalRowInfo {
+            RemovalRow {
                 name,
                 provider: node.version.summary.project.provider.display_name(),
                 subtitle: node_subtitle(session, &node.slug, &node),
@@ -166,119 +155,49 @@ fn collect_cascade(session: &ChangeSession, slug: &str) -> Vec<RemovalRowInfo> {
         .collect()
 }
 
-fn build_list(
-    rows: Vec<RemovalRowInfo>,
-    kind: ContentType,
-    source: Source,
-    icons: IconCache,
-) -> (adw::PreferencesGroup, Vec<Controller<RemoteIcon>>) {
-    let group = adw::PreferencesGroup::new();
-    let mut controllers = Vec::new();
-    for info in rows {
-        let icon = RemoteIcon::builder()
-            .launch(RemoteIconInit {
-                container_size: 40,
-                icon_size: 40,
-                fallback_icon: content_icon_name(kind),
-                fallback_pixel_size: 28,
-                source: source.clone(),
-                icons: Arc::clone(&icons),
-                url: info.icon_url,
-            })
-            .detach();
-        let icon_widget = icon.widget().clone();
-        controllers.push(icon);
-
-        let title_markup = title_with_provider(&info.name, info.provider);
-        let row = adw::ActionRow::new();
-        row.set_use_markup(true);
-        row.set_title(&title_markup);
-        row.set_title_lines(1);
-        row.set_subtitle(&glib::markup_escape_text(&info.subtitle));
-        row.set_subtitle_lines(1);
-        row.add_prefix(&icon_widget);
-        group.add(&row);
-    }
-    (group, controllers)
-}
-
-fn append_section(
-    content: &gtk::Box,
-    heading: String,
-    rows: Vec<RemovalRowInfo>,
-    kind: ContentType,
-    source: Source,
-    icons: IconCache,
-    controllers: &mut Vec<Controller<RemoteIcon>>,
-) {
-    if rows.is_empty() {
-        return;
-    }
-    let label = gtk::Label::new(Some(&heading));
-    label.set_xalign(0.0);
-    label.add_css_class("heading");
-    content.append(&label);
-    let (group, mut icon_controllers) = build_list(rows, kind, source, icons);
-    controllers.append(&mut icon_controllers);
-    content.append(&group);
-}
-
-fn build_removal_extra(
-    required: Vec<RemovalRowInfo>,
-    optional: Vec<RemovalRowInfo>,
-    cascade: Vec<RemovalRowInfo>,
-    kind: ContentType,
+fn removal_sections(
+    required: Vec<RemovalRow>,
+    optional: Vec<RemovalRow>,
+    cascade: Vec<RemovalRow>,
+    kind_label: &str,
     target_name: &str,
-    source: Source,
-    icons: IconCache,
-) -> (gtk::Box, Vec<Controller<RemoteIcon>>) {
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    let mut controllers = Vec::new();
-    let kind_label = content_kind_label(kind);
-    append_section(
-        &content,
-        format!("以下{kind_label}依赖于 {target_name}"),
-        required,
-        kind,
-        source.clone(),
-        Arc::clone(&icons),
-        &mut controllers,
-    );
-    append_section(
-        &content,
-        format!("以下{kind_label}可选依赖于 {target_name}"),
-        optional,
-        kind,
-        source.clone(),
-        Arc::clone(&icons),
-        &mut controllers,
-    );
-    append_section(
-        &content,
-        "以下内容将一并移除".to_string(),
-        cascade,
-        kind,
-        source,
-        icons,
-        &mut controllers,
-    );
-    (content, controllers)
+) -> Vec<RemovalSection> {
+    let mut sections = Vec::new();
+    if !required.is_empty() {
+        sections.push(RemovalSection {
+            heading: format!("以下{kind_label}依赖于 {target_name}"),
+            rows: required,
+        });
+    }
+    if !optional.is_empty() {
+        sections.push(RemovalSection {
+            heading: format!("以下{kind_label}可选依赖于 {target_name}"),
+            rows: optional,
+        });
+    }
+    if !cascade.is_empty() {
+        sections.push(RemovalSection {
+            heading: "以下内容将一并取消更改".to_string(),
+            rows: cascade,
+        });
+    }
+    sections
 }
 
-fn removal_body(
+fn cancel_body(
     action: Option<ChangeAction>,
     has_required_dependents: bool,
     is_installed: bool,
 ) -> String {
     if has_required_dependents && !is_installed {
-        return "移除后可能导致依赖缺失。".to_string();
+        return "取消后可能导致依赖缺失。".to_string();
     }
     match action {
-        Some(ChangeAction::New) => "移除后将不会安装该内容。",
-        Some(ChangeAction::Upgrade) => "移除后将不会升级该内容。",
-        Some(ChangeAction::Downgrade) => "移除后将不会降级该内容。",
-        Some(ChangeAction::Replace) => "移除后将不会替换该内容。",
-        None => "移除后将不会安装或更改该内容。",
+        Some(ChangeAction::New) => "取消后不会安装该内容。",
+        Some(ChangeAction::Upgrade) => "取消后不会升级该内容。",
+        Some(ChangeAction::Downgrade) => "取消后不会降级该内容。",
+        Some(ChangeAction::Replace) => "取消后不会替换该内容。",
+        None => "取消后不会安装或更改该内容。",
     }
     .to_string()
 }
@@ -312,6 +231,12 @@ impl ChangeDialog {
             return;
         };
         let title = format!("选择 {} 的版本", display_name(&summary.name, slug));
+        let installed_files = session
+            .current()
+            .projects
+            .get(slug)
+            .map(|installed| installed.files.clone())
+            .unwrap_or_default();
         let controller = VersionChooser::builder()
             .launch(ChooserInit {
                 window: self.window.clone(),
@@ -319,6 +244,7 @@ impl ChangeDialog {
                 title,
                 kind: self.context.kind,
                 current_summary: summary,
+                installed_files,
                 providers: self.context.providers.clone(),
                 game_version: self.context.game_version.clone(),
                 loader: self.context.loader.clone(),
@@ -339,48 +265,49 @@ impl ChangeDialog {
             return;
         };
         let node = session.graph().node(node_id);
+        let action = session.action(node);
+        let label = cancel_label(action);
         let name = node_display_name(session, slug, &node.version);
         let (required, optional) = collect_dependents(session, slug);
         let has_required = !required.is_empty();
         let cascade = collect_cascade(session, slug);
         let is_installed = session.current().projects.contains_key(slug);
-        let body = removal_body(session.action(node), has_required, is_installed);
-        let dialog = adw::AlertDialog::new(Some(&format!("移除 {name}？")), Some(&body));
-        let mut icon_controllers = Vec::new();
-        if !required.is_empty() || !optional.is_empty() || !cascade.is_empty() {
-            let (extra, controllers) = build_removal_extra(
-                required,
-                optional,
-                cascade,
-                self.context.kind,
-                &name,
-                self.source.clone(),
-                Arc::clone(&self.icons),
-            );
-            icon_controllers = controllers;
-            let scrolled = gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .propagate_natural_height(true)
-                .max_content_height(360)
-                .child(&extra)
-                .build();
-            dialog.set_extra_child(Some(&scrolled));
-        }
-        dialog.add_response("cancel", "取消");
-        dialog.add_response("remove", "移除");
-        dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
-        let input = sender.input_sender().clone();
-        let slug = slug.to_string();
-        dialog.connect_response(None, move |dialog, response| {
-            let _keep_icons = &icon_controllers;
-            if response == "remove" {
-                let _ = input.send(ChangeDialogMsg::RemoveConfirmed(slug.clone()));
+        let body = cancel_body(action, has_required, is_installed);
+        let sections = removal_sections(
+            required,
+            optional,
+            cascade,
+            content_kind_label(self.context.kind),
+            &name,
+        );
+        let controller = RemoveDialog::builder()
+            .launch(RemoveDialogInit {
+                window: self.window.clone(),
+                title: format!("{label} {name}？"),
+                body,
+                confirm_label: label.to_string(),
+                kind: self.context.kind,
+                source: self.source.clone(),
+                icons: std::sync::Arc::clone(&self.icons),
+                sections,
+            })
+            .forward(sender.input_sender(), ChangeDialogMsg::RemovalOut);
+        self.removing_slug = Some(slug.to_string());
+        self.removal = Some(controller);
+    }
+
+    pub(super) fn handle_removal_out(&mut self, out: RemovalOut, sender: &ComponentSender<Self>) {
+        match out {
+            RemovalOut::Confirmed => {
+                if let Some(slug) = self.removing_slug.take() {
+                    self.start_edit(EditAction::Remove { slug }, sender);
+                }
             }
-            dialog.close();
-        });
-        dialog.present(Some(&self.window));
+            RemovalOut::Closed => {
+                self.removal = None;
+                self.removing_slug = None;
+            }
+        }
     }
 
     pub(super) fn handle_chooser_out(&mut self, out: ChooserOut, sender: &ComponentSender<Self>) {
@@ -410,22 +337,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn removal_body_uses_the_current_action_unless_a_required_dependency_is_missing() {
+    fn cancel_body_uses_the_current_action_unless_a_required_dependency_is_missing() {
         assert_eq!(
-            removal_body(Some(ChangeAction::New), false, false),
-            "移除后将不会安装该内容。"
+            cancel_body(Some(ChangeAction::New), false, false),
+            "取消后不会安装该内容。"
         );
         assert_eq!(
-            removal_body(Some(ChangeAction::Upgrade), true, true),
-            "移除后将不会升级该内容。"
+            cancel_body(Some(ChangeAction::Upgrade), true, true),
+            "取消后不会升级该内容。"
         );
         assert_eq!(
-            removal_body(Some(ChangeAction::New), true, false),
-            "移除后可能导致依赖缺失。"
+            cancel_body(Some(ChangeAction::New), true, false),
+            "取消后可能导致依赖缺失。"
         );
         assert_eq!(
-            removal_body(None, false, true),
-            "移除后将不会安装或更改该内容。"
+            cancel_body(None, false, true),
+            "取消后不会安装或更改该内容。"
         );
+        assert_eq!(cancel_label(Some(ChangeAction::Replace)), "取消替换");
     }
 }

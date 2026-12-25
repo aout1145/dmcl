@@ -24,10 +24,26 @@ pub(crate) enum NodeRowOut {
 }
 
 pub(super) fn title_with_provider(title: &str, provider: &str) -> String {
+    title_with_provider_and_note(title, provider, None)
+}
+
+pub(super) fn title_with_dependency_note(
+    title: &str,
+    provider: &str,
+    is_dependency: bool,
+) -> String {
+    title_with_provider_and_note(title, provider, is_dependency.then_some("依赖"))
+}
+
+fn title_with_provider_and_note(title: &str, provider: &str, note: Option<&str>) -> String {
+    let meta = match note {
+        Some(note) => format!("{provider} · {note}"),
+        None => provider.to_string(),
+    };
     format!(
         "{} <span size=\"small\" alpha=\"60%\">{}</span>",
         glib::markup_escape_text(title),
-        glib::markup_escape_text(provider)
+        glib::markup_escape_text(&meta)
     )
 }
 
@@ -36,6 +52,7 @@ pub(super) struct NodeRow {
     title_markup: String,
     subtitle_markup: String,
     badge: &'static str,
+    cancel_label: &'static str,
     url: Option<String>,
     icon: Controller<RemoteIcon>,
 }
@@ -52,11 +69,10 @@ impl FactoryComponent for NodeRow {
     view! {
         adw::ActionRow {
             set_use_markup: true,
-            set_activatable: self.url.is_some(),
             set_title: &self.title_markup,
-            set_title_lines: 1,
+            set_title_lines: 2,
             set_subtitle: &self.subtitle_markup,
-            set_subtitle_lines: 1,
+            set_subtitle_lines: 2,
 
             add_prefix = &gtk::Box {
                 set_valign: gtk::Align::Center,
@@ -72,6 +88,19 @@ impl FactoryComponent for NodeRow {
                 set_valign: gtk::Align::Center,
             },
 
+            #[name(open_button)]
+            add_suffix = &gtk::Button::from_icon_name("adw-external-link-symbolic") {
+                add_css_class: "flat",
+                set_valign: gtk::Align::Center,
+                set_tooltip_text: Some("打开项目页面"),
+                #[watch]
+                set_visible: self.url.is_some(),
+                connect_clicked[sender] => move |_| {
+                    sender.input(NodeRowMsg::Open);
+                },
+            },
+
+            #[name(edit_button)]
             add_suffix = &gtk::Button::from_icon_name("document-edit-symbolic") {
                 add_css_class: "flat",
                 set_valign: gtk::Align::Center,
@@ -81,17 +110,14 @@ impl FactoryComponent for NodeRow {
                 },
             },
 
+            #[name(remove_button)]
             add_suffix = &gtk::Button::from_icon_name("user-trash-symbolic") {
                 add_css_class: "flat",
                 set_valign: gtk::Align::Center,
-                set_tooltip_text: Some("移除"),
+                set_tooltip_text: Some(self.cancel_label),
                 connect_clicked[sender] => move |_| {
                     sender.input(NodeRowMsg::Remove);
                 },
-            },
-
-            connect_activated[sender] => move |_| {
-                sender.input(NodeRowMsg::Open);
             },
         }
     }
@@ -103,6 +129,8 @@ impl FactoryComponent for NodeRow {
             provider,
             subtitle,
             badge,
+            is_dependency,
+            cancel_label,
             icon_url,
             icon_name,
             url,
@@ -111,10 +139,10 @@ impl FactoryComponent for NodeRow {
         } = init;
         let icon = RemoteIcon::builder()
             .launch(RemoteIconInit {
-                container_size: 40,
-                icon_size: 40,
+                container_size: 32,
+                icon_size: 32,
                 fallback_icon: icon_name,
-                fallback_pixel_size: 28,
+                fallback_pixel_size: 24,
                 source,
                 icons,
                 url: icon_url,
@@ -122,9 +150,10 @@ impl FactoryComponent for NodeRow {
             .detach();
         Self {
             slug,
-            title_markup: title_with_provider(&title, &provider),
+            title_markup: title_with_dependency_note(&title, &provider, is_dependency),
             subtitle_markup: glib::markup_escape_text(&subtitle).to_string(),
             badge,
+            cancel_label,
             url,
             icon,
         }
@@ -139,6 +168,15 @@ impl FactoryComponent for NodeRow {
     ) -> Self::Widgets {
         let icon_widget = self.icon.widget().clone();
         let widgets = view_output!();
+        widgets
+            .open_button
+            .update_property(&[gtk::accessible::Property::Label("打开项目页面")]);
+        widgets
+            .edit_button
+            .update_property(&[gtk::accessible::Property::Label("更改版本")]);
+        widgets
+            .remove_button
+            .update_property(&[gtk::accessible::Property::Label(self.cancel_label)]);
         widgets
     }
 
@@ -175,7 +213,7 @@ pub(super) struct AddRow {
     title_markup: String,
     subtitle_markup: String,
     url: Option<String>,
-    tooltip: &'static str,
+    action_tooltip: &'static str,
     action: Option<AddRowAction>,
     icon: Controller<RemoteIcon>,
 }
@@ -192,11 +230,10 @@ impl FactoryComponent for AddRow {
     view! {
         adw::ActionRow {
             set_use_markup: true,
-            set_activatable: self.url.is_some(),
             set_title: &self.title_markup,
-            set_title_lines: 1,
+            set_title_lines: 2,
             set_subtitle: &self.subtitle_markup,
-            set_subtitle_lines: 1,
+            set_subtitle_lines: 2,
 
             add_prefix = &gtk::Box {
                 set_valign: gtk::Align::Center,
@@ -205,19 +242,28 @@ impl FactoryComponent for AddRow {
                 icon_widget -> gtk::Box {},
             },
 
+            #[name(open_button)]
+            add_suffix = &gtk::Button::from_icon_name("adw-external-link-symbolic") {
+                add_css_class: "flat",
+                set_valign: gtk::Align::Center,
+                set_tooltip_text: Some("打开项目页面"),
+                #[watch]
+                set_visible: self.url.is_some(),
+                connect_clicked[sender] => move |_| {
+                    sender.input(AddRowMsg::Open);
+                },
+            },
+
+            #[name(add_button)]
             add_suffix = &gtk::Button::from_icon_name("list-add-symbolic") {
                 add_css_class: "flat",
                 set_valign: gtk::Align::Center,
-                set_tooltip_text: Some(self.tooltip),
+                set_tooltip_text: Some(self.action_tooltip),
                 #[watch]
                 set_visible: self.action.is_some(),
                 connect_clicked[sender] => move |_| {
                     sender.input(AddRowMsg::Add);
                 },
-            },
-
-            connect_activated[sender] => move |_| {
-                sender.input(AddRowMsg::Open);
             },
         }
     }
@@ -250,7 +296,7 @@ impl FactoryComponent for AddRow {
             title_markup: title_with_provider(&title, &provider),
             subtitle_markup: glib::markup_escape_text(&subtitle).to_string(),
             url,
-            tooltip,
+            action_tooltip: tooltip,
             action,
             icon,
         }
@@ -265,6 +311,14 @@ impl FactoryComponent for AddRow {
     ) -> Self::Widgets {
         let icon_widget = self.icon.widget().clone();
         let widgets = view_output!();
+        widgets
+            .open_button
+            .update_property(&[gtk::accessible::Property::Label("打开项目页面")]);
+        if self.action.is_some() {
+            widgets
+                .add_button
+                .update_property(&[gtk::accessible::Property::Label(self.action_tooltip)]);
+        }
         widgets
     }
 

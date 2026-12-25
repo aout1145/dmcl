@@ -8,7 +8,7 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
-use dmcl_content::{ProjectRef, Providers, VersionFilter, VersionSummary};
+use dmcl_content::{InstalledFile, ProjectRef, Providers, VersionFilter, VersionSummary};
 
 use super::detail::{
     VersionSection, channel_icon_class, channel_letter, download_title_markup, is_downloadable,
@@ -27,6 +27,39 @@ pub(crate) struct VersionBrowserInit {
     pub(crate) recommendations_enabled: bool,
     /// 只列当前游戏版本 + 加载器兼容的版本，不按 Minecraft 版本分组。
     pub(crate) restricted: bool,
+    /// 当前实例已安装文件的身份；用于在版本列表里标出已安装版本。
+    pub(crate) installed_files: Vec<InstalledFile>,
+}
+
+/// 判断版本是否与当前实例已装文件是同一身份：同平台版本 id / 标签，或主文件 SHA-1 相同。
+pub(crate) fn installed_matches_version(files: &[InstalledFile], version: &VersionSummary) -> bool {
+    files.iter().any(|file| {
+        if file.project == version.project
+            && (file.version_id == version.id
+                || file
+                    .version_label
+                    .as_deref()
+                    .zip(version.version.as_deref())
+                    .is_some_and(|(left, right)| {
+                        !left.trim().is_empty() && left.trim().eq_ignore_ascii_case(right.trim())
+                    }))
+        {
+            return true;
+        }
+        let Some(primary) = version.primary_file() else {
+            return false;
+        };
+        let local = file.sha1.trim();
+        let Some(remote) = primary
+            .sha1
+            .as_deref()
+            .map(str::trim)
+            .filter(|hash| !hash.is_empty())
+        else {
+            return false;
+        };
+        !local.is_empty() && local.eq_ignore_ascii_case(remote)
+    })
 }
 
 #[derive(Debug)]
@@ -79,6 +112,7 @@ pub(crate) struct VersionBrowser {
     loader: Option<String>,
     recommendations_enabled: bool,
     restricted: bool,
+    installed_files: Vec<InstalledFile>,
     generation: u64,
     fetch_started: bool,
     versions: FetchState,
@@ -218,6 +252,7 @@ impl Component for VersionBrowser {
             loader,
             recommendations_enabled,
             restricted,
+            installed_files,
         } = init;
         let recommendations_group = adw::PreferencesGroup::builder()
             .title(if restricted { "兼容版本" } else { "推荐" })
@@ -235,6 +270,7 @@ impl Component for VersionBrowser {
             loader,
             recommendations_enabled,
             restricted,
+            installed_files,
             generation: 0,
             fetch_started: false,
             versions: FetchState::Loading,
@@ -401,10 +437,12 @@ impl Component for VersionBrowser {
                         .into_iter()
                         .cloned()
                         .collect();
+                        let installed_files = &self.installed_files;
                         let mut guard = self.recommendations_rows.guard();
                         guard.clear();
                         for version in picked {
-                            guard.push_back(RecommendationRowInit { version });
+                            let installed = installed_matches_version(installed_files, &version);
+                            guard.push_back(RecommendationRowInit { version, installed });
                         }
                     }
                     Err(err) => {
@@ -431,10 +469,12 @@ impl Component for VersionBrowser {
                                 .then_with(|| right.id.cmp(&left.id))
                         });
                         self.versions = FetchState::Done;
+                        let installed_files = &self.installed_files;
                         let mut guard = self.recommendations_rows.guard();
                         guard.clear();
                         for version in versions {
-                            guard.push_back(RecommendationRowInit { version });
+                            let installed = installed_matches_version(installed_files, &version);
+                            guard.push_back(RecommendationRowInit { version, installed });
                         }
                     }
                     Err(err) => {
@@ -449,11 +489,13 @@ impl Component for VersionBrowser {
 
 struct RecommendationRowInit {
     version: VersionSummary,
+    installed: bool,
 }
 
 struct RecommendationRow {
     version: VersionSummary,
     downloadable: bool,
+    installed: bool,
 }
 
 #[derive(Debug)]
@@ -490,6 +532,14 @@ impl FactoryComponent for RecommendationRow {
                 add_css_class: channel_icon_class(self.version.channel),
             },
 
+            add_suffix = &gtk::Label {
+                set_label: "已安装",
+                add_css_class: "dmcl-content-badge",
+                add_css_class: "dim-label",
+                set_valign: gtk::Align::Center,
+                set_visible: self.installed,
+            },
+
             connect_activated[sender] => move |_| {
                 sender.input(RecommendationRowMsg::Chosen);
             },
@@ -500,6 +550,7 @@ impl FactoryComponent for RecommendationRow {
         Self {
             downloadable: is_downloadable(&init.version),
             version: init.version,
+            installed: init.installed,
         }
     }
 
@@ -509,5 +560,81 @@ impl FactoryComponent for RecommendationRow {
                 let _ = sender.output(Box::new(self.version.clone()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    use dmcl_content::{Channel, InstalledFile, PackageFile, ProviderId};
+
+    fn version(
+        provider: ProviderId,
+        id: &str,
+        label: Option<&str>,
+        sha1: Option<&str>,
+    ) -> VersionSummary {
+        VersionSummary {
+            project: ProjectRef::new(provider, "project"),
+            id: id.to_string(),
+            version: label.map(str::to_string),
+            display_name: id.to_string(),
+            channel: Channel::Release,
+            published: time::OffsetDateTime::UNIX_EPOCH,
+            game_versions: Vec::new(),
+            loaders: Vec::new(),
+            files: vec![PackageFile {
+                filename: "file.jar".to_string(),
+                url: None,
+                primary: true,
+                size: 0,
+                sha1: sha1.map(str::to_string),
+                sha512: None,
+            }],
+        }
+    }
+
+    fn installed(
+        provider: ProviderId,
+        version_id: &str,
+        label: Option<&str>,
+        sha1: &str,
+    ) -> InstalledFile {
+        InstalledFile {
+            project: ProjectRef::new(provider, "project"),
+            path: PathBuf::from("file.jar"),
+            disabled: false,
+            sha1: sha1.to_string(),
+            version_id: version_id.to_string(),
+            version_label: label.map(str::to_string),
+            published: None,
+        }
+    }
+
+    #[test]
+    fn installed_matches_version_by_provider_identity_or_file_hash() {
+        let files = vec![installed(ProviderId::Modrinth, "v1", Some("1.0"), "aaa")];
+        assert!(installed_matches_version(
+            &files,
+            &version(ProviderId::Modrinth, "v1", Some("1.0"), Some("bbb"))
+        ));
+        assert!(installed_matches_version(
+            &files,
+            &version(ProviderId::Modrinth, "v2", Some("1.0"), Some("bbb"))
+        ));
+        assert!(installed_matches_version(
+            &files,
+            &version(ProviderId::Modrinth, "v2", Some("2.0"), Some("AAA"))
+        ));
+        assert!(installed_matches_version(
+            &files,
+            &version(ProviderId::CurseForge, "v9", Some("9.0"), Some("aaa"))
+        ));
+        assert!(!installed_matches_version(
+            &files,
+            &version(ProviderId::Modrinth, "v2", Some("2.0"), Some("bbb"))
+        ));
     }
 }
