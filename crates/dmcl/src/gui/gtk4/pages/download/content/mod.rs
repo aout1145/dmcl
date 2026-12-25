@@ -2,8 +2,8 @@
 //!
 //! 页面按内容类型与目标安装目录构造；游戏版本、加载器由调用方传入实例值，用户可在顶部
 //! 检索选项里修改检索条件，但依赖解析与实例兼容性始终按传入值判断。详情对话框只取版本
-//! 列表做展示和选择，点击下载项时再单独取完整版本；需要确认模式的依赖解析在打开待下载
-//! 列表时进行，下载任务与实例级锁串行。
+//! 列表做展示和选择，点击下载项时再单独取完整版本；确认后直接启动依赖解析与下载任务，
+//! 与实例级锁串行。
 
 mod confirm;
 mod detail;
@@ -32,7 +32,6 @@ use dmcl_content::{
 use dmcl_game::VersionRef;
 use dmcl_mirror::Source;
 
-use crate::config::ContentDownloadMode;
 use crate::gui::gtk4::app::page_host::{Page, TabTitle};
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell};
 use crate::gui::gtk4::widgets::content_list::ContentList;
@@ -69,8 +68,6 @@ pub(crate) struct ContentDownloadArgs {
     pub game_version: Option<String>,
     /// 实例的加载器；仅模组页使用，作为默认检索条件并固定用于依赖解析与兼容性判断。
     pub loader: Option<Loader>,
-    /// 内容下载方式：打开页面时由首选项确定，之后不随首选项变化。
-    pub mode: ContentDownloadMode,
 }
 
 pub(crate) struct ContentDownloadPage {
@@ -119,7 +116,6 @@ pub(crate) struct ContentDownloadPage {
     pending: Vec<ResolvedContent>,
     /// 已选中但尚未解析依赖的根项目。
     unresolved: Vec<PendingSelection>,
-    mode: ContentDownloadMode,
     /// 进行中的依赖解析；只在待下载窗口打开时运行，关窗会取消。
     active_parse: Option<ActiveParse>,
     watch: Option<WatchHandle>,

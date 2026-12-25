@@ -5,7 +5,7 @@
 
 use dmcl_mirror::MirrorPolicy;
 
-use crate::config::{ContentDownloadMode, DownloadConfig, JavaChoice};
+use crate::config::{DownloadConfig, JavaChoice};
 
 /// 镜像策略下拉里的文字；顺序与 [`MIRROR_POLICIES`] 一致。
 pub(super) const MIRROR_LABELS: [&str; 3] = ["仅官方源", "官方优先", "镜像优先"];
@@ -16,13 +16,6 @@ const MIRROR_POLICIES: [MirrorPolicy; 3] = [
     MirrorPolicy::OfficialFirst,
     MirrorPolicy::MirrorFirst,
 ];
-
-/// 「内容下载方式」下拉里的文字；顺序与 [`CONTENT_DOWNLOAD_MODES`] 一致。
-pub(super) const CONTENT_DOWNLOAD_LABELS: [&str; 2] = ["需要确认", "无须确认"];
-
-/// 下拉里的内容下载方式顺序。
-const CONTENT_DOWNLOAD_MODES: [ContentDownloadMode; 2] =
-    [ContentDownloadMode::Confirm, ContentDownloadMode::NoConfirm];
 
 pub(super) fn mirror_index(policy: MirrorPolicy) -> u32 {
     MIRROR_POLICIES
@@ -36,20 +29,6 @@ pub(super) fn mirror_from_index(index: u32) -> MirrorPolicy {
         .get(index as usize)
         .copied()
         .unwrap_or(MirrorPolicy::OfficialFirst)
-}
-
-pub(super) fn content_download_mode_index(mode: ContentDownloadMode) -> u32 {
-    match mode {
-        ContentDownloadMode::Confirm => 0,
-        ContentDownloadMode::NoConfirm => 1,
-    }
-}
-
-pub(super) fn content_download_mode_from_index(index: u32) -> ContentDownloadMode {
-    CONTENT_DOWNLOAD_MODES
-        .get(index as usize)
-        .copied()
-        .unwrap_or(ContentDownloadMode::NoConfirm)
 }
 
 /// 配置里的计数 / 大小 / 毫秒数 → 控件能表示的 `u32`。
@@ -116,15 +95,6 @@ impl DownloadDraft {
             return None;
         }
         self.download.mirror = value;
-        Some(self.touch())
-    }
-
-    pub(super) fn set_content_download_mode(&mut self, index: u32) -> Option<u64> {
-        let value = content_download_mode_from_index(index);
-        if self.download.content_download_mode == value {
-            return None;
-        }
-        self.download.content_download_mode = value;
         Some(self.touch())
     }
 
@@ -265,18 +235,6 @@ mod tests {
         }
         // 配置里的非法下标回退到默认策略，而不是停在一个没有对应的选项上。
         assert_eq!(mirror_from_index(u32::MAX), MirrorPolicy::OfficialFirst);
-    }
-
-    #[test]
-    fn content_download_mode_selection_follows_the_mode_order() {
-        for (index, mode) in CONTENT_DOWNLOAD_MODES.into_iter().enumerate() {
-            assert_eq!(content_download_mode_index(mode), index as u32);
-            assert_eq!(content_download_mode_from_index(index as u32), mode);
-        }
-        assert_eq!(
-            content_download_mode_from_index(u32::MAX),
-            ContentDownloadMode::NoConfirm
-        );
     }
 
     #[test]

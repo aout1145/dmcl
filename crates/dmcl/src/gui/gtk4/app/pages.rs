@@ -191,7 +191,6 @@ impl AppModel {
                     );
                     self.page_host.view.set_selected_page(&tab);
                 } else {
-                    let mode = self.config.read().download.content_download_mode;
                     let (id, tab_title) = self.alloc_tab(false, sender);
                     let shell = self.shell.clone();
                     let page = self
@@ -206,7 +205,6 @@ impl AppModel {
                                     kind,
                                     game_version,
                                     loader,
-                                    mode,
                                 },
                             ),
                             sender.input_sender(),

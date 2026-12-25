@@ -8,17 +8,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{Config, JavaChoice};
 
-/// 内容下载页提交下载项的方式。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ContentDownloadMode {
-    /// 下载项先加入待下载列表，由用户确认后提交。
-    Confirm,
-    /// 依赖解析与下载在同一个下载任务中执行，不保留待下载项。
-    #[default]
-    NoConfirm,
-}
-
 /// 1 MiB。
 const MIB: u64 = 1024 * 1024;
 
@@ -51,8 +40,6 @@ pub struct DownloadConfig {
     pub java: JavaChoice,
     /// 自定义 CurseForge API key；`None` 或空白字符串时回退到编译时内置的 key。
     pub curseforge_api_key: Option<String>,
-    /// 内容下载页提交下载项的方式。
-    pub content_download_mode: ContentDownloadMode,
     /// 是否启用进程内 HTTP 响应缓存。
     pub enable_http_cache: bool,
     /// 是否启用进程内文件摘要缓存。
@@ -75,7 +62,6 @@ impl Default for DownloadConfig {
             retry_max_delay_ms: defaults.retry_max_delay.as_millis() as u64,
             java: JavaChoice::Auto,
             curseforge_api_key: None,
-            content_download_mode: ContentDownloadMode::NoConfirm,
             enable_http_cache: true,
             enable_file_hash_cache: true,
         }
@@ -213,20 +199,14 @@ mod tests {
     }
 
     #[test]
-    fn content_download_mode_defaults_to_no_confirm_and_parses_both_values() {
-        assert_eq!(
-            DownloadConfig::default().content_download_mode,
-            ContentDownloadMode::NoConfirm
+    fn legacy_content_download_mode_is_ignored_without_warning_or_rewrite() {
+        let (config, warnings) = Config::parse(
+            r#"{"format":1,"download":{"content_download_mode":"confirm","max_connections":8}}"#,
         );
-        let confirm: DownloadConfig =
-            serde_json::from_str(r#"{"content_download_mode":"confirm"}"#).unwrap();
-        assert_eq!(confirm.content_download_mode, ContentDownloadMode::Confirm);
-        let no_confirm: DownloadConfig =
-            serde_json::from_str(r#"{"content_download_mode":"no-confirm"}"#).unwrap();
-        assert_eq!(
-            no_confirm.content_download_mode,
-            ContentDownloadMode::NoConfirm
-        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.download.max_connections, 8);
+        let saved = serde_json::to_string(&config).unwrap();
+        assert!(!saved.contains("content_download_mode"));
     }
 
     #[test]

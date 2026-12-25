@@ -34,7 +34,7 @@
 //!   },
 //!   "minecraft_root": "官方启动器",
 //!   "download": { "max_connections": 64, "skip_music": false, "java": "autoselect",
-//!                 "curseforge_api_key": null, "content_download_mode": "no-confirm",
+//!                 "curseforge_api_key": null,
 //!                 "enable_http_cache": true, "enable_file_hash_cache": true, … },
 //!   "gtk4": { "theme": "system", "accent": "system", "font_scale": 100,
 //!             "renderer": "auto", "window_width": 960, "window_height": 640,
@@ -60,7 +60,7 @@ mod root;
 
 pub use account::AccountConfig;
 pub(crate) use account::{KeyringTokenStore, unique_account_name};
-pub use download::{ContentDownloadMode, DownloadConfig};
+pub use download::DownloadConfig;
 pub use gtk4::{FONT_SCALE_MAX, FONT_SCALE_MIN, Gtk4Accent, Gtk4Config, Gtk4Renderer, Gtk4Theme};
 pub use instance::{
     clear_instance_category, instance_config_path, read_instance_category,
@@ -375,8 +375,12 @@ impl Config {
                         parse_struct_section("launch", body, config.launch, &mut warnings);
                 }
                 "download" => {
-                    config.download =
-                        parse_struct_section("download", body, config.download, &mut warnings);
+                    config.download = parse_struct_section(
+                        "download",
+                        strip_legacy_download_fields(body),
+                        config.download,
+                        &mut warnings,
+                    );
                 }
                 "gtk4" => {
                     config.gtk4 = parse_struct_section("gtk4", body, config.gtk4, &mut warnings);
@@ -597,6 +601,17 @@ fn restrict_file_sync(path: &Path) -> std::io::Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+/// 旧版本曾把内容下载方式写在 `download` 段；读取时静默忽略，保存也不再写出。
+fn strip_legacy_download_fields(body: Value) -> Value {
+    match body {
+        Value::Object(mut fields) => {
+            fields.remove("content_download_mode");
+            Value::Object(fields)
+        }
+        other => other,
+    }
 }
 
 /// 解析实例配置的 `format`：读取与写入时缺省按当前版本处理（解析实例会额外发出修复警告），

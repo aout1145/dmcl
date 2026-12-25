@@ -399,7 +399,6 @@ impl Component for ContentDownloadPage {
             kind,
             game_version,
             loader,
-            mode,
         } = args;
         let window: gtk::Window = app_window.upcast();
         let page_toast = PageToast::new(&root_widget);
@@ -495,7 +494,6 @@ impl Component for ContentDownloadPage {
             pending_dialog: None,
             pending: Vec::new(),
             unresolved: Vec::new(),
-            mode,
             active_parse: None,
             watch: None,
             next_token: 0,

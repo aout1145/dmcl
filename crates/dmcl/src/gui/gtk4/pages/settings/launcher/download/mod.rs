@@ -1,4 +1,4 @@
-//! 首选项里的「下载」分类：下载源、内容下载方式、并发、分块、重试、安装器 Java、
+//! 首选项里的「下载」分类：下载源、并发、分块、重试、安装器 Java、
 //! CurseForge API key 与进程内缓存开关。
 //!
 //! 改动先写进本页草稿，防抖后整段写回共享配置。下载任务在开始时读取配置，所以修改从下一次
@@ -20,10 +20,7 @@ use crate::config::Config;
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::settings::common::{ChoiceRowOut, JavaChoices, JavaProbeCache};
 
-use state::{
-    CONTENT_DOWNLOAD_LABELS, DownloadDraft, MIRROR_LABELS, content_download_mode_index,
-    mirror_index, to_u32,
-};
+use state::{DownloadDraft, MIRROR_LABELS, mirror_index, to_u32};
 
 /// 连续改动合并成一次写回的间隔。
 const FLUSH_DELAY: Duration = Duration::from_millis(400);
@@ -38,7 +35,6 @@ pub(super) enum DownloadMsg {
     /// 共享配置变了：没有待写改动时重新读取。
     ConfigChanged,
     MirrorSelected(u32),
-    ContentDownloadModeSelected(u32),
     SkipMusicChanged(bool),
     HttpCacheChanged(bool),
     FileHashCacheChanged(bool),
@@ -164,26 +160,6 @@ impl Component for DownloadPage {
                     connect_selected_notify[sender] => move |row| {
                         sender.input(DownloadMsg::MirrorSelected(row.selected()));
                     } @mirror_handler,
-                },
-            },
-
-            add = &adw::PreferencesGroup {
-                set_title: "内容下载",
-                set_description: Some("选择内容下载页提交下载项的方式。"),
-
-                #[name(content_download_mode_row)]
-                add = &adw::ComboRow {
-                    set_title: "内容下载方式",
-                    set_subtitle: "无须确认会直接以下载任务解析依赖并下载；此设置对之后新打开的下载页生效",
-                    set_model: Some(&gtk::StringList::new(&CONTENT_DOWNLOAD_LABELS)),
-                    #[track = "content_download_mode_index(model.draft.download().content_download_mode) != content_download_mode_row.selected()"]
-                    #[block_signal(content_mode_handler)]
-                    set_selected: content_download_mode_index(
-                        model.draft.download().content_download_mode,
-                    ),
-                    connect_selected_notify[sender] => move |row| {
-                        sender.input(DownloadMsg::ContentDownloadModeSelected(row.selected()));
-                    } @content_mode_handler,
                 },
             },
 
@@ -539,11 +515,6 @@ impl Component for DownloadPage {
             }
             DownloadMsg::MirrorSelected(index) => {
                 if let Some(generation) = self.draft.set_mirror(index) {
-                    self.schedule_flush(generation, &sender);
-                }
-            }
-            DownloadMsg::ContentDownloadModeSelected(index) => {
-                if let Some(generation) = self.draft.set_content_download_mode(index) {
                     self.schedule_flush(generation, &sender);
                 }
             }

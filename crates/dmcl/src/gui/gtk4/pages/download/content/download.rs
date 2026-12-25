@@ -20,7 +20,6 @@ use super::detail::DetailOut;
 use super::pending::{PendingDialog, PendingInit, PendingMsg, PendingOut, PendingStage};
 use super::resolve::{ResolveDownloadInit, download_items, download_task, resolve_download_task};
 use super::{ContentCmd, ContentDownloadPage, ContentMsg, download_tab_title};
-use crate::config::ContentDownloadMode;
 use crate::gui::gtk4::pages::settings::effective_game_dir;
 
 /// 内容目录事件合并成一次失效通知的静默期。
@@ -86,10 +85,7 @@ pub(crate) enum DownloadCmd {
 
 impl ContentDownloadPage {
     pub(super) fn has_pending_activity(&self) -> bool {
-        self.mode == ContentDownloadMode::Confirm
-            && (!self.pending.is_empty()
-                || !self.unresolved.is_empty()
-                || self.active_parse.is_some())
+        !self.pending.is_empty() || !self.unresolved.is_empty() || self.active_parse.is_some()
     }
 
     pub(super) fn handle_download(&mut self, message: DownloadMsg, sender: ComponentSender<Self>) {
@@ -124,63 +120,41 @@ impl ContentDownloadPage {
             .set_title(&download_tab_title(self.kind, &self.reference.name));
     }
 
-    fn handle_detail_out(&mut self, out: DetailOut, sender: &ComponentSender<Self>) {
+    fn handle_detail_out(&mut self, out: DetailOut, _sender: &ComponentSender<Self>) {
         match out {
             DetailOut::Chosen {
                 summary,
                 version,
                 optional,
-            } => match self.mode {
-                ContentDownloadMode::NoConfirm => {
-                    let task_name = format!("下载 {}", summary.name);
-                    let (source, game, curseforge_api_key, concurrency) = self.download_setup();
-                    let graph = resolve_download_task(ResolveDownloadInit {
-                        providers: std::sync::Arc::clone(&self.providers),
-                        kind: self.kind,
-                        install_dir: self.install_dir.clone(),
-                        reference: self.reference.clone(),
-                        game_version: self.instance_game_version.clone(),
-                        loader: self.instance_loader.clone(),
-                        summary: *summary,
-                        version: *version,
-                        optional,
-                        concurrency,
-                        source,
-                        curseforge_api_key,
-                        game,
-                        name: task_name.clone(),
-                    });
-                    match graph {
-                        Ok(graph) => {
-                            let _ = self.shell.run(task_name, graph);
-                        }
-                        Err(err) => {
-                            self.shell
-                                .page_toast(&self.page_toast, &format!("无法提交下载：{err:#}"));
-                        }
+            } => {
+                let task_name = format!("下载 {}", summary.name);
+                let (source, game, curseforge_api_key, concurrency) = self.download_setup();
+                let graph = resolve_download_task(ResolveDownloadInit {
+                    providers: std::sync::Arc::clone(&self.providers),
+                    kind: self.kind,
+                    install_dir: self.install_dir.clone(),
+                    reference: self.reference.clone(),
+                    game_version: self.instance_game_version.clone(),
+                    loader: self.instance_loader.clone(),
+                    summary: *summary,
+                    version: *version,
+                    optional,
+                    concurrency,
+                    source,
+                    curseforge_api_key,
+                    game,
+                    name: task_name.clone(),
+                });
+                match graph {
+                    Ok(graph) => {
+                        let _ = self.shell.run(task_name, graph);
                     }
-                }
-                ContentDownloadMode::Confirm => {
-                    if self.active_parse.is_some() {
+                    Err(err) => {
                         self.shell
-                            .page_toast(&self.page_toast, "正在解析依赖，请稍候");
-                        return;
+                            .page_toast(&self.page_toast, &format!("无法提交下载：{err:#}"));
                     }
-                    self.unresolved.push(PendingSelection {
-                        summary: *summary,
-                        version: *version,
-                        optional,
-                    });
-                    let total = self.pending.len() + self.unresolved.len();
-                    if self.pending_dialog.is_some() {
-                        self.start_pending_resolution(sender);
-                    }
-                    self.shell.page_toast(
-                        &self.page_toast,
-                        &format!("已加入待下载列表，当前共 {total} 项待下载"),
-                    );
                 }
-            },
+            }
             DetailOut::Closed => self.detail_dialog = None,
         }
     }
