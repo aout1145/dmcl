@@ -13,7 +13,7 @@ use relm4::gtk::gio;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
-use crate::config::JavaConfig;
+use crate::config::JavaInstallation;
 use crate::gui::gtk4::pages::settings::common::java_summary;
 use crate::gui::gtk4::set_dialog_bottom_margins;
 
@@ -23,8 +23,8 @@ use super::state::{DialogPhase, JavaDialogAction, JavaDialogMode, JavaDialogStat
 #[derive(Debug)]
 pub(super) enum JavaDialogOut {
     Save {
-        original: Option<String>,
-        java: JavaConfig,
+        original: Option<PathBuf>,
+        java: JavaInstallation,
         details: Option<JavaDetails>,
     },
     Closed,
@@ -55,9 +55,9 @@ pub(super) enum JavaDialogCmd {
 /// 对话框的初始化快照。
 pub(super) struct JavaDialogInit {
     pub(super) mode: JavaDialogMode,
-    pub(super) java: Option<JavaConfig>,
+    pub(super) java: Option<JavaInstallation>,
     pub(super) details: Option<JavaDetails>,
-    pub(super) javas: Vec<(String, JavaConfig)>,
+    pub(super) javas: Vec<JavaInstallation>,
 }
 
 /// 添加 / 编辑 Java 的对话框。

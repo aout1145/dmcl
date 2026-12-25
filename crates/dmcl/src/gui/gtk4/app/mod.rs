@@ -260,7 +260,7 @@ impl Component for AppModel {
         entry::register_menu_actions(&sender);
 
         // 标题栏是独立组件；需要页面宿主 / 任务组件的动作通过 HeaderOut 回来。
-        let roots = config.read().roots();
+        let roots = config.read().minecraft.roots();
         let header = Header::builder()
             .launch((tab_view.clone(), roots.clone()))
             .forward(sender.input_sender(), AppMsg::Header);

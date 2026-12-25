@@ -13,7 +13,7 @@ use super::GameOptionsMsg;
 
 pub(super) struct AccountGroup {
     rows: FactoryVecDeque<ChoiceRow>,
-    accounts: Vec<(String, AccountConfig)>,
+    accounts: Vec<AccountConfig>,
     /// 当前选中的账户下标；账户从 1 开始，0 表示还没有选中账户。
     pub(super) index: u32,
 }
@@ -34,16 +34,12 @@ impl AccountGroup {
 
     /// 读取全局账户表，按当前配置定位选中项并重建选择行。
     pub(super) fn reload(&mut self, config: &Config, launch: &LaunchConfig) {
-        self.accounts = config
-            .accounts
-            .iter()
-            .map(|(name, account)| (name.clone(), account.clone()))
-            .collect();
+        self.accounts = config.accounts.clone();
         self.index = account_index_for(&self.accounts, &launch.account);
 
         let mut guard = self.rows.guard();
         guard.clear();
-        for (offset, (_, account)) in self.accounts.iter().enumerate() {
+        for (offset, account) in self.accounts.iter().enumerate() {
             guard.push_back(ChoiceRowInit {
                 index: offset as u32 + 1,
                 title: account_username(account).to_string(),
@@ -89,7 +85,7 @@ impl AccountGroup {
             index => self
                 .accounts
                 .get((index - 1) as usize)
-                .map(|(name, account)| account_label(name, account))
+                .map(account_label)
                 .unwrap_or_else(|| "未选择".to_string()),
         }
     }

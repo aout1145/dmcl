@@ -18,7 +18,7 @@ use anyhow::{Context, Result, anyhow};
 use clap::error::{ContextKind, ErrorKind};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
-use crate::config::{Config, ConfigError, ConfigWarning, ConfigWarningAction, Gtk4Renderer};
+use crate::config::{Config, ConfigError, ConfigWarning, Gtk4Renderer, WarningAction};
 
 use commands::account::login::LoginType;
 
@@ -31,7 +31,7 @@ use commands::account::login::LoginType;
     disable_help_subcommand = true
 )]
 pub struct Cli {
-    /// 本次运行使用的 Minecraft 根目录（`minecraft_roots` 里的名字）
+    /// 本次运行使用的 Minecraft 根目录（`minecraft.roots` 里的名字）
     #[arg(long, global = true, value_name = "root")]
     pub root: Option<String>,
 
@@ -118,24 +118,22 @@ fn translate_error(err: &clap::Error) -> Option<String> {
 
 /// CLI 的警告主文案。
 pub(crate) fn warning_message(warning: &ConfigWarning) -> String {
-    match &warning.action {
-        ConfigWarningAction::WholeConfigDefault => "整份配置无法解析，使用默认值".to_string(),
-        ConfigWarningAction::InstanceFallback => "实例配置使用全局 launch".to_string(),
-        ConfigWarningAction::SectionDefault { section } => {
-            format!("配置段「{section}」无法解析，使用默认值")
+    let Some(path) = &warning.path else {
+        return match warning.action {
+            WarningAction::Defaulted => "整份配置无法解析，使用默认值".to_string(),
+            WarningAction::FallbackGlobal => "实例配置使用全局 launch".to_string(),
+            WarningAction::Ignored | WarningAction::Repaired => "配置发现问题".to_string(),
+        };
+    };
+    match warning.action {
+        WarningAction::Defaulted => {
+            format!("配置项或配置段「{path}」无法解析，使用默认值")
         }
-        ConfigWarningAction::SectionIgnored { section } => {
-            format!("不认识的配置段「{section}」已忽略")
+        WarningAction::Ignored => format!("配置项或配置段「{path}」已忽略"),
+        WarningAction::Repaired => format!("配置项或配置段「{path}」已自动修复"),
+        WarningAction::FallbackGlobal => {
+            format!("配置项「{path}」无法解析，使用全局值")
         }
-        ConfigWarningAction::FieldDefault { key, .. } => {
-            format!("配置项「{key}」无法解析，使用默认值")
-        }
-        ConfigWarningAction::FieldGlobal { key, .. } => {
-            format!("配置项「{key}」无法解析，使用全局值")
-        }
-        ConfigWarningAction::FieldIgnored { key } => format!("不认识的配置项「{key}」已忽略"),
-        ConfigWarningAction::FieldInvalid { key } => format!("配置项「{key}」不合法，已忽略"),
-        ConfigWarningAction::Repaired { key, message } => format!("配置项「{key}」{message}"),
     }
 }
 
@@ -213,12 +211,12 @@ pub enum Commands {
         /// 本地版本名
         #[arg(value_name = "version-name")]
         vername: String,
-        /// 本次启动使用的账户 id；省略时用配置里的默认账户
-        #[arg(long, value_name = "id")]
+        /// 本次启动使用的账户 id 或唯一用户名；省略时用配置里的默认账户
+        #[arg(long, value_name = "id-or-username")]
         account: Option<String>,
-        /// 本次启动使用的 Java 名称；省略时用配置里的选择
-        #[arg(long, value_name = "name")]
-        java: Option<String>,
+        /// 本次启动使用的 Java 路径；省略时用配置里的选择
+        #[arg(long, value_name = "path")]
+        java: Option<PathBuf>,
     },
 
     /// 安装游戏
@@ -369,15 +367,15 @@ pub enum AccountCommand {
 
     /// 删除账户，微软账户同时清理系统钥匙串凭据
     Logout {
-        /// 账户 id
-        #[arg(value_name = "id")]
+        /// 账户 id 或唯一用户名
+        #[arg(value_name = "id-or-username")]
         id: String,
     },
 
     /// 设为默认账户
     SetDefault {
-        /// 账户 id
-        #[arg(value_name = "id")]
+        /// 账户 id 或唯一用户名
+        #[arg(value_name = "id-or-username")]
         id: String,
     },
 }
@@ -419,21 +417,18 @@ pub enum JavaCommand {
     /// 列出已配置的 Java，启动使用的条目用 `*` 标出
     List,
 
-    /// 添加 Java，省略名称时按探测结果生成
+    /// 添加 Java
     Add {
-        /// java 可执行文件路径
+        /// java 可执行文件或所在目录的路径
         #[arg(value_name = "path")]
         path: PathBuf,
-        /// 配置名称
-        #[arg(long, value_name = "name")]
-        name: Option<String>,
     },
 
     /// 删除 Java
     Remove {
-        /// 配置名称
-        #[arg(value_name = "name")]
-        name: String,
+        /// Java 路径
+        #[arg(value_name = "path")]
+        path: PathBuf,
     },
 
     /// 搜索本机 java（常见安装目录与 JAVA_HOME）并写入配置
@@ -521,10 +516,8 @@ pub async fn dispatch(command: Commands, config: &mut Config, root_path: &Path) 
 
         Commands::Java { command } => match command {
             JavaCommand::List => commands::java::list::run(config),
-            JavaCommand::Add { path, name } => {
-                commands::java::add::run(&path, name.as_deref(), config).await
-            }
-            JavaCommand::Remove { name } => commands::java::remove::run(&name, config).await,
+            JavaCommand::Add { path } => commands::java::add::run(&path, config).await,
+            JavaCommand::Remove { path } => commands::java::remove::run(&path, config).await,
             JavaCommand::Search { dry_run, prune } => {
                 commands::java::search::run(config, dry_run, prune).await
             }
@@ -579,27 +572,24 @@ mod tests {
     }
 
     #[test]
-    fn warning_text_reports_the_recovered_section() {
+    fn warning_text_reports_the_recovered_path() {
         let warning = ConfigWarning {
-            action: ConfigWarningAction::SectionDefault {
-                section: "launch".to_string(),
-            },
+            path: Some("launch".to_string()),
+            action: WarningAction::Defaulted,
             reason: "invalid value: integer `-1`, expected u32".to_string(),
         };
 
         assert_eq!(
             warning_message(&warning),
-            "配置段「launch」无法解析，使用默认值"
+            "配置项或配置段「launch」无法解析，使用默认值"
         );
     }
 
     #[test]
     fn instance_field_fallback_mentions_the_global_value() {
         let warning = ConfigWarning {
-            action: ConfigWarningAction::FieldGlobal {
-                key: "launch.window_width".to_string(),
-                value: serde_json::json!(854),
-            },
+            path: Some("launch.window_width".to_string()),
+            action: WarningAction::FallbackGlobal,
             reason: "invalid value: integer `-1`, expected u32".to_string(),
         };
 

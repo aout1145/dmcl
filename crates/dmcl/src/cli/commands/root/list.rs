@@ -7,8 +7,11 @@ use crate::config::Config;
 
 /// `dacite root list`。
 pub(crate) fn run(config: &Config) -> Result<()> {
-    for (name, path) in config.roots() {
-        let current = config.minecraft_root == name;
+    for (name, path) in config.minecraft.roots() {
+        let current = config
+            .minecraft
+            .default_root_name()
+            .is_ok_and(|default| default == name);
         print_item(current, &name, &path.display().to_string());
     }
     Ok(())

@@ -119,17 +119,21 @@ impl SimpleComponent for DirectoryPage {
             }
             DirectoryMsg::Remove(name) => confirm_remove(&name, sender.input_sender().clone()),
             DirectoryMsg::RemoveConfirmed(name) => {
-                self.update_config(|config| config.remove_minecraft_root(&name));
+                self.update_config(|config| config.minecraft.remove_root(&name));
                 self.reload();
             }
             DirectoryMsg::SetDefault(name) => {
                 {
                     let config = self.config.read();
-                    if config.minecraft_root == name {
+                    if config
+                        .minecraft
+                        .default_root_name()
+                        .is_ok_and(|default| default == name)
+                    {
                         return;
                     }
                 }
-                self.update_config(|config| config.select_minecraft_root(&name));
+                self.update_config(|config| config.minecraft.select_default(&name));
                 self.reload();
             }
             DirectoryMsg::MoveRoot(mv) => self.move_root(mv),
@@ -140,10 +144,10 @@ impl SimpleComponent for DirectoryPage {
             } => {
                 self.update_config(move |config| match &original {
                     Some(old) => {
-                        config.rename_minecraft_root(old, &name)?;
-                        config.set_minecraft_root_path(&name, path)
+                        config.minecraft.rename_root(old, &name)?;
+                        config.minecraft.set_root_path(&name, path)
                     }
-                    None => config.add_minecraft_root(&name, path),
+                    None => config.minecraft.add_root(&name, path),
                 });
                 self.reload();
             }
@@ -157,7 +161,14 @@ impl DirectoryPage {
     fn reload(&mut self) {
         let (roots, default) = {
             let config = self.config.read();
-            (config.roots(), config.minecraft_root.clone())
+            (
+                config.minecraft.roots(),
+                config
+                    .minecraft
+                    .default_root_name()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
         };
 
         let mut guard = self.roots.guard();
@@ -218,7 +229,12 @@ impl DirectoryPage {
 
         let (from_index, target_index) = {
             let config = self.config.read();
-            let names: Vec<String> = config.roots().into_iter().map(|(name, _)| name).collect();
+            let names: Vec<String> = config
+                .minecraft
+                .roots()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
             let Some(from_index) = names.iter().position(|name| name == &from) else {
                 return;
             };
@@ -233,18 +249,24 @@ impl DirectoryPage {
             return;
         }
 
-        self.update_config(|config| config.move_minecraft_root(&from, to));
+        self.update_config(|config| config.minecraft.move_root(&from, to));
         self.reload();
     }
 
     /// 当前根目录（名字 + 已展开的路径），供对话框校验重名 / 重复路径。
     fn root_entries(&self) -> Vec<(String, PathBuf)> {
-        self.config.read().roots()
+        self.config.read().minecraft.roots()
     }
 
     /// 配置里保存的原始路径，供编辑对话框原样显示。
     fn path_of(&self, name: &str) -> Option<PathBuf> {
-        self.config.read().minecraft_roots.get(name).cloned()
+        self.config
+            .read()
+            .minecraft
+            .roots
+            .iter()
+            .find(|root| root.name == name)
+            .map(|root| root.path.clone())
     }
 
     /// 改配置并异步落盘；失败时在页面上提示。

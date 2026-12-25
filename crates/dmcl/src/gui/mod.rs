@@ -87,7 +87,7 @@ mod tests {
             config: config.clone(),
             error: None,
         };
-        let root_name = config.default_root_name().unwrap().to_string();
+        let root_name = config.minecraft.default_root_name().unwrap().to_string();
         let err = run(Some("other".to_string()), loaded, root_name, None).unwrap_err();
         assert!(err.to_string().contains("没有可用的 gui 前端"));
     }

@@ -252,57 +252,37 @@ pub(crate) fn group_overridden(
 /// 没有选中账户时的下标；下拉里没有对应的行。
 pub(crate) const ACCOUNT_NONE_INDEX: u32 = 0;
 
-/// 下拉下标 → `launch.account`。
-pub(crate) fn account_for_index(
-    accounts: &[(String, AccountConfig)],
-    index: u32,
-) -> Option<String> {
+/// 下拉下标 → `launch.account`（账户记录 id）。
+pub(crate) fn account_for_index(accounts: &[AccountConfig], index: u32) -> Option<String> {
     index
         .checked_sub(1)
         .and_then(|index| accounts.get(index as usize))
-        .map(|(name, _)| name.clone())
+        .map(|account| account.id().to_string())
 }
 
 /// `launch.account` → 下拉下标。
-pub(crate) fn account_index_for(
-    accounts: &[(String, AccountConfig)],
-    account: &Option<String>,
-) -> u32 {
+pub(crate) fn account_index_for(accounts: &[AccountConfig], account: &Option<String>) -> u32 {
     match account {
         None => ACCOUNT_NONE_INDEX,
-        Some(name) => accounts
+        Some(id) => accounts
             .iter()
-            .position(|(key, _)| key == name)
+            .position(|account| account.id() == id)
             .map(|index| index as u32 + 1)
             .unwrap_or(ACCOUNT_NONE_INDEX),
     }
 }
 
-/// 账户下拉里的显示文字；内部键与用户名不同时一并显示，便于区分重名账户。
-pub(crate) fn account_label(name: &str, account: &AccountConfig) -> String {
-    match account {
-        AccountConfig::Offline { username } | AccountConfig::Microsoft { username, .. }
-            if username == name =>
-        {
-            username.clone()
-        }
-        AccountConfig::Offline { username } | AccountConfig::Microsoft { username, .. } => {
-            format!("{username}（{name}）")
-        }
-    }
+/// 账户下拉里的显示文字。
+pub(crate) fn account_label(account: &AccountConfig) -> String {
+    account.username().to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn account(name: &str) -> (String, AccountConfig) {
-        (
-            name.to_string(),
-            AccountConfig::Offline {
-                username: name.to_string(),
-            },
-        )
+    fn account(name: &str) -> AccountConfig {
+        AccountConfig::offline(name)
     }
 
     #[test]
@@ -397,11 +377,19 @@ mod tests {
 
     #[test]
     fn account_combo_round_trips_and_handles_no_selection() {
-        let accounts = vec![account("player"), account("steve")];
+        let player = account("player");
+        let steve = account("steve");
+        let accounts = vec![player.clone(), steve.clone()];
 
         assert_eq!(account_index_for(&accounts, &None), 0);
-        assert_eq!(account_index_for(&accounts, &Some("steve".to_string())), 2);
-        assert_eq!(account_for_index(&accounts, 1).as_deref(), Some("player"));
+        assert_eq!(
+            account_index_for(&accounts, &Some(steve.id().to_string())),
+            2
+        );
+        assert_eq!(
+            account_for_index(&accounts, 1).as_deref(),
+            Some(player.id())
+        );
         assert_eq!(account_for_index(&accounts, 99), None);
         assert_eq!(
             account_index_for(&accounts, &Some("missing".to_string())),
@@ -410,26 +398,15 @@ mod tests {
     }
 
     #[test]
-    fn account_labels_include_the_key_only_when_it_differs() {
-        assert_eq!(account_label("player", &account("player").1), "player");
+    fn account_labels_use_the_username() {
+        assert_eq!(account_label(&account("player")), "player");
         assert_eq!(
-            account_label(
-                "工作",
-                &AccountConfig::Offline {
-                    username: "steve".to_string()
-                }
-            ),
-            "steve（工作）"
-        );
-        assert_eq!(
-            account_label(
-                "工作",
-                &AccountConfig::Microsoft {
-                    username: "steve".to_string(),
-                    uuid: "069a79f444e94726a5befca90e38aaf5".to_string(),
-                }
-            ),
-            "steve（工作）"
+            account_label(&AccountConfig::Microsoft {
+                id: AccountConfig::new_id(),
+                username: "steve".to_string(),
+                uuid: "069a79f444e94726a5befca90e38aaf5".to_string(),
+            }),
+            "steve"
         );
     }
 }

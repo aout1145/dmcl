@@ -6,6 +6,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use dmcl_java::{JavaDetails, default_java_roots, find_java};
@@ -15,7 +16,7 @@ use relm4::adw::prelude::*;
 use relm4::prelude::*;
 
 use crate::config::{
-    Config, JavaConfig, configs_from_details, invalid_java_names, merge_javas, unique_java_name,
+    Config, JavaInstallation, configs_from_details, invalid_java_paths, merge_javas,
 };
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::settings::common::{JavaProbeCache, details_title, drag_list};
@@ -54,19 +55,19 @@ pub(super) enum JavaMsg {
     /// 打开添加 Java 的对话框。
     Add,
     /// 打开某个 Java 的编辑对话框。
-    Edit(String),
+    Edit(PathBuf),
     /// 请求删除某个 Java（先弹确认框）。
-    Remove(String),
+    Remove(PathBuf),
     /// 确认框里点了删除。
-    RemoveConfirmed(String),
+    RemoveConfirmed(PathBuf),
     /// 拖动排序。
     MoveJava(drag_list::DragMove),
     /// 后台扫描本机 Java。
     Search,
     /// 添加 / 编辑对话框保存了结果。
     DialogSave {
-        original: Option<String>,
-        java: JavaConfig,
+        original: Option<PathBuf>,
+        java: JavaInstallation,
         details: Option<JavaDetails>,
     },
     /// 添加 / 编辑对话框关闭了。
@@ -84,8 +85,8 @@ pub(super) enum JavaPageCmd {
 #[derive(Debug)]
 pub(super) struct SearchOutcome {
     found: Vec<JavaDetails>,
-    /// 路径无法执行或版本不可用的现有条目名。
-    invalid: Vec<String>,
+    /// 路径无法执行或版本不可用的现有条目路径。
+    invalid: Vec<PathBuf>,
 }
 
 pub(super) struct JavaPage {
@@ -159,8 +160,8 @@ impl Component for JavaPage {
         let javas = FactoryVecDeque::builder().launch(group).forward(
             sender.input_sender(),
             |out| match out {
-                JavaRowOut::Edit(name) => JavaMsg::Edit(name),
-                JavaRowOut::Remove(name) => JavaMsg::Remove(name),
+                JavaRowOut::Edit(path) => JavaMsg::Edit(path),
+                JavaRowOut::Remove(path) => JavaMsg::Remove(path),
                 JavaRowOut::Move(mv) => JavaMsg::MoveJava(mv),
                 JavaRowOut::Probed { path, details } => JavaMsg::Probed { path, details },
             },
@@ -204,13 +205,13 @@ impl Component for JavaPage {
                 self.cache.insert(path, details);
             }
             JavaMsg::Add => self.open_add_dialog(&sender),
-            JavaMsg::Edit(name) => self.open_edit_dialog(&name, &sender),
-            JavaMsg::Remove(name) => {
-                let title = self.remove_title(&name);
-                confirm_remove(name, title, sender.input_sender().clone());
+            JavaMsg::Edit(path) => self.open_edit_dialog(&path, &sender),
+            JavaMsg::Remove(path) => {
+                let title = self.remove_title(&path);
+                confirm_remove(path, title, sender.input_sender().clone());
             }
-            JavaMsg::RemoveConfirmed(name) => {
-                self.update_config(|config| config.remove_java(&name));
+            JavaMsg::RemoveConfirmed(path) => {
+                self.update_config(|config| config.remove_java(&path));
                 self.reload();
             }
             JavaMsg::MoveJava(mv) => self.move_java(mv),
@@ -261,14 +262,14 @@ impl JavaPage {
         self.open_dialog(init, sender);
     }
 
-    fn open_edit_dialog(&mut self, name: &str, sender: &ComponentSender<Self>) {
-        let java = self.config.read().javas.get(name).cloned();
+    fn open_edit_dialog(&mut self, path: &Path, sender: &ComponentSender<Self>) {
+        let java = self.config.read().java.find(path).cloned();
         let Some(java) = java else {
             return;
         };
         let details = self.cache.get(&java.path);
         let init = JavaDialogInit {
-            mode: JavaDialogMode::Edit(name.to_string()),
+            mode: JavaDialogMode::Edit(java.path.clone()),
             java: Some(java),
             details,
             javas: self.java_entries(),
@@ -299,8 +300,8 @@ impl JavaPage {
 
     fn save_dialog(
         &mut self,
-        original: Option<String>,
-        java: JavaConfig,
+        original: Option<PathBuf>,
+        java: JavaInstallation,
         details: Option<JavaDetails>,
     ) {
         let cached = details
@@ -309,10 +310,10 @@ impl JavaPage {
         self.update_config(move |config| match &original {
             Some(old) => config.set_java(old, java),
             None => {
-                let details =
-                    details.ok_or_else(|| anyhow::anyhow!("缺少探测结果，无法添加 Java"))?;
-                let name = unique_java_name(&config.javas, &details);
-                config.add_java(&name, java)
+                if details.is_none() {
+                    return Err(anyhow::anyhow!("缺少探测结果，无法添加 Java"));
+                }
+                config.java.add_installation(java)
             }
         });
         if let Some((path, details)) = cached {
@@ -323,29 +324,17 @@ impl JavaPage {
 
     /// 按共享配置重建行；配置顺序就是行的顺序。
     fn reload(&mut self) {
-        let javas: Vec<(String, JavaConfig)> = {
-            let config = self.config.read();
-            config
-                .javas
-                .iter()
-                .map(|(name, java)| (name.clone(), java.clone()))
-                .collect()
-        };
+        let javas: Vec<JavaInstallation> = self.config.read().java.installations.clone();
 
-        let paths: Vec<std::path::PathBuf> =
-            javas.iter().map(|(_, java)| absolute(&java.path)).collect();
+        let paths: Vec<PathBuf> = javas.iter().map(|java| absolute(&java.path)).collect();
         self.cache.retain(&paths);
 
         {
             let mut guard = self.javas.guard();
             guard.clear();
-            for (name, java) in javas {
+            for java in javas {
                 let details = self.cache.get(&java.path);
-                guard.push_back(JavaRowInit {
-                    name,
-                    java,
-                    details,
-                });
+                guard.push_back(JavaRowInit { java, details });
             }
         }
 
@@ -357,11 +346,11 @@ impl JavaPage {
         }
     }
 
-    /// 删除确认框里用的标题；名字是内部键，不直接展示。
-    fn remove_title(&self, name: &str) -> String {
+    /// 删除确认框里用的标题。
+    fn remove_title(&self, path: &Path) -> String {
         let config = self.config.read();
-        let Some(java) = config.javas.get(name) else {
-            return name.to_string();
+        let Some(java) = config.java.find(path) else {
+            return path.display().to_string();
         };
         match self.cache.get(&java.path) {
             Some(details) => details_title(&details),
@@ -380,12 +369,14 @@ impl JavaPage {
             return;
         }
 
+        let from_path = PathBuf::from(&from);
+        let target_path = PathBuf::from(&target);
         let (from_index, target_index) = {
             let config = self.config.read();
-            let Some(from_index) = config.javas.get_index_of(&from) else {
+            let Some(from_index) = config.java.find_index(&from_path) else {
                 return;
             };
-            let Some(target_index) = config.javas.get_index_of(&target) else {
+            let Some(target_index) = config.java.find_index(&target_path) else {
                 return;
             };
             (from_index, target_index)
@@ -396,18 +387,13 @@ impl JavaPage {
             return;
         }
 
-        self.update_config(|config| config.move_java(&from, to));
+        self.update_config(|config| config.java.move_installation(&from_path, to));
         self.reload();
     }
 
-    /// 当前 Java 表，供对话框校验重复路径。
-    fn java_entries(&self) -> Vec<(String, JavaConfig)> {
-        self.config
-            .read()
-            .javas
-            .iter()
-            .map(|(name, java)| (name.clone(), java.clone()))
-            .collect()
+    /// 当前 Java 列表，供对话框校验重复路径。
+    fn java_entries(&self) -> Vec<JavaInstallation> {
+        self.config.read().java.installations.clone()
     }
 
     /// 后台扫描本机 Java；扫描完再合并进配置。
@@ -416,11 +402,11 @@ impl JavaPage {
             return;
         }
         self.search = SearchState::Searching;
-        let javas = self.config.read().javas.clone();
+        let javas = self.config.read().java.installations.clone();
         let roots = default_java_roots();
         sender.oneshot_command(async move {
             let found = find_java(&roots).await;
-            let invalid = invalid_java_names(&javas).await;
+            let invalid = invalid_java_paths(&javas).await;
             JavaPageCmd::SearchDone(SearchOutcome { found, invalid })
         });
     }
@@ -440,8 +426,8 @@ impl JavaPage {
         let mut added = 0;
         let mut removed = 0;
         self.update_config(|config| {
-            added = merge_javas(&mut config.javas, &found);
-            removed = config.remove_javas(&invalid);
+            added = merge_javas(&mut config.java.installations, &found);
+            removed = config.remove_java_paths(&invalid);
             Ok(())
         });
         self.reload();
@@ -478,7 +464,7 @@ impl JavaPage {
 }
 
 /// 删除前的确认框；`title` 是行上显示的类型与版本。
-fn confirm_remove(name: String, title: String, input: relm4::Sender<JavaMsg>) {
+fn confirm_remove(path: PathBuf, title: String, input: relm4::Sender<JavaMsg>) {
     let title = format!("删除「{title}」？");
     let dialog = adw::AlertDialog::new(Some(&title), None);
     dialog.add_response("cancel", "取消");
@@ -489,7 +475,7 @@ fn confirm_remove(name: String, title: String, input: relm4::Sender<JavaMsg>) {
 
     dialog.connect_response(None, move |_, response| {
         if response == "delete" {
-            let _ = input.send(JavaMsg::RemoveConfirmed(name.clone()));
+            let _ = input.send(JavaMsg::RemoveConfirmed(path.clone()));
         }
     });
 

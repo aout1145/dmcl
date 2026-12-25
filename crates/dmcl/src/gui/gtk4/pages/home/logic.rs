@@ -241,7 +241,7 @@ impl HomePage {
             config: self.config.clone(),
         });
         let config = self.config.read();
-        let hook = Arc::new(java::GuiJavaInstalledHook::new(self.config.clone()));
+        let hook = Arc::new(java::GuiJavaInstalledHook);
         let (chain, game, game_dir, mut process) =
             config.launch_options(launch, version, java, Some(hook))?;
         // GUI 捕获本次会话的输出，异常退出时用它显示完整日志并导出。

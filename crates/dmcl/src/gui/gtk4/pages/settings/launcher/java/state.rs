@@ -9,7 +9,7 @@ use dmcl_java::JavaDetails;
 use dmcl_mcmeta::layout::absolute;
 use dmcl_mcmeta::os::Arch;
 
-use crate::config::{JavaConfig, same_java_path};
+use crate::config::{JavaInstallation, normalize_java_path, same_java_path};
 
 /// 路径已经被列表里的另一个 Java 占用时的提示。
 pub(super) const DUPLICATE_PATH: &str = "该路径已经被列表中的另一个 Java 使用。";
@@ -18,7 +18,7 @@ pub(super) const DUPLICATE_PATH: &str = "该路径已经被列表中的另一个
 #[derive(Debug)]
 pub(super) enum JavaDialogMode {
     Add,
-    Edit(String),
+    Edit(PathBuf),
 }
 
 impl JavaDialogMode {
@@ -36,10 +36,10 @@ impl JavaDialogMode {
         }
     }
 
-    pub(super) fn original(&self) -> Option<&str> {
+    pub(super) fn original(&self) -> Option<&Path> {
         match self {
             Self::Add => None,
-            Self::Edit(name) => Some(name),
+            Self::Edit(path) => Some(path),
         }
     }
 }
@@ -78,8 +78,8 @@ pub(super) enum JavaDialogAction {
         path: PathBuf,
     },
     Save {
-        original: Option<String>,
-        java: JavaConfig,
+        original: Option<PathBuf>,
+        java: JavaInstallation,
         details: Option<JavaDetails>,
     },
     OpenFilePicker {
@@ -98,16 +98,16 @@ pub(super) struct JavaDialogState {
     generation: u64,
     /// 当前显式错误提示；探测中与已就绪的提示由展示层从阶段派生。
     error: Option<String>,
-    /// 当前 Java 表快照，供对话框校验重复路径。
-    javas: Vec<(String, JavaConfig)>,
+    /// 当前 Java 列表快照，供对话框校验重复路径。
+    javas: Vec<JavaInstallation>,
 }
 
 impl JavaDialogState {
     pub(super) fn new(
         mode: JavaDialogMode,
-        java: Option<JavaConfig>,
+        java: Option<JavaInstallation>,
         details: Option<JavaDetails>,
-        javas: Vec<(String, JavaConfig)>,
+        javas: Vec<JavaInstallation>,
     ) -> Self {
         let (path_text, detected) = match java {
             Some(java) => {
@@ -215,7 +215,7 @@ impl JavaDialogState {
             Ok(java) => {
                 let details = self.detected_details();
                 JavaDialogAction::Save {
-                    original: self.mode.original().map(str::to_string),
+                    original: self.mode.original().map(Path::to_path_buf),
                     java,
                     details,
                 }
@@ -315,7 +315,7 @@ impl JavaDialogState {
         }
     }
 
-    fn validate(&self) -> Result<JavaConfig, String> {
+    fn validate(&self) -> Result<JavaInstallation, String> {
         validate_input(
             self.mode.original(),
             &self.path_text,
@@ -389,20 +389,21 @@ fn path_error(path: &Path) -> Option<String> {
 }
 
 /// 路径是否已经被列表里的另一个 Java 占用。
-fn duplicate_java(javas: &[(String, JavaConfig)], original: Option<&str>, path: &Path) -> bool {
+fn duplicate_java(javas: &[JavaInstallation], original: Option<&Path>, path: &Path) -> bool {
     let dir = dmcl_java::java_dir(path);
-    javas
-        .iter()
-        .any(|(name, java)| Some(name.as_str()) != original && same_java_path(&java.path, &dir))
+    javas.iter().any(|java| {
+        let is_original = original.is_some_and(|original| same_java_path(&java.path, original));
+        !is_original && same_java_path(&java.path, &dir)
+    })
 }
 
 /// 校验对话框输入，返回探测到的 Java 条目。
 fn validate_input(
-    original: Option<&str>,
+    original: Option<&Path>,
     path_text: &str,
     detected: Option<&Detected>,
-    javas: &[(String, JavaConfig)],
-) -> Result<JavaConfig, String> {
+    javas: &[JavaInstallation],
+) -> Result<JavaInstallation, String> {
     let path_text = path_text.trim();
     if path_text.is_empty() {
         return Err("Java 路径不能为空。".to_string());
@@ -422,9 +423,9 @@ fn validate_input(
     if !same_probe_path(&detected.path, &path) {
         return Err("请先检测该 Java。".to_string());
     }
-    let dir = dmcl_java::java_dir(&path);
+    let dir = normalize_java_path(&dmcl_java::java_dir(&path));
 
-    Ok(JavaConfig {
+    Ok(JavaInstallation {
         path: dir,
         major: detected.major,
         arch: detected.arch,

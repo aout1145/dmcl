@@ -32,7 +32,7 @@ impl HomePage {
             return;
         };
         let is_microsoft = matches!(
-            self.config.read().accounts.get(&key),
+            self.config.read().account(&key),
             Some(AccountConfig::Microsoft { .. })
         );
         if !is_microsoft {
@@ -131,16 +131,9 @@ impl HomePage {
         let shell = self.shell.clone();
         config_store::store().update(
             |config| {
-                let Some(AccountConfig::Microsoft {
-                    username: saved_name,
-                    uuid: saved_uuid,
-                }) = config.accounts.get_mut(&key)
-                else {
-                    update_error = Some(format!("账户「{key}」已不存在"));
-                    return;
-                };
-                *saved_name = username;
-                *saved_uuid = uuid;
+                if let Err(err) = config.update_microsoft_account(&key, username, uuid) {
+                    update_error = Some(format!("{err:#}"));
+                }
             },
             move |err| shell.global_toast(&format!("保存配置失败：{err:#}")),
         );

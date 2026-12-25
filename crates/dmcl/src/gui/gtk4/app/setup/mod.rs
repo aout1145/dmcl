@@ -66,11 +66,11 @@ fn finish_block_reason(config: &Config) -> Option<&'static str> {
         .launch
         .account
         .as_deref()
-        .is_some_and(|name| config.accounts.contains_key(name));
+        .is_some_and(|uuid| config.account(uuid).is_some());
     if !account {
         return Some("请先在「账户」中添加账户，并选择一个默认账户。");
     }
-    if config.default_root_path().is_err() {
+    if config.minecraft.default_root_path().is_err() {
         return Some("请选择一个有效的 Minecraft 目录。");
     }
     None
@@ -82,7 +82,7 @@ fn has_default_account(config: &Config) -> bool {
         .launch
         .account
         .as_deref()
-        .is_some_and(|name| config.accounts.contains_key(name))
+        .is_some_and(|uuid| config.account(uuid).is_some())
 }
 
 /// 向导发出的结果。
@@ -509,14 +509,9 @@ mod tests {
         let mut config = Config::default();
         assert!(finish_block_reason(&config).is_some());
 
-        config
-            .add_account(
-                "player",
-                AccountConfig::Offline {
-                    username: "Player".to_string(),
-                },
-            )
-            .unwrap();
+        let account = AccountConfig::offline("Player");
+        let id = account.id().to_string();
+        config.add_account(account).unwrap();
         assert!(finish_block_reason(&config).is_none());
 
         config.launch.account = None;
@@ -525,8 +520,8 @@ mod tests {
         config.launch.account = Some("missing".to_string());
         assert!(finish_block_reason(&config).is_some());
 
-        config.launch.account = Some("player".to_string());
-        config.minecraft_root = "missing-root".to_string();
+        config.launch.account = Some(id);
+        config.minecraft.roots.clear();
         assert!(finish_block_reason(&config).is_some());
     }
 }

@@ -12,7 +12,7 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::config::JavaConfig;
+use crate::config::JavaInstallation;
 use crate::gui::gtk4::pages::settings::common::{details_arch_text, details_title, drag_list};
 
 /// 一行的探测状态。
@@ -30,16 +30,15 @@ enum RowState {
 
 /// Java 行的初始化参数。
 pub(super) struct JavaRowInit {
-    pub(super) name: String,
-    pub(super) java: JavaConfig,
+    pub(super) java: JavaInstallation,
     pub(super) details: Option<JavaDetails>,
 }
 
 /// Java 行发出的动作；带上名字，避免列表顺序变化后索引失效。
 #[derive(Debug)]
 pub(super) enum JavaRowOut {
-    Edit(String),
-    Remove(String),
+    Edit(PathBuf),
+    Remove(PathBuf),
     Move(drag_list::DragMove),
     Probed { path: PathBuf, details: JavaDetails },
 }
@@ -62,8 +61,7 @@ pub(super) enum JavaRowCmd {
 
 /// 一个 Java 行：标题显示 JDK/JRE 与完整版本，右侧供应商与架构，下方是路径。
 pub(super) struct JavaRow {
-    name: String,
-    java: JavaConfig,
+    java: JavaInstallation,
     state: RowState,
     subtitle: String,
 }
@@ -176,7 +174,6 @@ impl FactoryComponent for JavaRow {
             None => RowState::Pending,
         };
         Self {
-            name: init.name,
             java: init.java,
             state,
             subtitle,
@@ -195,7 +192,7 @@ impl FactoryComponent for JavaRow {
         drag_list::attach(
             root.upcast_ref(),
             &widgets.drag_handle,
-            self.name.clone(),
+            self.java.path.to_string_lossy().into_owned(),
             move |mv| {
                 let _ = input.send(JavaRowMsg::Move(mv));
             },
@@ -207,10 +204,10 @@ impl FactoryComponent for JavaRow {
         match message {
             JavaRowMsg::Probe => self.start_probe(&sender),
             JavaRowMsg::Edit => {
-                let _ = sender.output(JavaRowOut::Edit(self.name.clone()));
+                let _ = sender.output(JavaRowOut::Edit(self.java.path.clone()));
             }
             JavaRowMsg::Remove => {
-                let _ = sender.output(JavaRowOut::Remove(self.name.clone()));
+                let _ = sender.output(JavaRowOut::Remove(self.java.path.clone()));
             }
             JavaRowMsg::Move(mv) => {
                 let _ = sender.output(JavaRowOut::Move(mv));

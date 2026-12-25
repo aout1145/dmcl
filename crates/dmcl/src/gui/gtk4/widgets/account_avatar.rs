@@ -48,7 +48,7 @@ pub(crate) struct AvatarInitial {
 /// 先返回该 UUID 对应的离线默认皮肤，并提示调用方在后台拉取。
 pub(crate) fn initial_avatar(account: &AccountConfig) -> AvatarInitial {
     match account {
-        AccountConfig::Offline { username } => AvatarInitial {
+        AccountConfig::Offline { username, .. } => AvatarInitial {
             texture: default_skin_texture(&offline_uuid(username)),
             load_uuid: None,
         },

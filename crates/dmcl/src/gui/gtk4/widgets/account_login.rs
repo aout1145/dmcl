@@ -17,7 +17,7 @@ use crate::gui::gtk4::dialog_content;
 pub(crate) enum LoginPurpose {
     /// 新增账户。
     Add,
-    /// 覆盖已有账户键的凭据与配置。
+    /// 覆盖已有账户记录 id 的凭据与配置。
     Relogin(String),
 }
 

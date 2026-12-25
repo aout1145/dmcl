@@ -16,6 +16,7 @@ use super::ConfigRef;
 pub(crate) async fn run(config: ConfigRef) {
     let roots: Vec<_> = config
         .read()
+        .minecraft
         .roots()
         .into_iter()
         .map(|(_, path)| path)

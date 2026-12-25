@@ -88,19 +88,20 @@ impl DownloadPage {
         {
             let config = self.config.read();
             let download = config.download.clone();
-            self.draft.reload(download);
+            let installer = config.java.installer.clone();
+            self.draft.reload(download, installer);
             self.java_list.reload(&config, "");
         }
         self.sync_java_selection();
     }
 
     fn sync_java_selection(&self) {
-        let index = self.java_list.index_for_choice(&self.draft.download().java);
+        let index = self.java_list.index_for_choice(self.draft.installer());
         self.java_list.sync(index, true);
     }
 
     fn java_label(&self) -> String {
-        self.java_list.label_of(&self.draft.download().java)
+        self.java_list.label_of(self.draft.installer())
     }
 
     /// 探测还没缓存的安装器 Java；页面不可见时什么也不做。
@@ -466,9 +467,9 @@ impl Component for DownloadPage {
         let draft = {
             let config = config.read();
             java_list.reload(&config, "");
-            DownloadDraft::new(config.download.clone())
+            DownloadDraft::new(config.download.clone(), config.java.installer.clone())
         };
-        let initial_index = java_list.index_for_choice(&draft.download().java);
+        let initial_index = java_list.index_for_choice(draft.installer());
         java_list.sync(initial_index, true);
 
         let model = Self {
@@ -588,7 +589,7 @@ impl Component for DownloadPage {
                 if index as usize > self.java_list.javas().len() {
                     return;
                 }
-                let current = self.java_list.index_for_choice(&self.draft.download().java);
+                let current = self.java_list.index_for_choice(self.draft.installer());
                 if index != current {
                     let java = self.java_list.choice_for_index(index);
                     if let Some(generation) = self.draft.set_java(java) {
@@ -612,8 +613,11 @@ impl Component for DownloadPage {
                 self.sync_java_selection();
             }
             DownloadCmd::FlushDue { generation } => {
-                if let Some(download) = self.draft.take_flush_due(generation) {
-                    self.save_config(move |config| config.download = download);
+                if let Some((download, installer)) = self.draft.take_flush_due(generation) {
+                    self.save_config(move |config| {
+                        config.download = download;
+                        config.java.installer = installer;
+                    });
                 }
             }
         }

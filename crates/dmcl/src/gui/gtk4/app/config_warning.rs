@@ -7,9 +7,7 @@ use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 
-use serde_json::Value;
-
-use crate::config::{ConfigError, ConfigWarning, ConfigWarningAction};
+use crate::config::{ConfigError, ConfigWarning, WarningAction};
 
 /// 配置警告卡片的全局样式。
 ///
@@ -42,7 +40,7 @@ fn recovery_summary(error: &ConfigError) -> String {
     if error
         .warnings
         .iter()
-        .any(|warning| matches!(warning.action, ConfigWarningAction::WholeConfigDefault))
+        .any(|warning| warning.path.is_none() && warning.action == WarningAction::Defaulted)
     {
         parts.push("整份配置无法使用，已使用默认值".to_string());
     } else {
@@ -72,32 +70,20 @@ pub(crate) fn backup_and_writeback_summary(error: &ConfigError) -> Option<String
 
 /// GUI 的警告主文案。
 pub(crate) fn warning_message(warning: &ConfigWarning) -> String {
-    match &warning.action {
-        ConfigWarningAction::WholeConfigDefault => "整份配置无法解析，使用默认值".to_string(),
-        ConfigWarningAction::InstanceFallback => "实例配置使用全局 launch".to_string(),
-        ConfigWarningAction::SectionDefault { section } => {
-            format!("配置段「{section}」无法解析，使用默认值")
+    let Some(path) = &warning.path else {
+        return match warning.action {
+            WarningAction::Defaulted => "整份配置无法解析，使用默认值".to_string(),
+            WarningAction::FallbackGlobal => "实例配置使用全局 launch".to_string(),
+            WarningAction::Ignored | WarningAction::Repaired => "配置发现问题".to_string(),
+        };
+    };
+    match warning.action {
+        WarningAction::Defaulted => {
+            format!("配置项或配置段「{path}」使用默认值")
         }
-        ConfigWarningAction::SectionIgnored { section } => {
-            format!("配置段「{section}」已忽略")
-        }
-        ConfigWarningAction::FieldDefault { key, value } => {
-            format!("配置项「{key}」使用默认值 {}", value_text(value))
-        }
-        ConfigWarningAction::FieldGlobal { key, value } => {
-            format!("配置项「{key}」使用全局值 {}", value_text(value))
-        }
-        ConfigWarningAction::FieldIgnored { key } => format!("配置项「{key}」已忽略"),
-        ConfigWarningAction::FieldInvalid { key } => format!("配置项「{key}」不合法，已忽略"),
-        ConfigWarningAction::Repaired { key, message } => format!("配置项「{key}」{message}"),
-    }
-}
-
-/// JSON 值在文案里的显示：字符串不带引号，其余保持 JSON 形式。
-fn value_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
+        WarningAction::Ignored => format!("配置项或配置段「{path}」已忽略"),
+        WarningAction::Repaired => format!("配置项或配置段「{path}」已自动修复"),
+        WarningAction::FallbackGlobal => format!("配置项「{path}」使用全局值"),
     }
 }
 
@@ -154,40 +140,21 @@ fn warning_cards(warnings: &[ConfigWarning]) -> gtk::ScrolledWindow {
 mod tests {
     use std::path::PathBuf;
 
-    use serde_json::json;
-
     use super::*;
 
     #[test]
     fn section_resets_are_composed_in_the_gui() {
         let warning = ConfigWarning {
-            action: ConfigWarningAction::SectionDefault {
-                section: "launch".to_string(),
-            },
+            path: Some("launch".to_string()),
+            action: WarningAction::Defaulted,
             reason: "invalid value: integer `-1`, expected u32".to_string(),
         };
 
         assert_eq!(
             warning_message(&warning),
-            "配置段「launch」无法解析，使用默认值"
+            "配置项或配置段「launch」使用默认值"
         );
         assert_eq!(warning.reason, "invalid value: integer `-1`, expected u32");
-    }
-
-    #[test]
-    fn string_values_are_shown_without_json_quotes() {
-        let warning = ConfigWarning {
-            action: ConfigWarningAction::FieldDefault {
-                key: "gtk4.renderer".to_string(),
-                value: json!("auto"),
-            },
-            reason: "unknown variant".to_string(),
-        };
-
-        assert_eq!(
-            warning_message(&warning),
-            "配置项「gtk4.renderer」使用默认值 auto"
-        );
     }
 
     #[test]
@@ -197,10 +164,8 @@ mod tests {
             backup: Some(Ok(PathBuf::from("dmcl.json.bak-1"))),
             write_back: Some(Err("磁盘已满".to_string())),
             warnings: vec![ConfigWarning {
-                action: ConfigWarningAction::FieldDefault {
-                    key: "launch.window_width".to_string(),
-                    value: json!(854),
-                },
+                path: Some("launch.window_width".to_string()),
+                action: WarningAction::Defaulted,
                 reason: "invalid value".to_string(),
             }],
         };
@@ -223,9 +188,8 @@ mod tests {
             backup: Some(Err("磁盘已满".to_string())),
             write_back: None,
             warnings: vec![ConfigWarning {
-                action: ConfigWarningAction::FieldIgnored {
-                    key: "launch.future".to_string(),
-                },
+                path: Some("launch.future".to_string()),
+                action: WarningAction::Ignored,
                 reason: "未知配置项".to_string(),
             }],
         };

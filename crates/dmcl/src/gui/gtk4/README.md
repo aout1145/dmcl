@@ -301,7 +301,7 @@ View（从模型声明式渲染）**。
   enum DialogAction {
       None,
       StartProbe { generation: u64, path: PathBuf },
-      Save { original: Option<String>, java: JavaConfig, details: Option<JavaDetails> },
+      Save { original: Option<PathBuf>, java: JavaInstallation, details: Option<JavaDetails> },
       Close,
   }
   ```
@@ -404,7 +404,7 @@ View（从模型声明式渲染）**。
 - 读 guard 要短命：`std::sync::RwLock` 不可重入，持着 guard 调 `update` 会自锁。
 - 启动时加载配置发现的问题先备份原文件为同目录的 `dmcl.json.bak-*`，再把修复后的配置写回
   （无法恢复时写回默认配置）；弹窗说明恢复结果、备份与写回结果。
-- `minecraft_roots` 只增不减：新增 root 时补建常驻主页；删除 root 不销毁页面，只从标题栏
+- `minecraft.roots` 只增不减：新增 root 时补建常驻主页；删除 root 不销毁页面，只从标题栏
   菜单移除；同名 root 改路径不热更新。
 
 ## 目录结构

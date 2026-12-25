@@ -4,18 +4,16 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 use dmcl_java::JavaDetails;
-use dmcl_mcmeta::layout::absolute;
 
 use super::summary;
-use crate::config::{Config, JavaConfig, same_java_path, unique_java_name};
+use crate::config::{Config, JavaInstallation, normalize_java_input_path};
 
-/// `dacite java add <path> [--name=<name>]`。
+/// `dacite java add <path>`。
 ///
-/// 路径按 GUI 的做法存成绝对路径；配置里只记 java / javaw 所在的目录。省略
-/// `--name` 时按探测结果生成名字，与 `java search` 的命名一致。
-pub(crate) async fn run(path: &Path, name: Option<&str>, config: &mut Config) -> Result<()> {
+/// 路径按 GUI 的做法存成规范化绝对路径；配置里只记 java / javaw 所在的目录。
+pub(crate) async fn run(path: &Path, config: &mut Config) -> Result<()> {
     // 配置存 java/javaw 所在的目录；`add` 同时接受目录和可执行文件。
-    let dir = dmcl_java::java_dir(&absolute(path));
+    let dir = normalize_java_input_path(path);
     let executable = dmcl_java::executable(&dir);
     match std::fs::metadata(&executable) {
         Ok(metadata) if metadata.is_file() => {}
@@ -31,12 +29,11 @@ pub(crate) async fn run(path: &Path, name: Option<&str>, config: &mut Config) ->
         }
     }
 
-    if let Some((existing, _)) = config
-        .javas
-        .iter()
-        .find(|(_, java)| same_java_path(&java.path, &dir))
-    {
-        return Err(anyhow!("该路径已经配置为 Java：{existing}"));
+    if let Some(existing) = config.java.find(&dir) {
+        return Err(anyhow!(
+            "该路径已经配置为 Java：{}",
+            existing.path.display()
+        ));
     }
 
     let details = JavaDetails::probe(executable.clone())
@@ -46,17 +43,13 @@ pub(crate) async fn run(path: &Path, name: Option<&str>, config: &mut Config) ->
         return Err(anyhow!("无法识别 Java 版本：{}", executable.display()));
     }
 
-    let name = match name {
-        Some(name) => name.to_string(),
-        None => unique_java_name(&config.javas, &details),
-    };
-    let java = JavaConfig {
+    let java = JavaInstallation {
         path: dir,
         major: details.option.major,
         arch: details.option.arch,
     };
-    config.add_java(&name, java.clone())?;
+    config.java.add_installation(java.clone())?;
     config.save().await?;
-    println!("已添加 Java：{name} {}", summary(&java));
+    println!("已添加 Java：{} {}", java.path.display(), summary(&java));
     Ok(())
 }

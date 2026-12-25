@@ -40,6 +40,8 @@ pub(super) fn to_u32(value: u64) -> u32 {
 #[derive(Debug)]
 pub(super) struct DownloadDraft {
     download: DownloadConfig,
+    /// 安装器 processor 的 Java 选择；与下载设置共享同一份草稿与防抖写回。
+    installer: JavaChoice,
     /// CurseForge API key 输入框的原始文本；写配置时才去掉首尾空白。
     curseforge_text: String,
     dirty: bool,
@@ -48,10 +50,11 @@ pub(super) struct DownloadDraft {
 }
 
 impl DownloadDraft {
-    pub(super) fn new(download: DownloadConfig) -> Self {
+    pub(super) fn new(download: DownloadConfig, installer: JavaChoice) -> Self {
         let curseforge_text = download.curseforge_api_key.clone().unwrap_or_default();
         Self {
             download,
+            installer,
             curseforge_text,
             dirty: false,
             generation: 0,
@@ -60,6 +63,10 @@ impl DownloadDraft {
 
     pub(super) fn download(&self) -> &DownloadConfig {
         &self.download
+    }
+
+    pub(super) fn installer(&self) -> &JavaChoice {
+        &self.installer
     }
 
     pub(super) fn curseforge_text(&self) -> &str {
@@ -71,7 +78,7 @@ impl DownloadDraft {
     }
 
     /// 从共享配置重新读取；有还没写回的本地改动时保留本地值。
-    pub(super) fn reload(&mut self, download: DownloadConfig) {
+    pub(super) fn reload(&mut self, download: DownloadConfig, installer: JavaChoice) {
         if self.dirty {
             return;
         }
@@ -81,6 +88,7 @@ impl DownloadDraft {
             self.curseforge_text = download.curseforge_api_key.clone().unwrap_or_default();
         }
         self.download = download;
+        self.installer = installer;
     }
 
     fn touch(&mut self) -> u64 {
@@ -189,10 +197,10 @@ impl DownloadDraft {
     }
 
     pub(super) fn set_java(&mut self, java: JavaChoice) -> Option<u64> {
-        if self.download.java == java {
+        if self.installer == java {
             return None;
         }
-        self.download.java = java;
+        self.installer = java;
         Some(self.touch())
     }
 
@@ -214,12 +222,15 @@ impl DownloadDraft {
     }
 
     /// 防抖到点：只接受最新一次改动对应的 generation，并取出要写回的配置。
-    pub(super) fn take_flush_due(&mut self, generation: u64) -> Option<DownloadConfig> {
+    pub(super) fn take_flush_due(
+        &mut self,
+        generation: u64,
+    ) -> Option<(DownloadConfig, JavaChoice)> {
         if !self.dirty || generation != self.generation {
             return None;
         }
         self.dirty = false;
-        Some(self.download.clone())
+        Some((self.download.clone(), self.installer.clone()))
     }
 }
 
@@ -245,7 +256,7 @@ mod tests {
 
     #[test]
     fn draft_dirty_state_is_kept_until_the_latest_generation_flushes() {
-        let mut draft = DownloadDraft::new(DownloadConfig::default());
+        let mut draft = DownloadDraft::new(DownloadConfig::default(), JavaChoice::Auto);
         assert!(!draft.is_dirty());
         assert!(draft.take_flush_due(0).is_none());
 
@@ -258,7 +269,7 @@ mod tests {
         assert!(draft.take_flush_due(first).is_none());
         assert!(draft.is_dirty());
 
-        let flushed = draft.take_flush_due(second).expect("最新一次到点应写回");
+        let (flushed, _) = draft.take_flush_due(second).expect("最新一次到点应写回");
         assert!(flushed.skip_music);
         assert_eq!(flushed.max_retries, 7);
         assert!(!draft.is_dirty());
@@ -267,25 +278,25 @@ mod tests {
 
     #[test]
     fn reload_ignores_shared_config_while_local_edits_are_pending() {
-        let mut draft = DownloadDraft::new(DownloadConfig::default());
+        let mut draft = DownloadDraft::new(DownloadConfig::default(), JavaChoice::Auto);
         let generation = draft.set_skip_music(true).unwrap();
         let external = DownloadConfig {
             max_retries: 42,
             ..DownloadConfig::default()
         };
-        draft.reload(external.clone());
+        draft.reload(external.clone(), JavaChoice::Auto);
         assert!(draft.download().skip_music);
         assert_ne!(draft.download().max_retries, 42);
 
         // 没有未写回改动时从共享配置刷新。
         assert!(draft.take_flush_due(generation).is_some());
-        draft.reload(external);
+        draft.reload(external, JavaChoice::Auto);
         assert_eq!(draft.download().max_retries, 42);
     }
 
     #[test]
     fn curseforge_input_keeps_raw_text_but_saves_trimmed_value() {
-        let mut draft = DownloadDraft::new(DownloadConfig::default());
+        let mut draft = DownloadDraft::new(DownloadConfig::default(), JavaChoice::Auto);
         assert_eq!(draft.curseforge_text(), "");
 
         let generation = draft.set_curseforge_text("  abc  ".to_string()).unwrap();
@@ -304,23 +315,23 @@ mod tests {
 
     #[test]
     fn reload_keeps_raw_curseforge_text_after_own_flush() {
-        let mut draft = DownloadDraft::new(DownloadConfig::default());
+        let mut draft = DownloadDraft::new(DownloadConfig::default(), JavaChoice::Auto);
         let generation = draft.set_curseforge_text("  abc  ".to_string()).unwrap();
-        let saved = draft.take_flush_due(generation).unwrap();
-        draft.reload(saved);
+        let (saved, installer) = draft.take_flush_due(generation).unwrap();
+        draft.reload(saved, installer);
         assert_eq!(draft.curseforge_text(), "  abc  ");
 
         let external = DownloadConfig {
             curseforge_api_key: Some("xyz".to_string()),
             ..DownloadConfig::default()
         };
-        draft.reload(external);
+        draft.reload(external, JavaChoice::Auto);
         assert_eq!(draft.curseforge_text(), "xyz");
     }
 
     #[test]
     fn cache_switches_update_the_draft_without_entering_debounce() {
-        let mut draft = DownloadDraft::new(DownloadConfig::default());
+        let mut draft = DownloadDraft::new(DownloadConfig::default(), JavaChoice::Auto);
         assert!(draft.set_http_cache(false));
         assert!(!draft.set_http_cache(false));
         assert!(draft.set_file_hash_cache(false));
@@ -331,7 +342,7 @@ mod tests {
 
     #[test]
     fn setters_mark_dirty_only_when_the_value_changes() {
-        let mut draft = DownloadDraft::new(DownloadConfig::default());
+        let mut draft = DownloadDraft::new(DownloadConfig::default(), JavaChoice::Auto);
         let mirror = mirror_index(draft.download().mirror);
         let connections = draft.download().max_connections as u32;
         assert!(draft.set_mirror(mirror).is_none());

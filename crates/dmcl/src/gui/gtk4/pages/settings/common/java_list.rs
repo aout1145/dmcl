@@ -12,18 +12,17 @@ use dmcl_mcmeta::layout::absolute;
 use relm4::adw;
 use relm4::prelude::*;
 
-use crate::config::{Config, JavaChoice, JavaConfig};
+use crate::config::{Config, JavaChoice, JavaInstallation, same_java_path};
 
 use super::{
     ChoiceRow, ChoiceRowInit, ChoiceRowMsg, ChoiceRowOut, JavaProbeCache, details_arch_text,
     details_title, java_summary,
 };
 
-/// 一个可选的 Java：配置项、内部名，以及探测到的完整信息。
+/// 一个可选的 Java：配置项与探测到的完整信息。
 #[derive(Debug, Clone)]
 pub(crate) struct JavaEntry {
-    pub name: String,
-    pub java: JavaConfig,
+    pub java: JavaInstallation,
     pub details: Option<JavaDetails>,
 }
 
@@ -64,10 +63,10 @@ impl JavaChoices {
     /// 按全局 Java 表重建选项；`auto_subtitle` 是「自动选择」行下方的小字。
     pub(crate) fn reload(&mut self, config: &Config, auto_subtitle: &str) {
         self.javas = config
-            .javas
+            .java
+            .installations
             .iter()
-            .map(|(name, java)| JavaEntry {
-                name: name.clone(),
+            .map(|java| JavaEntry {
                 java: java.clone(),
                 details: self.cache.get(&java.path),
             })
@@ -260,9 +259,9 @@ fn java_path(entry: &JavaEntry) -> String {
 fn index_for_choice(javas: &[JavaEntry], choice: &JavaChoice) -> u32 {
     match choice {
         JavaChoice::Auto => JAVA_AUTO_INDEX,
-        JavaChoice::Named(name) => javas
+        JavaChoice::Selected(path) => javas
             .iter()
-            .position(|entry| &entry.name == name)
+            .position(|entry| &entry.java.path == path || same_java_path(&entry.java.path, path))
             .map(|index| index as u32 + 1)
             .unwrap_or(JAVA_AUTO_INDEX),
     }
@@ -272,7 +271,7 @@ fn choice_for_index(javas: &[JavaEntry], index: u32) -> JavaChoice {
     index
         .checked_sub(1)
         .and_then(|index| javas.get(index as usize))
-        .map(|entry| JavaChoice::Named(entry.name.clone()))
+        .map(|entry| JavaChoice::Selected(entry.java.path.clone()))
         .unwrap_or(JavaChoice::Auto)
 }
 
@@ -287,8 +286,7 @@ mod tests {
 
     fn java(name: &str, major: u32) -> JavaEntry {
         JavaEntry {
-            name: name.to_string(),
-            java: JavaConfig {
+            java: JavaInstallation {
                 path: PathBuf::from(format!("/jvm/{name}/bin")),
                 major,
                 arch: Arch::X86_64,
@@ -317,14 +315,17 @@ mod tests {
 
         assert_eq!(index_for_choice(&javas, &JavaChoice::Auto), 0);
         assert_eq!(
-            index_for_choice(&javas, &JavaChoice::Named("b".to_string())),
+            index_for_choice(&javas, &JavaChoice::Selected(PathBuf::from("/jvm/b/bin"))),
             2
         );
-        assert_eq!(choice_for_index(&javas, 1), JavaChoice::Named("a".into()));
+        assert_eq!(
+            choice_for_index(&javas, 1),
+            JavaChoice::Selected(PathBuf::from("/jvm/a/bin"))
+        );
         assert_eq!(choice_for_index(&javas, 99), JavaChoice::Auto);
 
         assert_eq!(
-            index_for_choice(&javas, &JavaChoice::Named("missing".to_string())),
+            index_for_choice(&javas, &JavaChoice::Selected(PathBuf::from("/missing"))),
             0
         );
     }

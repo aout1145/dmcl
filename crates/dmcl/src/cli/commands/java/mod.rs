@@ -5,14 +5,9 @@ pub(crate) mod list;
 pub(crate) mod remove;
 pub(crate) mod search;
 
-use crate::config::JavaConfig;
+use crate::config::JavaInstallation;
 
-/// 列表里名称后面的路径与缓存版本：`/path（Java 17 / x86_64）`。
-pub(crate) fn summary(java: &JavaConfig) -> String {
-    format!(
-        "{}（Java {} / {}）",
-        dmcl_java::executable(&java.path).display(),
-        java.major,
-        java.arch.name()
-    )
+/// 列表里版本与架构摘要：`Java 17 / x86_64`。
+pub(crate) fn summary(java: &JavaInstallation) -> String {
+    format!("Java {} / {}", java.major, java.arch.name())
 }

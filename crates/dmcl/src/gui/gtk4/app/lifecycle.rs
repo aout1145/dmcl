@@ -53,7 +53,7 @@ impl AppModel {
 
     pub(super) fn on_config_changed(&mut self, sender: &ComponentSender<Self>) {
         // roots 只增不减：新 root 补建常驻主页，删掉的保留页面；菜单按配置刷新。
-        let roots = self.config.read().roots();
+        let roots = self.config.read().minecraft.roots();
         self.sync_roots(roots, sender);
         for home in &self.homes {
             let _ = home.page.controller.sender().send(HomeMsg::ConfigChanged);

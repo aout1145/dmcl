@@ -7,15 +7,23 @@
 ## 文件布局
 
 ```text
-mod.rs          整份文档读写、格式版本、恢复备份与跨段编排
-account.rs      账户配置段
-download.rs     下载配置段与下载 Options 转换
-gtk4.rs         GTK4 前端界面偏好
-instance.rs     实例 dmcl.json 的 instance 段（分类）与实例配置读写
-java.rs         Java 配置段
-launch.rs       launch 配置段、实例覆盖与启动 Options 转换
-launcher.rs     启动器自身设置（更新渠道与启动检查开关；渠道默认跟随当前构建类型）
-root.rs         Minecraft 根目录配置段
+mod.rs            对外导出与格式版本
+model/
+  mod.rs          Config 与跨段校验
+  account.rs      accounts 数组、稳定记录 id、登录源与钥匙串
+  download.rs     download 段与下载选项映射
+  gtk4.rs         GTK4 前端界面偏好
+  java.rs         java.installations 数组、路径规范化和 Java 选择
+  launch.rs       launch 段与实例类型化覆盖层 LaunchOverrides
+  launcher.rs     启动器自身设置（更新渠道与启动检查开关）
+  minecraft.rs    minecraft.roots 数组、默认标记与根目录操作
+io/
+  mod.rs          全局配置加载、恢复写回与保存
+  recovery.rs     逐段 / 逐字段 / 逐数组条目严格解析
+  file.rs         原子写、权限收紧与备份
+  instance.rs     实例 dmcl.json 读取、恢复、分类与覆盖层写入
+convert.rs        配置到各业务 crate Options 的转换
+warning.rs        ConfigError / ConfigWarning / WarningAction
 ```
 
 ## 设计意图
@@ -23,40 +31,56 @@ root.rs         Minecraft 根目录配置段
 ### 唯一的配置读取层
 
 这一层把配置翻译成各业务 crate 的 `*Options`，启动配置由 `Config::launch_options`
-翻译成启动链 / 游戏参数 / 进程参数三份选项，以及生成参数用的游戏目录。配置的键、默认值与
-用户可见含义在 `config/` 各段定义和根 README 里说明。
+翻译成启动链 / 游戏参数 / 进程参数三份选项，以及生成参数用的游戏目录。
 
-### 全局配置与实例覆盖
+### 全局配置（`format: 2`）
 
-全局配置包含 `format` 与 `launch` / `accounts` / `javas` / `minecraft_roots` /
-`minecraft_root` / `download` / `gtk4` / `launcher`。保存时先写临时文件再改名覆盖；配置按
-字段 / 条目严格解析：坏字段回退默认值、动态表坏条目丢弃，未知字段与未知段忽略，其余配置
-保留。读取发现需要恢复时先把原文件备份成同目录的 `dmcl.json.bak-*`，再把修复后的配置
-写回；无法恢复的问题（读取失败、JSON 语法错误、顶层不是对象、`format` 不合法或高于当前
-版本、缺少 `format`）回退默认值或当前格式后写回。备份失败时不覆盖原文件；问题、备份与
-写回结果汇总成 `ConfigError` 由 CLI 打印到 stderr、GUI 弹窗提示。`format` 用于稳定版大
-版本迁移，nightly 的日常结构变化靠严格解析失败后备份恢复，不为每次提交写迁移。微软凭据
-存在系统钥匙串，配置里只写玩家名与 uuid。
+全局配置包含 `format` 与 `launcher` / `minecraft` / `java` / `accounts` / `launch` /
+`download` / `gtk4`。旧版本配置不做迁移：`format` 不是当前版本时整份重置为默认值，先在
+同目录备份原文件，再把默认配置写回。保存时先写临时文件再改名覆盖。
 
-实例配置位于 `versions/<version_name>/.dmcl/dmcl.json`，带自己的 `format`（缺失时按当前
-版本恢复并产生警告）；`launch` 以全局配置为底逐字段覆盖（坏字段与失效的账户 / Java 选择都
-回退全局值，合法覆盖保留），`instance.category` 记录分类。异步读取实例配置（CLI / GUI 启动、
-实例设置页初始化）时先取得该实例的 `dmcl_game::InstanceLock`，发现恢复需要先备份原文件，再
-写回字段级修复（移除坏字段与未知项、删除未知段、补齐 `format`）；JSON 语法错误、顶层不是
-对象、`format` 不兼容或读取失败时写回只含当前 `format` 的默认实例配置。同步展示读取只在
-内存中解析恢复，不备份、不写回；设置页打开时的异步读取负责修复。实例配置的各类异步写入与
-自动修复都共用同一把实例锁，与同一实例的安装 / 更新 / 启动串行化。写入前校验格式版本，
-无法解析、缺少 `format` 或版本不兼容时拒绝覆盖已有原文件（新建文件写入当前 `format`）。
+解析按字段 / 数组条目严格恢复：坏字段回退默认值，数组里的坏条目丢弃，未知字段与未知段
+忽略并产生警告，其余配置保留。问题、备份与写回结果汇总成 `ConfigError` 由 CLI 打印到
+stderr、GUI 弹窗提示。备份失败时不覆盖原文件。警告只记录 `path + action + reason`，由
+前端拼文案。
 
-### 根目录与 Java 缓存
+跨字段与集合约束在恢复后统一修复：
 
-应用层取用根目录时才把「名字 → 路径」绝对化，读取与整体保存不会改写路径写法。`minecraft_root`
-只决定启动时默认打开哪个根目录，CLI 的 `--root` 只影响本次运行。
+- `minecraft.roots` 为数组，条目是 `name` / `path` / `default`；名称非空且唯一，路径非空，
+  恰好一个条目 `default: true`。没有有效目录时补回默认「官方启动器」目录。取用根目录时
+  才把路径绝对化，读写配置不改写路径写法。
+- `java.installations` 是数组，条目存规范化绝对目录路径、大版本与架构；路径重复时保留
+  第一项。`launch.java` 与 `java.installer` 写 `"autoselect"` 或某个 Java 的路径，指向
+  不存在的路径时回退自动选择；Java 路径编辑会把两个选择里的旧路径同步到新路径。
+- `accounts` 是数组，每项保存账户记录 `id`（`account:<UUIDv7>`）与 Minecraft 档案 `uuid`
+  （均必填非空）以及玩家名；`id` 与 `uuid` 各自唯一。`launch.account` 引用账户记录 `id`。
+  微软账户凭据存在系统钥匙串，按账户记录 `id` 存取；刷新 / 重新登录只更新玩家名与档案
+  `uuid`，账户记录 `id`、默认选择和实例覆盖保持不变。离线账户 UUID 由玩家名按官方离线
+  规则派生。
+- 镜像策略、并发、分块、重试、跳过音乐、CurseForge API key 与两个进程内缓存开关都在
+  `download` 段；安装器 processor 的 Java 选择在 `java.installer`。
 
-`java search` 与首选项里的搜索会扫描本机，按路径去重后把路径 / 大版本 / 架构合并进全局
-`javas`；之后启动只读这份缓存。`javas` 里存的是 java / javaw 可执行文件所在的目录，
-执行时再拼上 `JAVA_EXECUTABLE`（Windows 上是 `javaw.exe`）。搜索时 GUI 会探测现有条目并
-直接删除无法执行或版本不可用的，CLI 需要 `--prune` 才删除，`--dry-run` 只打印将要新增与
-移除的条目。CLI 启动只认配置，不会扫描或下载；GUI 没有可用条目或没有匹配版本时会先扫描
-本机，仍没有则下载 Mojang JRE 并写回配置。安装器 processor 使用的 Java 与启动 Java 分开，
-由 `download.java` 决定。
+### 实例覆盖
+
+实例配置位于 `versions/<version_name>/.dmcl/dmcl.json`，带自己的 `format`（当前为 2，
+缺失时按当前版本恢复并产生警告）。`launch` 用类型化的 `LaunchOverrides` 逐字段覆盖全局
+配置：缺省继承，可空字段写 `null` 表示覆盖为 `None`，合法值直接覆盖；坏字段和失效的
+账户 / Java 选择都回退全局值并告警。`instance.category` 记录分类。
+
+异步读取实例配置（CLI / GUI 启动、实例设置页初始化）时先取得该实例的
+`dmcl_game::InstanceLock`。发现恢复需要时先备份原文件，再写回字段级修复结果（移除坏字段、
+未知字段与未知段，补齐 `format`）；JSON 语法错误、顶层不是对象、`format` 不兼容或读取
+失败时写回只含当前 `format` 的默认实例配置。同步展示读取只在内存中解析恢复，不备份、
+不写回；设置页打开时的异步读取负责修复。实例配置的各类异步写入与自动修复共用同一把实例
+锁，与同一实例的安装 / 更新 / 启动串行化。写入已有文件前校验格式版本，无法解析、缺少
+`format` 或版本不兼容时拒绝覆盖（新建文件写入当前 `format`）。
+
+### Java 缓存与选择
+
+`java search` 与首选项里的搜索会扫描本机，按规范化路径去重后把目录、大版本与架构合并进
+`java.installations`；之后启动只读这份缓存。`java.installations` 里存的是 java / javaw
+可执行文件所在的规范化绝对目录，执行时再拼上 `JAVA_EXECUTABLE`（Windows 上是
+`javaw.exe`）。搜索时 GUI 会探测现有条目并直接删除无法执行或版本不可用的，CLI 需要
+`--prune` 才删除，`--dry-run` 只打印将要新增与移除的条目。CLI 启动只认配置，不会扫描或
+下载；GUI 没有可用条目或没有匹配版本时会先扫描本机，仍没有则下载 Mojang JRE 并写回配置。
+安装器 processor 使用的 Java 由 `java.installer` 决定，与启动 Java 分开。

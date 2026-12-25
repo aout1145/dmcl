@@ -44,7 +44,7 @@ fn real_main() -> anyhow::Result<()> {
         cli::print_config_warnings(error);
     }
     let root_name = match parsed.root.as_deref() {
-        Some(name) => match config.root_path(name) {
+        Some(name) => match config.minecraft.root_path(name) {
             Ok(_) => name.to_string(),
             Err(err) => {
                 if !is_cli && let Some(error) = &error {
@@ -53,7 +53,7 @@ fn real_main() -> anyhow::Result<()> {
                 return Err(anyhow::anyhow!("参数 --root={name} 无效：{err:#}"));
             }
         },
-        None => config.default_root_name()?.to_string(),
+        None => config.minecraft.default_root_name()?.to_string(),
     };
     let loaded = LoadedConfig { config, error };
 
@@ -70,7 +70,7 @@ fn real_main() -> anyhow::Result<()> {
         }
         Some(command) => {
             let mut config = loaded.config;
-            let root_path = config.root_path(&root_name)?;
+            let root_path = config.minecraft.root_path(&root_name)?;
             let runtime = tokio::runtime::Runtime::new()?;
             runtime.block_on(cli::dispatch(command, &mut config, &root_path))
         }

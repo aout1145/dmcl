@@ -112,7 +112,7 @@ impl JavaGroup {
         let Some(required_major) = self.required_major else {
             return "无法确定所需 Java 版本".to_string();
         };
-        let Some(java) = configured_java(required_major, &config.javas) else {
+        let Some(java) = configured_java(required_major, &config.java.installations) else {
             return "配置中没有可用的 Java".to_string();
         };
         let entries: &[JavaEntry] = self.list.javas();

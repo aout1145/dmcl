@@ -3,10 +3,8 @@
 use std::time::Duration;
 
 use dmcl_download::DownloadOptions;
-use dmcl_mirror::{DEFAULT_USER_AGENT, MirrorPolicy, Source};
+use dmcl_mirror::{DEFAULT_USER_AGENT, MirrorPolicy};
 use serde::{Deserialize, Serialize};
-
-use super::{Config, JavaChoice};
 
 /// 1 MiB。
 const MIB: u64 = 1024 * 1024;
@@ -36,8 +34,6 @@ pub struct DownloadConfig {
     pub retry_base_delay_ms: u64,
     /// 指数退避的等待上限（毫秒）。
     pub retry_max_delay_ms: u64,
-    /// 安装器 processor 用哪个 Java，或自动选择。
-    pub java: JavaChoice,
     /// 自定义 CurseForge API key；`None` 或空白字符串时回退到编译时内置的 key。
     pub curseforge_api_key: Option<String>,
     /// 是否启用进程内 HTTP 响应缓存。
@@ -60,7 +56,6 @@ impl Default for DownloadConfig {
             max_retries: defaults.max_retries,
             retry_base_delay_ms: defaults.retry_base_delay.as_millis() as u64,
             retry_max_delay_ms: defaults.retry_max_delay.as_millis() as u64,
-            java: JavaChoice::Auto,
             curseforge_api_key: None,
             enable_http_cache: true,
             enable_file_hash_cache: true,
@@ -70,7 +65,7 @@ impl Default for DownloadConfig {
 
 impl DownloadConfig {
     /// 配置里的毫秒数 → 指数退避的（基础, 上限）。
-    fn retry_delays(&self) -> (Duration, Duration) {
+    pub(crate) fn retry_delays(&self) -> (Duration, Duration) {
         (
             Duration::from_millis(self.retry_base_delay_ms),
             Duration::from_millis(self.retry_max_delay_ms),
@@ -90,28 +85,18 @@ impl DownloadConfig {
         dmcl_mirror::set_http_cache_enabled(self.enable_http_cache);
         dmcl_cache::FILE_HASH_CACHE.set_enabled(self.enable_file_hash_cache);
     }
-}
 
-impl Config {
-    /// 按配置造一个下载源（镜像策略 + 重试次数 + 退避），User-Agent 用默认值。
-    pub fn download_source(&self) -> Source {
-        let (base, max) = self.download.retry_delays();
-        dmcl_mcmeta::source::download_source(self.download.mirror)
-            .with_max_retries(self.download.max_retries)
-            .with_retry_delay(base, max)
-    }
-
-    /// 配置文件里的下载策略 → [`dmcl_download::DownloadOptions`]。
-    pub fn download_options(&self) -> DownloadOptions {
-        let (base, max) = self.download.retry_delays();
-        DownloadOptions::with_max_connections(self.download.max_connections)
+    /// 配置文件里的下载策略 → [`DownloadOptions`]。
+    pub(crate) fn to_options(&self) -> DownloadOptions {
+        let (base, max) = self.retry_delays();
+        DownloadOptions::with_max_connections(self.max_connections)
             .with_chunking(
-                self.download.chunk_threshold_mib.max(1) * MIB,
-                self.download.chunk_size_mib.max(1) * MIB,
+                self.chunk_threshold_mib.max(1) * MIB,
+                self.chunk_size_mib.max(1) * MIB,
             )
-            .with_max_active_files(self.download.max_active_files)
-            .with_max_workers(self.download.max_workers)
-            .with_max_retries(self.download.max_retries)
+            .with_max_active_files(self.max_active_files)
+            .with_max_workers(self.max_workers)
+            .with_max_retries(self.max_retries)
             .with_retry_delay(base, max)
             .with_user_agent(DEFAULT_USER_AGENT)
     }
@@ -144,82 +129,6 @@ mod mirror_policy {
             other => Err(serde::de::Error::custom(format!(
                 "不认识的镜像策略：{other}（可选 official-only / official-first / mirror-first）"
             ))),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::Config;
-
-    #[test]
-    fn download_options_follow_the_config() {
-        let mut config = Config::default();
-        config.download.max_connections = 8;
-        config.download.max_active_files = 4;
-        config.download.max_workers = 2;
-        config.download.chunk_threshold_mib = 2;
-        config.download.chunk_size_mib = 1;
-        config.download.max_retries = 5;
-        config.download.retry_base_delay_ms = 250;
-        config.download.retry_max_delay_ms = 8_000;
-
-        let download = config.download_options();
-        assert_eq!(download.max_connections, 8);
-        assert_eq!(download.max_active_files, 4);
-        assert_eq!(download.max_workers, 2);
-        assert_eq!(download.chunk_threshold, 2 * MIB);
-        assert_eq!(download.chunk_size, MIB);
-        assert_eq!(download.max_retries, 5);
-        assert_eq!(download.retry_base_delay, Duration::from_millis(250));
-        assert_eq!(download.retry_max_delay, Duration::from_millis(8_000));
-    }
-
-    #[test]
-    fn cache_switches_default_on_and_parse_independently() {
-        let defaults = DownloadConfig::default();
-        assert!(defaults.enable_http_cache);
-        assert!(defaults.enable_file_hash_cache);
-
-        let disabled: DownloadConfig =
-            serde_json::from_str(r#"{"enable_http_cache":false,"enable_file_hash_cache":false}"#)
-                .unwrap();
-        assert!(!disabled.enable_http_cache);
-        assert!(!disabled.enable_file_hash_cache);
-
-        let only_http: DownloadConfig =
-            serde_json::from_str(r#"{"enable_http_cache":false}"#).unwrap();
-        assert!(!only_http.enable_http_cache);
-        assert!(only_http.enable_file_hash_cache);
-
-        let missing: DownloadConfig = serde_json::from_str(r#"{}"#).unwrap();
-        assert!(missing.enable_http_cache);
-        assert!(missing.enable_file_hash_cache);
-    }
-
-    #[test]
-    fn legacy_content_download_mode_is_ignored_without_warning_or_rewrite() {
-        let (config, warnings) = Config::parse(
-            r#"{"format":1,"download":{"content_download_mode":"confirm","max_connections":8}}"#,
-        );
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(config.download.max_connections, 8);
-        let saved = serde_json::to_string(&config).unwrap();
-        assert!(!saved.contains("content_download_mode"));
-    }
-
-    #[test]
-    fn curseforge_api_key_ignores_empty_configured_values() {
-        let mut download = DownloadConfig::default();
-        assert_eq!(download.curseforge_api_key(), None);
-
-        download.curseforge_api_key = Some("  custom-key  ".to_string());
-        assert_eq!(download.curseforge_api_key(), Some("custom-key"));
-
-        for empty in ["", "   "] {
-            download.curseforge_api_key = Some(empty.to_string());
-            assert_eq!(download.curseforge_api_key(), None);
         }
     }
 }

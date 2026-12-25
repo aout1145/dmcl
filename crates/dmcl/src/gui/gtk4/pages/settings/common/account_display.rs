@@ -2,10 +2,12 @@
 
 use crate::config::AccountConfig;
 
-/// 账户的玩家名，充当列表里的 ID。
+/// 账户的玩家名，用于列表展示。
 pub(crate) fn account_username(account: &AccountConfig) -> &str {
     match account {
-        AccountConfig::Offline { username } | AccountConfig::Microsoft { username, .. } => username,
+        AccountConfig::Offline { username, .. } | AccountConfig::Microsoft { username, .. } => {
+            username
+        }
     }
 }
 

@@ -27,17 +27,17 @@ fn work_dir() -> PathBuf {
 
 fn config_for(root: PathBuf) -> Config {
     let mut config = Config::default();
-    config.minecraft_roots.insert("test".to_string(), root);
-    config.minecraft_root = "test".to_string();
+    config.minecraft.roots = vec![dmcl::config::MinecraftRoot {
+        name: "test".to_string(),
+        path: root,
+        default: true,
+    }];
     config.download.max_connections = 8;
     config.download.chunk_threshold_mib = 1;
-    config.accounts.insert(
-        "player".to_string(),
-        AccountConfig::Offline {
-            username: "player".to_string(),
-        },
-    );
-    config.launch.account = Some("player".to_string());
+    let account = AccountConfig::offline("player");
+    let id = account.id().to_string();
+    config.accounts.push(account);
+    config.launch.account = Some(id);
     config
 }
 

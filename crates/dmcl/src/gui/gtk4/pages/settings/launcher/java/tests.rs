@@ -5,10 +5,10 @@ use dmcl_mcmeta::layout::absolute;
 use dmcl_mcmeta::os::Arch;
 
 use super::state::{DialogPhase, JavaDialogAction, JavaDialogMode, JavaDialogState};
-use crate::config::JavaConfig;
+use crate::config::{JavaInstallation, normalize_java_path};
 
-fn java(path: &Path, major: u32) -> JavaConfig {
-    JavaConfig {
+fn java(path: &Path, major: u32) -> JavaInstallation {
+    JavaInstallation {
         path: path.to_path_buf(),
         major,
         arch: Arch::X86_64,
@@ -59,10 +59,10 @@ fn edit_uses_cached_result_and_can_save_immediately() {
     let config = java(&dir, 17);
     let cached = details(&file, 17);
     let mut state = JavaDialogState::new(
-        JavaDialogMode::Edit("old".to_string()),
+        JavaDialogMode::Edit(dir.clone()),
         Some(config),
         Some(cached),
-        vec![("old".to_string(), java(&dir, 17))],
+        vec![java(&dir, 17)],
     );
 
     assert_eq!(
@@ -79,8 +79,8 @@ fn edit_uses_cached_result_and_can_save_immediately() {
             java,
             details,
         } => {
-            assert_eq!(original.as_deref(), Some("old"));
-            assert_eq!(java.path, dir);
+            assert_eq!(original.as_deref(), Some(dir.as_path()));
+            assert_eq!(java.path, normalize_java_path(&dir));
             assert_eq!(java.major, 17);
             assert!(details.is_some());
         }
@@ -182,7 +182,7 @@ fn stale_probe_is_discarded_after_switching_to_new_valid_path() {
     assert!(state.can_submit());
     match state.on_submit() {
         JavaDialogAction::Save { java, .. } => {
-            assert_eq!(java.path, dir_b);
+            assert_eq!(java.path, normalize_java_path(&dir_b));
             assert_eq!(java.major, 21);
         }
         other => panic!("expected save, got {other:?}"),
@@ -211,10 +211,10 @@ fn focus_left_only_probes_when_path_is_not_tracked() {
     ));
 
     let mut ready = JavaDialogState::new(
-        JavaDialogMode::Edit("old".to_string()),
+        JavaDialogMode::Edit(dir.clone()),
         Some(java(&dir, 17)),
         Some(details(&file, 17)),
-        vec![("old".to_string(), java(&dir, 17))],
+        vec![java(&dir, 17)],
     );
     assert!(matches!(ready.on_focus_left(), JavaDialogAction::None));
     cleanup(&dir);
@@ -233,7 +233,7 @@ fn in_flight_probe_is_reused_and_auto_saves_only_once() {
     assert!(matches!(state.on_submit(), JavaDialogAction::None));
     let action = state.on_probe_finished(generation, Ok(details(&file, 17)));
     match action {
-        JavaDialogAction::Save { java, .. } => assert_eq!(java.path, dir),
+        JavaDialogAction::Save { java, .. } => assert_eq!(java.path, normalize_java_path(&dir)),
         other => panic!("expected save, got {other:?}"),
     }
 
@@ -320,9 +320,9 @@ fn rejects_missing_files_and_directories() {
 #[test]
 fn rejects_paths_used_by_another_java() {
     let (dir, file) = java_file("duplicate");
-    let existing = vec![("old".to_string(), java(&dir, 17))];
+    let existing = vec![java(&dir, 17)];
     let state = JavaDialogState::new(
-        JavaDialogMode::Edit("old".to_string()),
+        JavaDialogMode::Edit(dir.clone()),
         Some(java(&dir, 17)),
         None,
         existing,
@@ -330,12 +330,7 @@ fn rejects_paths_used_by_another_java() {
     // 编辑同名条目时，自己的路径不算冲突。
     assert!(state.can_submit());
 
-    let mut add_state = JavaDialogState::new(
-        JavaDialogMode::Add,
-        None,
-        None,
-        vec![("a".to_string(), java(&dir, 17))],
-    );
+    let mut add_state = JavaDialogState::new(JavaDialogMode::Add, None, None, vec![java(&dir, 17)]);
     let action = add_state.on_path_changed(file.display().to_string());
     assert!(matches!(action, JavaDialogAction::None));
     assert!(add_state.error().unwrap().contains("另一个 Java"));
@@ -371,7 +366,7 @@ fn missing_file_cannot_be_saved_even_with_stale_detected() {
     let cached = details(&file, 17);
     std::fs::remove_file(&file).unwrap();
     let state = JavaDialogState::new(
-        JavaDialogMode::Edit("old".to_string()),
+        JavaDialogMode::Edit(dir.clone()),
         Some(config),
         Some(cached),
         Vec::new(),

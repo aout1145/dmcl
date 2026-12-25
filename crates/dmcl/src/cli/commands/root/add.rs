@@ -25,7 +25,7 @@ pub(crate) async fn run(path: &Path, name: Option<&str>, config: &mut Config) ->
         Some(name) => name.to_string(),
         None => infer_name(path)?,
     };
-    config.add_minecraft_root(&name, path.to_path_buf())?;
+    config.minecraft.add_root(&name, path.to_path_buf())?;
     config.save().await?;
     println!("已添加目录：{name}（{}）", path.display());
     Ok(())

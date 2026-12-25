@@ -7,15 +7,19 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use crate::config::{JavaChoice, JavaConfigs, LaunchConfig};
+use crate::config::{JavaChoice, JavaInstallations, LaunchConfig, same_java_path};
 use crate::gui::gtk4::pages::settings::common::collapse_expander;
 
 use super::state::{group_subtitle, option_selected};
 
 /// 当前 Java 选择对应的架构：指定 Java 用配置里的架构，自动选择时用平台架构。
-pub(super) fn java_arch(launch: &LaunchConfig, javas: &JavaConfigs) -> Option<Arch> {
+pub(super) fn java_arch(launch: &LaunchConfig, installations: &JavaInstallations) -> Option<Arch> {
     match &launch.java {
-        JavaChoice::Named(name) => javas.get(name).map(|java| java.arch).or_else(Arch::current),
+        JavaChoice::Selected(path) => installations
+            .iter()
+            .find(|java| &java.path == path || same_java_path(&java.path, path))
+            .map(|java| java.arch)
+            .or_else(Arch::current),
         JavaChoice::Auto => Arch::current(),
     }
 }

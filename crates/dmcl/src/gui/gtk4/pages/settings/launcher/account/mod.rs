@@ -11,7 +11,7 @@ use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::prelude::*;
 
-use crate::config::{AccountConfig, Config, KeyringTokenStore, unique_account_name};
+use crate::config::{AccountConfig, Config, KeyringTokenStore};
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::settings::common::account_username;
 use crate::gui::gtk4::widgets::account_login::{LoginMsg, LoginPurpose, MicrosoftLogin};
@@ -59,11 +59,12 @@ pub(crate) enum AccountCmd {
         result: Result<Account, RefreshError>,
     },
     CredentialSaved {
-        key: String,
+        /// 重新登录时被更新的旧账户 id；新增账户为 `None`。
+        old_id: Option<String>,
+        /// 新增账户时生成的账户记录 id。
+        id: String,
         username: String,
         uuid: String,
-        /// true 表示覆盖已有账户的配置，false 表示新增账户。
-        replacing: bool,
         error: Option<String>,
     },
     KeyringCleanupDone(Option<String>),
@@ -78,7 +79,7 @@ pub(crate) struct AccountPage {
     accounts: FactoryVecDeque<AccountRow>,
     /// 微软设备代码登录窗口与后台任务。
     login: MicrosoftLogin,
-    /// 正在强制刷新的账户键；刷新中的行刷新按钮置灰。
+    /// 正在强制刷新的账户记录 id；刷新中的行刷新按钮置灰。
     refreshing: HashSet<String>,
     /// 当前打开的添加离线账户对话框；同一时间只允许一个。
     dialog: Option<Controller<OfflineDialog>>,
@@ -140,13 +141,8 @@ impl Component for AccountPage {
             AccountMsg::ConfigChanged => self.reload(),
             AccountMsg::AddOffline => self.open_offline_dialog(&sender),
             AccountMsg::SaveOffline(username) => {
-                let name = {
-                    let config = self.config.read();
-                    unique_account_name(&config.accounts, &username)
-                };
-                self.update_config(move |config| {
-                    config.add_account(&name, AccountConfig::Offline { username })
-                });
+                let account = AccountConfig::offline(username);
+                self.update_config(move |config| config.add_account(account));
                 self.reload();
             }
             AccountMsg::DialogClosed => self.dialog = None,
@@ -166,7 +162,7 @@ impl Component for AccountPage {
                 self.reload();
             }
             AccountMsg::Remove(key) => {
-                let account = self.config.read().accounts.get(&key).cloned();
+                let account = self.config.read().account(&key).cloned();
                 let Some(account) = account else {
                     return;
                 };
@@ -178,7 +174,7 @@ impl Component for AccountPage {
             }
             AccountMsg::RefreshAccount(key) => self.start_account_refresh(key, &sender),
             AccountMsg::RemoveConfirmed(key) => {
-                let account = self.config.read().accounts.get(&key).cloned();
+                let account = self.config.read().account(&key).cloned();
                 let Some(account) = account else {
                     return;
                 };
@@ -209,12 +205,12 @@ impl Component for AccountPage {
                 self.finish_account_refresh(&key, result, &sender)
             }
             AccountCmd::CredentialSaved {
-                key,
+                old_id,
+                id,
                 username,
                 uuid,
-                replacing,
                 error,
-            } => self.handle_credential_saved(key, username, uuid, replacing, error),
+            } => self.handle_credential_saved(old_id, id, username, uuid, error),
             AccountCmd::KeyringCleanupDone(Some(error)) => {
                 self.toast(&format!("已删除账户，但清理系统钥匙串凭据失败：{error}"));
             }
@@ -226,23 +222,19 @@ impl Component for AccountPage {
 impl AccountPage {
     /// 按共享配置重建行；操作行固定在最后。
     fn reload(&mut self) {
-        let (accounts, default): (Vec<(String, AccountConfig)>, Option<String>) = {
+        let (accounts, default): (Vec<AccountConfig>, Option<String>) = {
             let config = self.config.read();
-            let accounts = config
-                .accounts
-                .iter()
-                .map(|(name, account)| (name.clone(), account.clone()))
-                .collect();
-            (accounts, config.launch.account.clone())
+            (config.accounts.clone(), config.launch.account.clone())
         };
 
         let rows: Vec<AccountRowInit> = accounts
             .into_iter()
-            .map(|(name, account)| {
-                let is_default = default.as_deref() == Some(name.as_str());
-                let refreshing = self.refreshing.contains(&name);
+            .map(|account| {
+                let uuid = account.id().to_string();
+                let is_default = default.as_deref() == Some(uuid.as_str());
+                let refreshing = self.refreshing.contains(&uuid);
                 AccountRowInit::Account {
-                    key: name,
+                    key: uuid,
                     account,
                     is_default,
                     refreshing,
@@ -336,29 +328,26 @@ impl AccountPage {
         purpose: LoginPurpose,
         sender: &ComponentSender<Self>,
     ) {
-        let replacing = matches!(&purpose, LoginPurpose::Relogin(_));
-        let key = match purpose {
-            LoginPurpose::Relogin(key) => key,
-            LoginPurpose::Add => {
-                let config = self.config.read();
-                unique_account_name(&config.accounts, &login.account.username)
-            }
+        let old_id = match purpose {
+            LoginPurpose::Relogin(id) => Some(id),
+            LoginPurpose::Add => None,
         };
+        let id = old_id.clone().unwrap_or_else(AccountConfig::new_id);
         let username = login.account.username;
         let uuid = login.account.uuid;
         let credential = login.credential;
 
         sender.oneshot_command(async move {
-            let error = KeyringTokenStore::new(&key)
+            let error = KeyringTokenStore::new(&id)
                 .save(&credential)
                 .await
                 .err()
                 .map(|err| format!("{err:#}"));
             AccountCmd::CredentialSaved {
-                key,
+                old_id,
+                id,
                 username,
                 uuid,
-                replacing,
                 error,
             }
         });
@@ -366,10 +355,10 @@ impl AccountPage {
 
     fn handle_credential_saved(
         &mut self,
-        key: String,
+        old_id: Option<String>,
+        id: String,
         username: String,
         uuid: String,
-        replacing: bool,
         error: Option<String>,
     ) {
         if let Some(error) = error {
@@ -377,24 +366,15 @@ impl AccountPage {
             return;
         }
         let name = username.clone();
-        if replacing {
+        if let Some(old_id) = old_id {
             self.update_config(move |config| {
-                let Some(AccountConfig::Microsoft {
-                    username: saved_name,
-                    uuid: saved_uuid,
-                }) = config.accounts.get_mut(&key)
-                else {
-                    return Err(anyhow::anyhow!("账户「{key}」已不存在"));
-                };
-                *saved_name = username;
-                *saved_uuid = uuid;
-                Ok(())
+                config.update_microsoft_account(&old_id, username, uuid)
             });
             self.reload();
             self.toast(&format!("已重新登录 Microsoft 账户：{name}"));
         } else {
             self.update_config(move |config| {
-                config.add_account(&key, AccountConfig::Microsoft { username, uuid })
+                config.add_account(AccountConfig::Microsoft { id, username, uuid })
             });
             self.reload();
             self.toast(&format!("已添加 Microsoft 账户：{name}"));
@@ -406,7 +386,7 @@ impl AccountPage {
         if self.refreshing.contains(&key) {
             return;
         }
-        let account = self.config.read().accounts.get(&key).cloned();
+        let account = self.config.read().account(&key).cloned();
         let Some(account @ AccountConfig::Microsoft { .. }) = account else {
             return;
         };
@@ -414,7 +394,7 @@ impl AccountPage {
         self.refreshing.insert(key.clone());
         self.set_row_refreshing(&key, true);
 
-        let source = account.source(&key);
+        let source = account.source();
         sender.oneshot_command(async move {
             let result = source.force_refresh().await.map_err(|err| {
                 if requires_login(&err) {
@@ -435,7 +415,7 @@ impl AccountPage {
     ) {
         self.refreshing.remove(key);
         self.set_row_refreshing(key, false);
-        let account = self.config.read().accounts.get(key).cloned();
+        let account = self.config.read().account(key).cloned();
         let Some(account) = account else {
             return;
         };
@@ -445,18 +425,9 @@ impl AccountPage {
                 let display_name = account.username.clone();
                 let username = account.username;
                 let uuid = account.uuid;
-                let key = key.to_string();
+                let old_uuid = key.to_string();
                 self.update_config(move |config| {
-                    let Some(AccountConfig::Microsoft {
-                        username: saved_name,
-                        uuid: saved_uuid,
-                    }) = config.accounts.get_mut(&key)
-                    else {
-                        return Err(anyhow::anyhow!("账户「{key}」已不存在"));
-                    };
-                    *saved_name = username;
-                    *saved_uuid = uuid;
-                    Ok(())
+                    config.update_microsoft_account(&old_uuid, username, uuid)
                 });
                 self.reload();
                 self.toast(&format!("已刷新 Microsoft 账户：{display_name}"));

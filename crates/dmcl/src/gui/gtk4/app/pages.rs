@@ -22,7 +22,14 @@ impl AppModel {
     pub(super) fn open_setup_root(&mut self, sender: &ComponentSender<Self>) {
         let (default_root, roots) = {
             let config = self.config.read();
-            (config.minecraft_root.clone(), config.roots())
+            (
+                config
+                    .minecraft
+                    .default_root_name()
+                    .unwrap_or_default()
+                    .to_string(),
+                config.minecraft.roots(),
+            )
         };
         // 向导里可能刚新增了目录；先把主页补建出来，再打开标签。
         self.sync_roots(roots, sender);
@@ -46,7 +53,7 @@ impl AppModel {
         categories: Vec<String>,
         sender: &ComponentSender<Self>,
     ) {
-        let root_path = match self.config.read().root_path(root_name) {
+        let root_path = match self.config.read().minecraft.root_path(root_name) {
             Ok(path) => path,
             Err(err) => {
                 self.shell
@@ -75,7 +82,7 @@ impl AppModel {
             self.page_host.view.set_selected_page(&entry.tab);
             return;
         }
-        let root_path = match self.config.read().root_path(root_name) {
+        let root_path = match self.config.read().minecraft.root_path(root_name) {
             Ok(path) => path,
             Err(err) => {
                 self.shell

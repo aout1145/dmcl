@@ -79,7 +79,7 @@ impl GameOptionsPage {
 
     pub(super) fn memory_manual_values(&self) -> (u32, u32) {
         let config = self.config.read();
-        let arch = memory::java_arch(&self.form.launch, &config.javas);
+        let arch = memory::java_arch(&self.form.launch, &config.java.installations);
         memory::manual_values(&self.form.launch, arch)
     }
 
@@ -360,8 +360,8 @@ pub(super) fn memory_sync(form: &FormState, config: &ConfigRef) -> MemorySync {
     let (launch_arch, global_arch) = {
         let config = config.read();
         (
-            memory::java_arch(&form.launch, &config.javas),
-            memory::java_arch(&form.global, &config.javas),
+            memory::java_arch(&form.launch, &config.java.installations),
+            memory::java_arch(&form.global, &config.java.installations),
         )
     };
     MemorySync {
