@@ -3,6 +3,7 @@
 //! 任务按钮、根目录菜单和主菜单里的设置入口通过 [`HeaderOut`] 交给 root；点击「关于」打开
 //! [`about`] 里的对话框。主菜单行带 GTK 助记符，应用级加速键由根组件注册。
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -19,12 +20,17 @@ use root_row::{RootRow, RootRowMsg, RootRowOut};
 
 /// 标题栏的样式补丁（全局 CSS）：
 /// * 收紧标签栏竖向内边距，让标题栏保持 libadwaita 正常的 47px 高度；
-/// * 任务按钮的角标：用主题 accent 色的圆形小标签；
+/// * 任务按钮的角标：用主题 accent 色的圆形小标签；新任务开始时播放弹跳动画。
+///   两条 keyframes 内容相同、名字不同，靠切换 class 触发重播；
 /// * 根目录行左右留一点内边距。
 pub(crate) const CSS: &str = "\
 headerbar.dmcl-header tabbar tabbox { padding-top: 0; padding-bottom: 0; }
 headerbar.dmcl-header tabbar .box { padding: 0; }
+@keyframes dmcl-task-badge-pop-a { 0% { transform: scale(0.55); opacity: 0.55; } 55% { transform: scale(1.25); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
+@keyframes dmcl-task-badge-pop-b { 0% { transform: scale(0.55); opacity: 0.55; } 55% { transform: scale(1.25); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
 headerbar.dmcl-header .dmcl-task-badge { min-width: 16px; min-height: 16px; padding: 0 3px; border-radius: 9999px; background-color: var(--accent-bg-color); color: var(--accent-fg-color); font-size: 0.72em; font-weight: 700; }
+headerbar.dmcl-header .dmcl-task-badge-pop-a { animation: dmcl-task-badge-pop-a 340ms ease-out; }
+headerbar.dmcl-header .dmcl-task-badge-pop-b { animation: dmcl-task-badge-pop-b 340ms ease-out; }
 .dmcl-root-row { padding-left: 4px; padding-right: 4px; }";
 
 /// 标题栏发给 root 的消息：需要页面宿主 / 任务对话框配合的动作。
@@ -52,6 +58,10 @@ pub(crate) enum HeaderMsg {
 pub(crate) struct Header {
     /// 当前运行中的任务数（任务按钮角标）。
     running: usize,
+    /// 新任务开始时的角标动画序号；`post_view` 据此切换动画 class。
+    badge_pulses: u64,
+    /// 已经播放过的角标动画序号，供 `post_view` 判断是否有新动画。
+    badge_pulses_rendered: Cell<u64>,
     /// 根目录菜单里的行。
     roots: FactoryVecDeque<RootRow>,
     /// 菜单行当前对应的配置内容；配置变化时用来判断要不要重建。
@@ -138,6 +148,7 @@ impl SimpleComponent for Header {
                         },
                     },
 
+                    #[name(task_badge)]
                     add_overlay = &gtk::Label {
                         add_css_class: "dmcl-task-badge",
                         set_halign: gtk::Align::End,
@@ -191,6 +202,8 @@ impl SimpleComponent for Header {
         let roots_widget = root_rows.widget().clone();
         let model = Header {
             running: 0,
+            badge_pulses: 0,
+            badge_pulses_rendered: Cell::new(0),
             roots: root_rows,
             configured_roots: roots,
             open_roots: BTreeSet::new(),
@@ -211,7 +224,12 @@ impl SimpleComponent for Header {
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
         match message {
-            HeaderMsg::SetRunningCount(running) => self.running = running,
+            HeaderMsg::SetRunningCount(running) => {
+                if running > self.running {
+                    self.badge_pulses += 1;
+                }
+                self.running = running;
+            }
             HeaderMsg::SetOpenHomes(open) => {
                 self.open_roots = open.into_iter().collect();
                 self.sync_root_rows();
@@ -231,6 +249,21 @@ impl SimpleComponent for Header {
                 let _ = sender.output(HeaderOut::Home(name));
             }
         }
+    }
+
+    /// 新任务开始：切换角标的动画 class 来重播弹跳。
+    fn post_view() {
+        let pulses = model.badge_pulses;
+        if model.badge_pulses_rendered.replace(pulses) == pulses {
+            return;
+        }
+        let (add, remove) = if pulses % 2 == 1 {
+            ("dmcl-task-badge-pop-a", "dmcl-task-badge-pop-b")
+        } else {
+            ("dmcl-task-badge-pop-b", "dmcl-task-badge-pop-a")
+        };
+        widgets.task_badge.remove_css_class(remove);
+        widgets.task_badge.add_css_class(add);
     }
 }
 
