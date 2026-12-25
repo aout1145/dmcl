@@ -26,6 +26,8 @@ pub(crate) const CSS: &str = "\
 pub(crate) fn show(parent: &impl IsA<gtk::Window>, error: &ConfigError) {
     let body = recovery_summary(error);
     let dialog = adw::AlertDialog::new(Some("读取配置文件时发现问题"), Some(&body));
+    dialog.set_heading_use_markup(false);
+    dialog.set_body_use_markup(false);
     dialog.add_response("ok", "确定");
     dialog.set_default_response(Some("ok"));
     dialog.set_close_response("ok");

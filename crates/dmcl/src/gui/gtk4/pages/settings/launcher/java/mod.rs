@@ -584,6 +584,7 @@ fn confirm_remove_invalid(paths: Vec<PathBuf>, input: relm4::Sender<JavaMsg>) {
 fn confirm_remove(path: PathBuf, title: String, input: relm4::Sender<JavaMsg>) {
     let title = format!("删除「{title}」？");
     let dialog = adw::AlertDialog::new(Some(&title), None);
+    dialog.set_heading_use_markup(false);
     dialog.add_response("cancel", "取消");
     dialog.add_response("delete", "删除");
     dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);

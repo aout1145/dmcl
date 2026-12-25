@@ -54,8 +54,9 @@
   class 带 `dmcl-` 命名空间。各模块自带 CSS，由 `run` 统一挂上。
 - **纯文本**：用户输入、文件路径和外部元数据一律按纯文本显示。`AdwActionRow` /
   `AdwExpanderRow` 的 `use-markup` 默认为开，动态 title / subtitle 必须设
-  `set_use_markup(false)`；`AdwStatusPage` 的 description 始终按 Pango 标记解析，动态内容
-  要先 `markup_escape_text`。
+  `set_use_markup(false)`；`AdwAlertDialog` 的标题和正文默认也按 Pango 标记解析，动态 heading /
+  body 必须设 `heading_use_markup(false)` / `body_use_markup(false)`；`AdwStatusPage` 的
+  description 始终按 Pango 标记解析，动态内容要先 `markup_escape_text`。
 - 文案写中文，控件 / 字段名用英文。对话框边距使用 `set_dialog_bottom_margins` /
   `set_dialog_scroll_margins` 或 `dialog_content`，不手写 margin 常量。
 
@@ -103,7 +104,7 @@ View（从模型声明式渲染）**。
   `update_cmd` 的签名带 `root: &Self::Root`。宏在 `update` / `update_cmd` 之后自动刷新视图。
 - 后台任务通过组件命令启动并回传到 `CommandOutput`，在 `update_cmd` 中处理：
 
-  ```rust
+  ```rust,ignore
   #[derive(Debug)]
   enum JavaDialogCmd {
       ProbeFinished {
@@ -165,7 +166,7 @@ View（从模型声明式渲染）**。
   `gtk::FileDialog::open_future` 返回非 `Send` 且依赖 GLib 主上下文的 future，不在 tokio
   命令里 await 它：
 
-  ```rust
+  ```rust,ignore
   let input = sender.input_sender().clone();
   dialog.open(parent.as_ref(), None::<&gio::Cancellable>, move |result| {
       let _ = input.send(JavaDialogMsg::PathPicked(/* ... */));
@@ -182,7 +183,7 @@ View（从模型声明式渲染）**。
 - 父组件把子组件存成 `Controller<Child>`，用 `.forward(sender.input_sender(), |out| ...)`
   把 Output 映射成父组件的 Input：
 
-  ```rust
+  ```rust,ignore
   let dialog = JavaDialog::builder()
       .launch(JavaDialogInit { /* ... */ })
       .forward(sender.input_sender(), |msg| JavaPageMsg::DialogOut(msg));
@@ -212,7 +213,7 @@ View（从模型声明式渲染）**。
 - 可变的控件属性写在 `view!` 里并加 `#[watch]`；仅在条件成立时赋值用
   `#[track = "布尔表达式"]`：
 
-  ```rust
+  ```rust,ignore
   gtk::Label {
       #[watch]
       set_label: &model.summary,
@@ -237,7 +238,7 @@ View（从模型声明式渲染）**。
 - `view!` 支持条件 `if` / `match model.some_enum`。在 `match` 分支里解构枚举并引用解构出的
   变量时，使用该变量的属性带 `#[watch]`（或 `#[track = "..."]`）：
 
-  ```rust
+  ```rust,ignore
   gtk::Label {
       #[watch]
       set_label: msg,
@@ -266,7 +267,7 @@ View（从模型声明式渲染）**。
   `#[block_signal(handler)]`；数字框、下拉框、开关和 CheckButton 同理。不使用 `Cell<bool>`
   之类的同步标志屏蔽信号，也不为局部改动引入 `relm4::binding` 风格：
 
-  ```rust
+  ```rust,ignore
   #[name(path_row)]
   add = &adw::EntryRow {
       set_title: "可执行文件",
@@ -297,7 +298,7 @@ View（从模型声明式渲染）**。
   `on_probe_finished(&mut self, generation, result) -> DialogAction`、
   `on_submit(&mut self) -> DialogAction`；返回的动作只描述副作用：
 
-  ```rust
+  ```rust,ignore
   enum DialogAction {
       None,
       StartProbe { generation: u64, path: PathBuf },
@@ -329,7 +330,7 @@ View（从模型声明式渲染）**。
   打开时的数据快照 / 依赖。
 - 关闭 / 响应信号只发送 Input 消息：
 
-  ```rust
+  ```rust,ignore
   adw::Dialog {
       connect_closed[sender] => move |_| {
           sender.input(JavaDialogMsg::Closed);

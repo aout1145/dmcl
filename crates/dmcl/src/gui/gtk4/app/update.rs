@@ -137,6 +137,7 @@ pub(crate) fn show_dialog(
     };
     let body = format!("新版本：{}", info.version);
     let dialog = adw::AlertDialog::new(Some(heading), Some(&body));
+    dialog.set_body_use_markup(false);
     // 默认在中窄宽度下会把响应按钮纵向堆叠；更新提示只有两个按钮，保持横向更紧凑。
     dialog.set_prefer_wide_layout(true);
     let disable_check = allow_disable.then(|| {

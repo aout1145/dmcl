@@ -479,6 +479,7 @@ fn wrap_login(message: LoginMsg) -> AccountMsg {
 fn confirm_remove(key: String, username: &str, input: relm4::Sender<AccountMsg>) {
     let title = format!("删除账户「{username}」？");
     let dialog = adw::AlertDialog::new(Some(&title), None);
+    dialog.set_heading_use_markup(false);
     dialog.add_response("cancel", "取消");
     dialog.add_response("delete", "删除");
     dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);

@@ -293,6 +293,8 @@ impl DirectoryPage {
 fn confirm_remove(name: &str, input: relm4::Sender<DirectoryMsg>) {
     let title = format!("删除「{name}」？");
     let dialog = adw::AlertDialog::new(Some(&title), Some("删除将在下次打开启动器时完全生效。"));
+    dialog.set_heading_use_markup(false);
+    dialog.set_body_use_markup(false);
     dialog.add_response("cancel", "取消");
     dialog.add_response("delete", "删除");
     dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);

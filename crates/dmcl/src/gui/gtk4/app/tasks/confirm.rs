@@ -16,6 +16,8 @@ pub(crate) fn ask(
     decision: WarningDecision,
 ) {
     let dialog = adw::AlertDialog::new(Some(title), Some(message));
+    dialog.set_heading_use_markup(false);
+    dialog.set_body_use_markup(false);
     dialog.add_response("abort", "中止");
     dialog.add_response("continue", "继续");
     dialog.set_response_appearance("abort", adw::ResponseAppearance::Destructive);
