@@ -468,8 +468,7 @@ enum SectionState {
 impl SectionState {
     fn status_text(&self) -> String {
         match self {
-            Self::Idle | Self::Loaded => String::new(),
-            Self::Loading => "正在加载版本…".to_string(),
+            Self::Idle | Self::Loading | Self::Loaded => String::new(),
             Self::Empty => "没有可用版本".to_string(),
             Self::Failed(err) => format!("加载失败：{err}"),
         }
@@ -522,10 +521,24 @@ impl FactoryComponent for VersionSection {
                 }
             },
 
-            add_suffix = &adw::Spinner {
+            add_row = &gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 8,
+                set_halign: gtk::Align::Center,
                 set_valign: gtk::Align::Center,
+                set_margin_top: 12,
+                set_margin_bottom: 12,
                 #[watch]
                 set_visible: self.state.is_loading(),
+
+                adw::Spinner {
+                    set_valign: gtk::Align::Center,
+                },
+
+                gtk::Label {
+                    set_label: "载入版本列表…",
+                    add_css_class: "dim-label",
+                },
             },
         }
     }
