@@ -89,6 +89,14 @@ impl From<Loader> for LoaderTag {
 pub(crate) trait Provider: Send + Sync {
     async fn search(&self, query: &SearchQuery) -> Result<SearchPage>;
     async fn projects(&self, ids: &[String]) -> Result<Vec<ProjectSummary>>;
+    /// 按平台项目 slug 查项目摘要；平台不支持或不存在时返回 `None`。
+    async fn project_by_slug(
+        &self,
+        _slug: &str,
+        _kind: ContentType,
+    ) -> Result<Option<ProjectSummary>> {
+        Ok(None)
+    }
     /// 平台支持用于筛选的类别、加载器和排序项。
     async fn options(&self, kind: ContentType) -> Result<ProviderOptions>;
     /// 项目支持的 Minecraft 游戏版本列表，用于详情页先展示折叠分组、展开时再取具体版本。
@@ -204,6 +212,16 @@ impl Providers {
     /// 在单个内容源内搜索。
     pub async fn search(&self, provider: ProviderId, query: &SearchQuery) -> Result<SearchPage> {
         self.provider(provider)?.search(query).await
+    }
+
+    /// 按 slug 查单个内容源下的项目摘要。
+    pub async fn project_by_slug(
+        &self,
+        provider: ProviderId,
+        slug: &str,
+        kind: ContentType,
+    ) -> Result<Option<ProjectSummary>> {
+        self.provider(provider)?.project_by_slug(slug, kind).await
     }
 
     /// 取单个内容源在指定内容类型下的筛选选项。

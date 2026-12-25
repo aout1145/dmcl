@@ -277,6 +277,22 @@ impl Provider for Modrinth {
         })
     }
 
+    async fn project_by_slug(
+        &self,
+        slug: &str,
+        kind: ContentType,
+    ) -> Result<Option<ProjectSummary>> {
+        if non_empty_slug(slug).is_none() {
+            return Ok(None);
+        }
+        let url = format!("{BASE}/project/{}", encode_component(slug.trim()));
+        let project: WireProject = self
+            .source
+            .fetch_json_with(&url, &RequestOptions::default())
+            .await?;
+        Ok(project.to_summary().filter(|summary| summary.kind == kind))
+    }
+
     async fn projects(&self, ids: &[String]) -> Result<Vec<ProjectSummary>> {
         if ids.is_empty() {
             return Ok(Vec::new());
@@ -452,6 +468,11 @@ fn page_url(kind: ContentType, slug: &str) -> String {
     format!("https://modrinth.com/{}/{slug}", project_type(kind))
 }
 
+fn non_empty_slug(slug: &str) -> Option<&str> {
+    let slug = slug.trim();
+    (!slug.is_empty()).then_some(slug)
+}
+
 fn sort_index(sort: &str) -> Result<&'static str> {
     match sort {
         "" | "relevance" => Ok("relevance"),
@@ -575,11 +596,12 @@ struct WireHit {
 impl WireHit {
     fn to_summary(&self) -> Option<ProjectSummary> {
         let kind = content_type(&self.project_type)?;
-        let page_url = page_url(kind, &self.slug);
+        let slug = non_empty_slug(&self.slug)?;
+        let page_url = page_url(kind, slug);
         let (categories, loaders) = split_tags(&self.categories);
         Some(ProjectSummary {
             project: ProjectRef::new(ProviderId::Modrinth, self.project_id.clone()),
-            slug: self.slug.clone(),
+            slug: slug.to_string(),
             page_url,
             name: self.title.clone(),
             description: self.description.clone(),
@@ -615,7 +637,8 @@ struct WireProject {
 impl WireProject {
     fn to_summary(&self) -> Option<ProjectSummary> {
         let kind = content_type(&self.project_type)?;
-        let page_url = page_url(kind, &self.slug);
+        let slug = non_empty_slug(&self.slug)?;
+        let page_url = page_url(kind, slug);
         let categories = dedup(
             self.categories
                 .iter()
@@ -628,7 +651,7 @@ impl WireProject {
         let loaders = dedup(self.loaders.iter().map(|tag| loader_tag(tag)).collect());
         Some(ProjectSummary {
             project: ProjectRef::new(ProviderId::Modrinth, self.id.clone()),
-            slug: self.slug.clone(),
+            slug: slug.to_string(),
             page_url,
             name: self.title.clone(),
             description: self.description.clone(),
@@ -769,6 +792,20 @@ mod tests {
                 size: 10,
             }],
         }
+    }
+
+    #[test]
+    fn summaries_require_a_non_empty_slug() {
+        let hit: WireHit = serde_json::from_str(
+            r#"{"project_id":"p","slug":"   ","title":"T","project_type":"mod"}"#,
+        )
+        .unwrap();
+        assert!(hit.to_summary().is_none());
+        let hit: WireHit = serde_json::from_str(
+            r#"{"project_id":"p","slug":" sodium ","title":"T","project_type":"mod"}"#,
+        )
+        .unwrap();
+        assert_eq!(hit.to_summary().unwrap().slug, "sodium");
     }
 
     #[tokio::test]

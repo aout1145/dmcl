@@ -107,7 +107,7 @@ dmcl ───────────► 全部
 | `dmcl-account`  | `RefreshTokenStore`（凭据存取）、`DeviceCodePresenter`（登录提示展示）                |
 | `dmcl-launch`   | `LaunchChainOptions`（账户登录源、`VersionRef`、`JavaResolver`、JVM 兼容性、文件完整性、内存偏好）、`GameLaunchOptions`、`ProcessOptions`、`GameFilesOptions` |
 | `dmcl-crash-analysis` | 日志文本、`Exit`（退出码 / 信号）                                                 |
-| `dmcl-content`  | 内容目录、`Providers`、`ProviderId` / `ProjectRef`、`ContentContext` / `Resolver`、已选版本与可选依赖、实例游戏版本与加载器（升级检查） |
+| `dmcl-content`  | 内容目录、`Providers`、`ProviderId` / `ProjectRef`、`ChangeContext` / `UpgradeContext`、已选版本与可选依赖、实例游戏版本与加载器（升级检查） |
 | `dmcl-watch`    | 监听目标与 `WatchSpec`（关注的文件 / 目录、事件过滤、静默期）                         |
 | `dmcl`          | `dmcl.json`（唯一读写配置的地方）                                                     |
 

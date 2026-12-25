@@ -1,6 +1,5 @@
 //! 本地内容升级流程：检查调度、确认队列与升级状态。
 
-mod dialog;
 mod task;
 
 use std::collections::VecDeque;
@@ -9,7 +8,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use dmcl_content::{
-    ContentType, ProjectRef, Providers, UpgradeCandidate, UpgradeCheck, UpgradePlan,
+    ApplyPlan, ChangeContext, ChangeRoot, ChangeSession, ContentType, ProjectRef, Providers,
+    UpgradeCandidate, UpgradeCheck, effective_api_key,
 };
 use dmcl_game::VersionRef;
 use relm4::gtk::prelude::*;
@@ -19,14 +19,13 @@ use super::scan::RowInfo;
 use super::{ContentMsg, ContentPageCmd};
 use crate::gui::gtk4::app::shell::TaskHandle;
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell};
-use crate::gui::gtk4::pages::download::content::{content_kind_label, download_task};
+use crate::gui::gtk4::pages::download::content::{
+    change_task_name, content_kind_label, download_items_for_plan, download_plan_task,
+};
+use crate::gui::gtk4::widgets::content_change::{ChangeDialog, ChangeDialogInit, ChangeDialogOut};
 use crate::gui::gtk4::widgets::online_icon::icon_cache;
-use dmcl_content::effective_api_key;
-
-pub(crate) use dialog::UpgradeDialogOut;
-pub(super) use dialog::{UpgradeDialog, UpgradeDialogInit};
 pub(super) use task::{
-    AvailableUpdate, CheckUpgradesInit, check_available_update, check_upgrades_task, download_items,
+    AvailableUpdate, CheckUpgradesInit, check_available_update, check_upgrades_task,
 };
 
 /// 升级流程执行所需的页面上下文；页面构造后传入，模块不回读页面状态。
@@ -34,7 +33,6 @@ pub(super) struct UpgradeContext {
     pub kind: ContentType,
     pub root_path: PathBuf,
     pub name: String,
-    pub game_dir: PathBuf,
     pub providers: Arc<Providers>,
     pub config: ConfigRef,
     pub shell: Rc<Shell>,
@@ -55,8 +53,8 @@ pub(crate) enum UpgradeMsg {
         path: PathBuf,
         cached_update: Option<Box<AvailableUpdate>>,
     },
-    /// 升级确认对话框的结果。
-    DialogOut(UpgradeDialogOut),
+    /// 内容更改确认对话框的结果。
+    DialogOut(ChangeDialogOut),
 }
 
 /// 一次检查更新覆盖的范围。
@@ -86,8 +84,7 @@ pub(super) struct UpgradeFlow {
     next_check_id: u64,
     /// 已提交升级任务，下载完成前不再接受新的升级 / 禁用操作。
     running: bool,
-    dialog: Option<Controller<UpgradeDialog>>,
-    plan: Option<UpgradePlan>,
+    dialog: Option<Controller<ChangeDialog>>,
     /// 已有确认框时暂存的检查结果，关闭后再依次展示。
     pending_checks: VecDeque<UpgradeCheck>,
 }
@@ -251,12 +248,10 @@ impl UpgradeFlow {
                 .page_toast(&ctx.page_toast, "正在检查更新，请稍候");
             return None;
         }
-        let install_dir = ctx.game_dir.join(ctx.kind.dir());
         let concurrency = ctx.config.read().download.max_connections.max(1);
         let graph = match check_upgrades_task(CheckUpgradesInit {
             providers: Arc::clone(&ctx.providers),
             kind: ctx.kind,
-            install_dir,
             candidates,
             reference: dmcl_game::VersionRef::new(ctx.root_path.clone(), ctx.name.clone()),
             task_name: task_name.clone(),
@@ -309,7 +304,7 @@ impl UpgradeFlow {
             ctx.shell
                 .page_toast(&ctx.page_toast, &summarize_check_errors(&check.errors));
         }
-        if check.plan.roots.is_empty() {
+        if check.roots.is_empty() {
             if check.errors.is_empty() {
                 let text = if check.checks == 0 {
                     "没有可升级的内容"
@@ -330,19 +325,13 @@ impl UpgradeFlow {
         Some(check)
     }
 
-    pub(super) fn set_dialog(&mut self, controller: Controller<UpgradeDialog>, plan: UpgradePlan) {
-        self.plan = Some(plan);
+    pub(super) fn set_dialog(&mut self, controller: Controller<ChangeDialog>) {
         self.dialog = Some(controller);
     }
 
-    pub(super) fn plan(&self) -> Option<&UpgradePlan> {
-        self.plan.as_ref()
-    }
-
-    /// 确认框关闭：清理计划；未在升级且还有排队的检查结果时返回下一个。
+    /// 确认框关闭：未在升级且还有排队的检查结果时返回下一个。
     pub(super) fn dialog_closed(&mut self) -> Option<UpgradeCheck> {
         self.dialog = None;
-        self.plan = None;
         if !self.running {
             self.pending_checks.pop_front()
         } else {
@@ -353,7 +342,6 @@ impl UpgradeFlow {
     pub(super) fn begin_running(&mut self) {
         self.pending_checks.clear();
         self.checks.clear();
-        self.plan = None;
         self.running = true;
     }
 
@@ -364,8 +352,6 @@ impl UpgradeFlow {
 
 fn candidate_from_row(row: &RowInfo) -> Option<UpgradeCandidate> {
     Some(UpgradeCandidate {
-        path: row.path.clone(),
-        disabled: row.disabled,
         identified: row.identified.first().cloned()?,
         summary: row.summary.clone(),
         title: row.title.clone(),
@@ -408,8 +394,10 @@ impl super::ContentPage {
                 }
             }
             UpgradeMsg::DialogOut(out) => match out {
-                UpgradeDialogOut::Confirmed => self.submit_upgrade(sender),
-                UpgradeDialogOut::Closed => {
+                ChangeDialogOut::Submit { session, plan } => {
+                    self.submit_upgrade(&session, &plan, sender);
+                }
+                ChangeDialogOut::Closed => {
                     if let Some(next) = self.upgrade.dialog_closed() {
                         self.show_upgrade_dialog(next, sender);
                     }
@@ -437,57 +425,81 @@ impl super::ContentPage {
         let Some(window) = relm4::main_adw_application().active_window() else {
             return;
         };
-        let controller = UpgradeDialog::builder()
-            .launch(UpgradeDialogInit {
+        let UpgradeCheck {
+            roots,
+            game_version,
+            loader,
+            ..
+        } = check;
+        let title = if let [root] = roots.as_slice() {
+            format!("升级 {}", root.summary.name)
+        } else {
+            format!(
+                "升级 {} 个{}",
+                roots.len(),
+                content_kind_label(self.spec.kind)
+            )
+        };
+        let context = ChangeContext {
+            providers: (*self.providers).clone(),
+            kind: self.spec.kind,
+            install_dir: self.content_dir(),
+            game_version,
+            loader,
+        };
+        let roots = roots
+            .into_iter()
+            .map(|root| ChangeRoot {
+                summary: root.summary,
+                version: root.version,
+            })
+            .collect();
+        let controller = ChangeDialog::builder()
+            .launch(ChangeDialogInit {
                 window,
-                plan: check.plan.clone(),
-                kind: self.spec.kind,
+                title,
+                reference: VersionRef::new(self.root_path.clone(), self.name.clone()),
+                context,
+                roots,
                 source: self.source.clone(),
                 icons: icon_cache(),
             })
             .forward(sender.input_sender(), |out| {
                 ContentMsg::Upgrade(UpgradeMsg::DialogOut(out))
             });
-        self.upgrade.set_dialog(controller, check.plan);
+        self.upgrade.set_dialog(controller);
     }
 
-    fn submit_upgrade(&mut self, sender: &ComponentSender<Self>) {
-        let Some(plan) = self.upgrade.plan().cloned() else {
-            return;
+    fn submit_upgrade(
+        &mut self,
+        session: &ChangeSession,
+        plan: &ApplyPlan,
+        sender: &ComponentSender<Self>,
+    ) {
+        let curseforge_api_key = {
+            let config = self.config.read();
+            effective_api_key(config.download.curseforge_api_key()).map(str::to_owned)
         };
-        let install_dir = self.content_dir();
-        let targets = match plan.download_targets(&install_dir) {
-            Ok(targets) => targets,
+        let items = match download_items_for_plan(
+            session,
+            plan,
+            &self.source,
+            curseforge_api_key.as_deref(),
+        ) {
+            Ok(items) => items,
             Err(err) => {
                 self.shell
                     .page_toast(&self.page_toast, &format!("无法提交升级：{err:#}"));
                 return;
             }
         };
-        let rollback: Vec<PathBuf> = targets
-            .iter()
-            .filter(|path| std::fs::symlink_metadata(path).is_err())
-            .cloned()
-            .collect();
-        let curseforge_api_key = {
-            let config = self.config.read();
-            effective_api_key(config.download.curseforge_api_key()).map(str::to_owned)
-        };
-        let items =
-            match download_items(&plan, targets, &self.source, curseforge_api_key.as_deref()) {
-                Ok(items) => items,
-                Err(err) => {
-                    self.shell
-                        .page_toast(&self.page_toast, &format!("无法提交升级：{err:#}"));
-                    return;
-                }
-            };
         let game = self.config.read().game_files_options(self.source.clone());
-        let count = plan.roots.len();
-        let task_name = format!("升级 {count} 个{}", content_kind_label(self.spec.kind));
-        let graph = match download_task(
+        let count = plan.downloads.len();
+        let task_name = change_task_name(session, plan, self.spec.kind, "升级");
+        let graph = match download_plan_task(
             game,
             items,
+            plan.cleanup.clone(),
             VersionRef::new(self.root_path.clone(), self.name.clone()),
             task_name.clone(),
         ) {
@@ -499,26 +511,16 @@ impl super::ContentPage {
             }
         };
         let handle = self.shell.run(task_name, graph);
-        let cleanup = plan.cleanup_paths();
         self.upgrade.begin_running();
         self.shell.open_tasks();
         self.shell.page_toast(&self.page_toast, "已提交升级任务");
         sender.command(move |out, _| async move {
             let message = match handle.finished().await {
-                Ok(_) => {
-                    let cleanup_error = super::files::remove_paths(&cleanup).await.err();
-                    ContentPageCmd::UpgradeDone {
-                        count,
-                        cleanup_error,
-                    }
-                }
-                Err(error) => {
-                    let rollback_error = super::files::remove_paths(&rollback).await.err();
-                    ContentPageCmd::UpgradeFailed {
-                        error,
-                        rollback_error,
-                    }
-                }
+                Ok(outcome) => ContentPageCmd::UpgradeDone {
+                    count,
+                    cleanup_error: outcome.cleanup_error.clone(),
+                },
+                Err(error) => ContentPageCmd::UpgradeFailed { error },
             };
             let _ = out.send(message);
         });
@@ -529,7 +531,6 @@ impl super::ContentPage {
             kind: self.spec.kind,
             root_path: self.root_path.clone(),
             name: self.name.clone(),
-            game_dir: self.game_dir.clone(),
             providers: Arc::clone(&self.providers),
             config: self.config.clone(),
             shell: Rc::clone(&self.shell),

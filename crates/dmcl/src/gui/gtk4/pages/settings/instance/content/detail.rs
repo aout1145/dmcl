@@ -185,12 +185,23 @@ enum ContentDetailMsg {
     Closed,
     SetUpgradeEnabled(bool),
     SetDeleteEnabled(bool),
+    RetryUpdate,
 }
 
 #[derive(Debug)]
 enum ContentDetailCmd {
     Icon(Option<gdk::Texture>),
-    UpdateFound(Option<Box<AvailableUpdate>>),
+    UpdateChecked(Result<Option<Box<AvailableUpdate>>, String>),
+}
+
+#[derive(Debug, Default)]
+enum UpdateState {
+    #[default]
+    Hidden,
+    Checking,
+    UpToDate,
+    Failed,
+    Available(Box<AvailableUpdate>),
 }
 
 struct ContentDetailDialog {
@@ -214,7 +225,7 @@ struct ContentDetailDialog {
     reference: VersionRef,
     identified: Option<IdentifiedVersion>,
     can_upgrade: bool,
-    cached_update: Option<AvailableUpdate>,
+    update_state: UpdateState,
     started: bool,
 }
 
@@ -223,11 +234,62 @@ impl ContentDetailDialog {
         !self.links.is_empty()
     }
 
-    fn update_text(&self) -> String {
-        match &self.cached_update {
-            Some(update) => format!("{} → {}", update.current_version, update.new_version),
-            None => String::new(),
+    fn update_visible(&self) -> bool {
+        !matches!(self.update_state, UpdateState::Hidden)
+    }
+
+    fn update_title(&self) -> &'static str {
+        match &self.update_state {
+            UpdateState::Hidden | UpdateState::Checking => "正在检查更新…",
+            UpdateState::UpToDate => "已是最新版本",
+            UpdateState::Failed => "检查更新失败",
+            UpdateState::Available(_) => "可以升级",
         }
+    }
+
+    fn update_subtitle(&self) -> String {
+        match &self.update_state {
+            UpdateState::Available(update) => {
+                format!("{} → {}", update.current_version, update.new_version)
+            }
+            _ => String::new(),
+        }
+    }
+
+    fn update_activatable(&self) -> bool {
+        matches!(self.update_state, UpdateState::Available(_))
+    }
+
+    fn update_checking(&self) -> bool {
+        matches!(self.update_state, UpdateState::Checking)
+    }
+
+    fn update_failed(&self) -> bool {
+        matches!(self.update_state, UpdateState::Failed)
+    }
+
+    fn update_row_sensitive(&self) -> bool {
+        !self.update_activatable() || self.upgrade_enabled
+    }
+
+    fn start_update_check(&mut self, sender: &ComponentSender<Self>) {
+        if !self.can_upgrade {
+            return;
+        }
+        let Some(identified) = self.identified.clone() else {
+            return;
+        };
+        self.update_state = UpdateState::Checking;
+        let providers = Arc::clone(&self.providers);
+        let kind = self.kind;
+        let reference = self.reference.clone();
+        sender.oneshot_command(async move {
+            let result = check_available_update(&providers, kind, reference, identified)
+                .await
+                .map(|update| update.map(Box::new))
+                .map_err(|err| format!("{err:#}"));
+            ContentDetailCmd::UpdateChecked(result)
+        });
     }
 
     fn start_background_tasks(&mut self, sender: &ComponentSender<Self>) {
@@ -253,21 +315,7 @@ impl ContentDetailDialog {
                 ContentDetailCmd::Icon(icon)
             });
         }
-        if self.can_upgrade
-            && let Some(identified) = self.identified.clone()
-        {
-            let providers = Arc::clone(&self.providers);
-            let kind = self.kind;
-            let reference = self.reference.clone();
-            sender.oneshot_command(async move {
-                let update = check_available_update(&providers, kind, reference, identified)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(Box::new);
-                ContentDetailCmd::UpdateFound(update)
-            });
-        }
+        self.start_update_check(sender);
     }
 }
 
@@ -402,27 +450,45 @@ impl Component for ContentDetailDialog {
 
                             adw::PreferencesGroup {
                                 #[watch]
-                                set_visible: model.cached_update.is_some(),
+                                set_visible: model.update_visible(),
 
                                 adw::ActionRow {
-                                    set_title: "可以升级",
+                                    #[watch]
+                                    set_title: model.update_title(),
                                     set_use_markup: false,
                                     #[watch]
-                                    set_subtitle: &model.update_text(),
-                                    set_activatable: true,
+                                    set_subtitle: &model.update_subtitle(),
                                     #[watch]
-                                    set_sensitive: model.upgrade_enabled,
+                                    set_activatable: model.update_activatable(),
+                                    #[watch]
+                                    set_sensitive: model.update_row_sensitive(),
                                     connect_activated[sender] => move |_| {
                                         sender.input(ContentDetailMsg::Upgrade);
+                                    },
+                                    add_suffix = &adw::Spinner {
+                                        set_valign: gtk::Align::Center,
+                                        #[watch]
+                                        set_visible: model.update_checking(),
                                     },
                                     add_suffix = &gtk::Button {
                                         add_css_class: "suggested-action",
                                         set_label: "升级",
                                         set_valign: gtk::Align::Center,
                                         #[watch]
+                                        set_visible: model.update_activatable(),
+                                        #[watch]
                                         set_sensitive: model.upgrade_enabled,
                                         connect_clicked[sender] => move |_| {
                                             sender.input(ContentDetailMsg::Upgrade);
+                                        },
+                                    },
+                                    add_suffix = &gtk::Button::with_label("重试") {
+                                        add_css_class: "flat",
+                                        set_valign: gtk::Align::Center,
+                                        #[watch]
+                                        set_visible: model.update_failed(),
+                                        connect_clicked[sender] => move |_| {
+                                            sender.input(ContentDetailMsg::RetryUpdate);
                                         },
                                     },
                                 },
@@ -509,6 +575,11 @@ impl Component for ContentDetailDialog {
             }
         }
 
+        let update_state = if can_upgrade && identified.is_some() {
+            UpdateState::Checking
+        } else {
+            UpdateState::Hidden
+        };
         let model = Self {
             dialog_title,
             title,
@@ -530,7 +601,7 @@ impl Component for ContentDetailDialog {
             reference,
             identified,
             can_upgrade,
-            cached_update: None,
+            update_state,
             started: false,
         };
         let links_group = model.links.widget().clone();
@@ -549,9 +620,12 @@ impl Component for ContentDetailDialog {
         match message {
             ContentDetailMsg::Shown => self.start_background_tasks(&sender),
             ContentDetailMsg::Upgrade => {
-                if self.cached_update.is_some() && self.upgrade_enabled {
+                let UpdateState::Available(update) = &self.update_state else {
+                    return;
+                };
+                if self.upgrade_enabled {
                     self.upgrade_enabled = false;
-                    let cached_update = self.cached_update.clone().map(Box::new);
+                    let cached_update = Some(update.clone());
                     let _ = sender.output(ContentDetailOut::Upgrade { cached_update });
                 }
             }
@@ -569,6 +643,7 @@ impl Component for ContentDetailDialog {
             }
             ContentDetailMsg::SetUpgradeEnabled(enabled) => self.upgrade_enabled = enabled,
             ContentDetailMsg::SetDeleteEnabled(enabled) => self.delete_enabled = enabled,
+            ContentDetailMsg::RetryUpdate => self.start_update_check(&sender),
         }
     }
 
@@ -584,10 +659,13 @@ impl Component for ContentDetailDialog {
                     self.texture = icon;
                 }
             }
-            ContentDetailCmd::UpdateFound(Some(update)) => {
-                self.cached_update = Some(*update);
+            ContentDetailCmd::UpdateChecked(result) => {
+                self.update_state = match result {
+                    Ok(Some(update)) => UpdateState::Available(update),
+                    Ok(None) => UpdateState::UpToDate,
+                    Err(_) => UpdateState::Failed,
+                };
             }
-            ContentDetailCmd::UpdateFound(None) => {}
         }
     }
 }

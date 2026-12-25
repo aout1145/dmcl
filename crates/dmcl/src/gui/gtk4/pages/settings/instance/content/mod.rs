@@ -154,11 +154,8 @@ pub(crate) enum ContentPageCmd {
         count: usize,
         cleanup_error: Option<String>,
     },
-    /// 升级任务失败或取消；`rollback_error` 是清理未完成新文件时的错误。
-    UpgradeFailed {
-        error: String,
-        rollback_error: Option<String>,
-    },
+    /// 升级任务失败或取消。
+    UpgradeFailed { error: String },
 }
 
 pub(crate) struct ContentPage {

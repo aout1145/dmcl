@@ -60,7 +60,7 @@ use crate::gui::gtk4::pages::settings::{InstanceOut, PreferencesPage};
 use header::{Header, HeaderMsg, HeaderOut};
 use page_host::{PageHost, PageSlot, TabTitle};
 use setup::{SetupOut, SetupWizard};
-use tasks::{TaskCenter, TaskCenterOut, TaskMsg};
+use tasks::{TaskCenter, TaskCenterOut};
 use toast::ToastHost;
 
 /// 根组件收到的消息。
@@ -77,11 +77,6 @@ enum AppMsg {
     Instance {
         root: String,
         out: InstanceOut,
-    },
-    /// 某个内容下载页的关闭确认状态变化。
-    ContentPendingDirty {
-        id: u64,
-        pending: bool,
     },
     /// 首次启动向导结束。
     Setup(SetupOut),
@@ -110,8 +105,6 @@ enum AppMsg {
         page: adw::TabPage,
         discard: bool,
     },
-    /// 关闭主窗口确认框确认放弃待下载内容。
-    CloseMainConfirmed,
     /// 某个标签已经被移除；清理对应页面的标签句柄。
     TabClosed(adw::TabPage),
     /// 主窗口收到关闭请求。
@@ -147,8 +140,6 @@ struct InstanceTab {
 /// 一个已打开的内容下载标签；按 `(root, 实例名, 内容类型)` 固定复用。
 struct ContentTab {
     tab: adw::TabPage,
-    id: u64,
-    pending_dirty: bool,
 }
 
 /// 标签的显示元数据；常驻页面的标题与图标在标签关闭后保留，重新打开时补写。
@@ -442,11 +433,6 @@ impl Component for AppModel {
                 root: root_name,
                 out,
             } => self.on_instance_out(&root_name, out, root, &sender),
-            AppMsg::ContentPendingDirty { id, pending } => {
-                if let Some(entry) = self.content_tabs.values_mut().find(|entry| entry.id == id) {
-                    entry.pending_dirty = pending;
-                }
-            }
             AppMsg::Tasks(TaskCenterOut::RunningCount(count)) => {
                 let _ = self.header.sender().send(HeaderMsg::SetRunningCount(count));
             }
@@ -457,9 +443,6 @@ impl Component for AppModel {
             AppMsg::TabCloseRequested(page) => self.on_tab_close_requested(page, root, &sender),
             AppMsg::TabCloseResult { page, discard } => {
                 self.page_host.view.close_page_finish(&page, discard);
-            }
-            AppMsg::CloseMainConfirmed => {
-                let _ = self.tasks_center.sender().send(TaskMsg::CloseMain);
             }
             AppMsg::TabClosed(page) => self.on_tab_closed(&page),
             AppMsg::CloseRequested => self.request_close_main(root, &sender),

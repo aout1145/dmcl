@@ -1,20 +1,19 @@
-//! 通用内容下载页：在线搜索项目、查看详情并解析依赖加入待下载列表。
+//! 通用内容下载页：在线搜索项目、查看详情，并通过统一内容更改确认提交下载任务。
 //!
 //! 页面按内容类型与目标安装目录构造；游戏版本、加载器由调用方传入实例值，用户可在顶部
 //! 检索选项里修改检索条件，但依赖解析与实例兼容性始终按传入值判断。详情对话框只取版本
-//! 列表做展示和选择，点击下载项时再单独取完整版本；确认后直接启动依赖解析与下载任务，
-//! 与实例级锁串行。
+//! 列表做展示和选择；点击版本后由共享的“内容更改确认”对话框读取当前状态、构建需求图并
+//! 生成执行计划，下载任务与实例级锁串行。
 
-mod confirm;
+mod apply;
 mod detail;
 mod download;
-mod icon;
 mod page;
-mod pending;
-mod resolve;
 mod search;
-mod versions;
+mod version_order;
+pub(crate) mod versions;
 
+pub(crate) use apply::{change_task_name, download_items_for_plan, download_plan_task};
 pub(crate) use download::event_changes_content;
 
 use std::path::PathBuf;
@@ -26,26 +25,23 @@ use relm4::gtk;
 use relm4::prelude::*;
 
 use dmcl_content::{
-    Category, ContentType, Loader, LoaderTag, ProjectSummary, ProviderId, Providers,
-    ResolvedContent, SortTag,
+    Category, ContentType, Loader, LoaderTag, ProjectSummary, ProviderId, Providers, SortTag,
 };
 use dmcl_game::VersionRef;
 use dmcl_mirror::Source;
 
 use crate::gui::gtk4::app::page_host::{Page, TabTitle};
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell};
+use crate::gui::gtk4::widgets::content_change::ChangeDialog;
 use crate::gui::gtk4::widgets::content_list::ContentList;
 use crate::gui::gtk4::widgets::online_icon::IconCache;
 
 use detail::DetailDialog;
 pub(crate) use download::DownloadMsg;
-use download::{ActiveParse, DownloadCmd, PendingDialogHandle, PendingSelection, WatchHandle};
-pub(crate) use resolve::{download_item, download_task};
+use download::WatchHandle;
 use search::{SearchCmd, SearchMsg, SearchState};
 
 pub(crate) const CSS: &str = "\
-.dmcl-content-download-fab { min-width: 48px; min-height: 48px; border-radius: 9999px; \
-box-shadow: 0 2px 8px 0 rgba(0, 0, 0, 0.24); }\
 .dmcl-content-loading-more { padding: 6px 12px; border-radius: 9999px; \
 background-color: @card_bg_color; color: @card_fg_color; \
 box-shadow: 0 1px 4px 0 rgba(0, 0, 0, 0.12); }\
@@ -109,25 +105,10 @@ pub(crate) struct ContentDownloadPage {
     list: Controller<ContentList>,
     icons: IconCache,
 
-    // 详情 / 待下载列表。
+    // 详情 / 内容更改确认。
     detail_dialog: Option<Controller<DetailDialog>>,
-    pending_dialog: Option<PendingDialogHandle>,
-    /// 解析后的待下载列表。
-    pending: Vec<ResolvedContent>,
-    /// 已选中但尚未解析依赖的根项目。
-    unresolved: Vec<PendingSelection>,
-    /// 进行中的依赖解析；只在待下载窗口打开时运行，关窗会取消。
-    active_parse: Option<ActiveParse>,
+    change_dialog: Option<Controller<ChangeDialog>>,
     watch: Option<WatchHandle>,
-    /// 待下载窗口与解析任务共用的代次来源。
-    next_token: u64,
-}
-
-/// 内容下载页发给根组件的状态变化。
-#[derive(Debug)]
-pub(crate) enum ContentDownloadOut {
-    /// 关闭前是否需要确认；由待下载列表与在途解析派生。
-    PendingDirty(bool),
 }
 
 #[derive(Debug)]
@@ -142,15 +123,10 @@ pub(crate) enum ContentMsg {
 #[derive(Debug)]
 pub(crate) enum ContentCmd {
     Search(SearchCmd),
-    Download(DownloadCmd),
-}
-
-impl ContentDownloadPage {
-    fn emit_pending_dirty(&self, sender: &ComponentSender<Self>) {
-        let _ = sender.output(ContentDownloadOut::PendingDirty(
-            self.has_pending_activity(),
-        ));
-    }
+    /// 内容已下载，但清理旧文件失败。
+    CleanupFailed(String),
+    /// 内容目录发生变化，需要刷新已打开详情里的已安装标记。
+    ContentDirChanged,
 }
 
 impl Page for ContentDownloadPage {
@@ -198,7 +174,7 @@ pub(crate) fn content_kind_label(kind: ContentType) -> &'static str {
 }
 
 /// 游戏版本或（模组）加载器选了「全部」时，没有可用的兼容条件，不展示推荐区。
-pub(super) fn allows_recommendations(
+pub(crate) fn allows_recommendations(
     kind: ContentType,
     game_version: Option<&str>,
     loader: Option<&str>,

@@ -129,14 +129,12 @@ impl ContentDownloadPage {
                 window: self.window.clone(),
                 summary,
                 providers: Arc::clone(&self.providers),
+                install_dir: self.install_dir.clone(),
                 source: self.source.clone(),
                 icons: Arc::clone(&self.icons),
                 game_version: self.game_version.clone(),
                 loader,
-                instance_game_version: self.instance_game_version.clone(),
-                instance_loader: self.instance_loader.clone(),
                 kind: self.kind,
-                concurrency: self.config.read().download.max_connections.max(1),
             })
             .forward(sender.input_sender(), |out| {
                 ContentMsg::Download(DownloadMsg::DetailOut(out))

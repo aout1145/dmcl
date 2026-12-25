@@ -10,7 +10,7 @@ use super::header::HeaderMsg;
 use super::page_host::PageSlot;
 use super::{AppModel, AppMsg, ContentTab, HomeSlot, InstanceTab};
 use crate::gui::gtk4::pages::download::content::{
-    ContentDownloadArgs, ContentDownloadOut, ContentDownloadPage, ContentMsg as ContentDownloadMsg,
+    ContentDownloadArgs, ContentDownloadPage, ContentMsg as ContentDownloadMsg,
     DownloadMsg as ContentDownloadSubMsg,
 };
 use crate::gui::gtk4::pages::download::custom::CustomPage;
@@ -200,36 +200,21 @@ impl AppModel {
                 } else {
                     let (id, tab_title) = self.alloc_tab(false, sender);
                     let shell = self.shell.clone();
-                    let page = self
-                        .page_host
-                        .open_page_with_output::<ContentDownloadPage, AppMsg>(
-                            tab_title,
-                            (
-                                shell,
-                                root.clone(),
-                                ContentDownloadArgs {
-                                    reference,
-                                    kind,
-                                    game_version,
-                                    loader,
-                                },
-                            ),
-                            sender.input_sender(),
-                            move |out| match out {
-                                ContentDownloadOut::PendingDirty(pending) => {
-                                    AppMsg::ContentPendingDirty { id, pending }
-                                }
+                    let page = self.page_host.open_page::<ContentDownloadPage>(
+                        tab_title,
+                        (
+                            shell,
+                            root.clone(),
+                            ContentDownloadArgs {
+                                reference,
+                                kind,
+                                game_version,
+                                loader,
                             },
-                        );
-                    self.bind_tab(id, &page);
-                    self.content_tabs.insert(
-                        key,
-                        ContentTab {
-                            tab: page,
-                            id,
-                            pending_dirty: false,
-                        },
+                        ),
                     );
+                    self.bind_tab(id, &page);
+                    self.content_tabs.insert(key, ContentTab { tab: page });
                 }
             }
         }
