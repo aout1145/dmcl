@@ -27,8 +27,8 @@ pub(crate) struct VersionBrowserInit {
     pub(crate) recommendations_enabled: bool,
     /// 只列当前游戏版本 + 加载器兼容的版本，不按 Minecraft 版本分组。
     pub(crate) restricted: bool,
-    /// 当前实例已安装文件的身份；用于在版本列表里标出已安装版本。
-    pub(crate) installed_files: Vec<InstalledFile>,
+    /// 当前实例已安装文件的身份；`None` 表示仍在后台扫描，先不展示版本列表。
+    pub(crate) installed_files: Option<Vec<InstalledFile>>,
 }
 
 /// 判断版本是否与当前实例已装文件是同一身份：同平台版本 id / 标签，或主文件 SHA-1 相同。
@@ -66,6 +66,7 @@ pub(crate) fn installed_matches_version(files: &[InstalledFile], version: &Versi
 pub(crate) enum VersionBrowserMsg {
     Fetch,
     SetProject(ProjectRef),
+    SetInstalledFiles(Vec<InstalledFile>),
     Chosen(Box<VersionSummary>),
 }
 
@@ -113,6 +114,7 @@ pub(crate) struct VersionBrowser {
     recommendations_enabled: bool,
     restricted: bool,
     installed_files: Vec<InstalledFile>,
+    installed_ready: bool,
     generation: u64,
     fetch_started: bool,
     versions: FetchState,
@@ -127,7 +129,8 @@ impl VersionBrowser {
     }
 
     fn stack_page(&self) -> &'static str {
-        if self.versions.is_loading() || self.recommendations.is_loading() {
+        if !self.installed_ready || self.versions.is_loading() || self.recommendations.is_loading()
+        {
             "loading"
         } else if self.has_content() {
             "content"
@@ -157,6 +160,32 @@ impl VersionBrowser {
 
     fn partial_error(&self) -> Option<String> {
         self.has_content().then(|| self.error_text()).flatten()
+    }
+
+    fn set_installed_files(&mut self, files: Vec<InstalledFile>) {
+        self.installed_files = files;
+        self.installed_ready = true;
+        let updates: Vec<(usize, bool)> = {
+            let guard = self.recommendations_rows.guard();
+            guard
+                .iter()
+                .enumerate()
+                .filter_map(|(index, row)| {
+                    let installed = installed_matches_version(&self.installed_files, &row.version);
+                    (row.installed != installed).then_some((index, installed))
+                })
+                .collect()
+        };
+        {
+            let mut guard = self.recommendations_rows.guard();
+            for (index, installed) in updates {
+                guard[index].installed = installed;
+            }
+        }
+        let files = self.installed_files.clone();
+        for section in self.sections.guard().iter_mut() {
+            section.set_installed_files(&files);
+        }
     }
 }
 
@@ -254,6 +283,8 @@ impl Component for VersionBrowser {
             restricted,
             installed_files,
         } = init;
+        let installed_ready = installed_files.is_some();
+        let installed_files = installed_files.unwrap_or_default();
         let recommendations_group = adw::PreferencesGroup::builder()
             .title(if restricted { "兼容版本" } else { "推荐" })
             .build();
@@ -271,6 +302,7 @@ impl Component for VersionBrowser {
             recommendations_enabled,
             restricted,
             installed_files,
+            installed_ready,
             generation: 0,
             fetch_started: false,
             versions: FetchState::Loading,
@@ -385,8 +417,14 @@ impl Component for VersionBrowser {
                 // 触发一次新的版本列表加载；状态已重置，等价于新项目首次映射。
                 let _ = sender.input_sender().send(VersionBrowserMsg::Fetch);
             }
+            VersionBrowserMsg::SetInstalledFiles(files) => {
+                self.set_installed_files(files);
+            }
             VersionBrowserMsg::Chosen(version) => {
-                let _ = sender.output(version);
+                // 详情里已安装版本点击无反应；版本选择器仍交给上层关闭或提交。
+                if self.restricted || !installed_matches_version(&self.installed_files, &version) {
+                    let _ = sender.output(version);
+                }
             }
         }
     }
@@ -406,6 +444,7 @@ impl Component for VersionBrowser {
                     Ok(versions) => {
                         self.versions = FetchState::Done;
                         let ordered = sort_game_versions(versions, self.game_version.as_deref());
+                        let files = self.installed_files.clone();
                         let mut guard = self.sections.guard();
                         guard.clear();
                         for game_version in ordered {
@@ -413,6 +452,7 @@ impl Component for VersionBrowser {
                                 game_version,
                                 self.project.clone(),
                                 Arc::clone(&self.providers),
+                                files.clone(),
                             ));
                         }
                     }
@@ -516,6 +556,7 @@ impl FactoryComponent for RecommendationRow {
         adw::ActionRow {
             set_use_markup: true,
             set_activatable: self.downloadable,
+            set_focusable: self.downloadable,
             set_sensitive: self.downloadable,
             set_title: &download_title_markup(&self.version, self.downloadable),
             set_title_lines: 1,
@@ -537,6 +578,7 @@ impl FactoryComponent for RecommendationRow {
                 add_css_class: "dmcl-content-badge",
                 add_css_class: "dim-label",
                 set_valign: gtk::Align::Center,
+                #[watch]
                 set_visible: self.installed,
             },
 

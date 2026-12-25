@@ -129,6 +129,7 @@ impl ContentDownloadPage {
                 window: self.window.clone(),
                 summary,
                 providers: Arc::clone(&self.providers),
+                install_dir: self.install_dir.clone(),
                 source: self.source.clone(),
                 icons: Arc::clone(&self.icons),
                 game_version: self.game_version.clone(),

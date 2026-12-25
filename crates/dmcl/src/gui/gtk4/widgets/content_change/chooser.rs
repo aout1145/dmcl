@@ -186,7 +186,7 @@ impl Component for VersionChooser {
                 loader,
                 recommendations_enabled: false,
                 restricted: true,
-                installed_files: installed_files.clone(),
+                installed_files: Some(installed_files.clone()),
             })
             .forward(sender.input_sender(), ChooserMsg::Chosen);
         let dialog_window = window;

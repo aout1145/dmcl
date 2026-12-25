@@ -125,6 +125,8 @@ pub(crate) enum ContentCmd {
     Search(SearchCmd),
     /// 内容已下载，但清理旧文件失败。
     CleanupFailed(String),
+    /// 内容目录发生变化，需要刷新已打开详情里的已安装标记。
+    ContentDirChanged,
 }
 
 impl Page for ContentDownloadPage {

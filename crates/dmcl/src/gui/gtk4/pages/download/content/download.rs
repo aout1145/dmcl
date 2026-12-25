@@ -59,8 +59,7 @@ impl ContentDownloadPage {
         self.install_dir = install_dir;
         if dir_changed {
             self.close_change_dialog();
-        }
-        if dir_changed {
+            self.close_detail_dialog();
             self.restart_watch(sender);
         }
         self.tab
@@ -166,17 +165,23 @@ impl ContentDownloadPage {
         }
     }
 
+    fn close_detail_dialog(&mut self) {
+        if let Some(dialog) = self.detail_dialog.take() {
+            dialog.widget().close();
+        }
+    }
+
     pub(super) fn restart_watch(&mut self, sender: &ComponentSender<Self>) {
         let cancel = CancelHandle::default();
         let task_cancel = cancel.clone();
         let install_dir = self.install_dir.clone();
         let kind = self.kind;
         self.watch = Some(WatchHandle { cancel });
-        sender.command(move |_out, shutdown| async move {
+        sender.command(move |out, shutdown| async move {
             tokio::select! {
                 _ = task_cancel.cancelled() => {}
                 _ = shutdown.wait() => {}
-                _ = watch_install_dir(install_dir, kind) => {}
+                _ = watch_install_dir(install_dir, kind, out) => {}
             }
         });
     }
@@ -235,7 +240,11 @@ impl WatchSpec for DownloadWatch {
     }
 }
 
-async fn watch_install_dir(install_dir: PathBuf, kind: ContentType) {
+async fn watch_install_dir(
+    install_dir: PathBuf,
+    kind: ContentType,
+    out: relm4::Sender<ContentCmd>,
+) {
     let policy = DownloadWatch {
         dir: install_dir,
         kind,
@@ -246,7 +255,10 @@ async fn watch_install_dir(install_dir: PathBuf, kind: ContentType) {
     };
     loop {
         match watcher.next_change().await {
-            Ok(paths) => FILE_HASH_CACHE.invalidate_changed(&paths),
+            Ok(paths) => {
+                FILE_HASH_CACHE.invalidate_changed(&paths);
+                let _ = out.send(ContentCmd::ContentDirChanged);
+            }
             Err(_) => return,
         }
     }

@@ -521,6 +521,13 @@ impl Component for ContentDownloadPage {
                     &format!("下载完成，但移除旧文件失败：{error}"),
                 );
             }
+            ContentCmd::ContentDirChanged => {
+                if let Some(detail) = &self.detail_dialog {
+                    let _ = detail
+                        .sender()
+                        .send(super::detail::DetailMsg::ContentDirChanged);
+                }
+            }
         }
     }
 }

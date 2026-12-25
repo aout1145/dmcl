@@ -1,6 +1,7 @@
 //! 项目详情对话框：项目信息、推荐下载项与按游戏版本分组的下载列表。
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -11,12 +12,14 @@ use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use dmcl_content::{
-    Channel, ContentType, LoaderTag, ProjectRef, ProjectSummary, Providers, VersionFilter,
-    VersionSummary,
+    ChangeContext, Channel, ContentType, CurrentState, InstalledFile, LoaderTag, ProjectRef,
+    ProjectSummary, Providers, VersionFilter, VersionSummary,
 };
 use dmcl_mirror::Source;
 
-use super::versions::{VersionBrowser, VersionBrowserInit};
+use super::versions::{
+    VersionBrowser, VersionBrowserInit, VersionBrowserMsg, installed_matches_version,
+};
 use crate::gui::gtk4::dialog_content;
 use crate::gui::gtk4::widgets::remote_icon::{RemoteIcon, RemoteIconInit};
 
@@ -25,6 +28,7 @@ pub(crate) struct DetailInit {
     pub(crate) window: gtk::Window,
     pub(crate) summary: ProjectSummary,
     pub(crate) providers: Arc<Providers>,
+    pub(crate) install_dir: PathBuf,
     pub(crate) source: Source,
     pub(crate) icons: crate::gui::gtk4::widgets::online_icon::IconCache,
     pub(crate) game_version: Option<String>,
@@ -39,6 +43,7 @@ pub(crate) enum DetailMsg {
     Closed,
     Chosen(Box<VersionSummary>),
     FitCategories,
+    ContentDirChanged,
 }
 
 /// 详情对话框发给主下载页的回调。
@@ -51,11 +56,23 @@ pub(crate) enum DetailOut {
     Closed,
 }
 
+#[derive(Debug)]
+pub(crate) enum DetailCmd {
+    InstalledLoaded {
+        generation: u64,
+        result: anyhow::Result<Vec<InstalledFile>>,
+    },
+}
+
 pub(crate) struct DetailDialog {
     summary: ProjectSummary,
     provider_label: &'static str,
     icon: Controller<RemoteIcon>,
     browser: Controller<VersionBrowser>,
+    scan_context: ChangeContext,
+    installed_generation: u64,
+    installed_applied: bool,
+    installed_refreshing: bool,
 }
 
 #[relm4::component(pub(crate))]
@@ -63,7 +80,7 @@ impl Component for DetailDialog {
     type Init = DetailInit;
     type Input = DetailMsg;
     type Output = DetailOut;
-    type CommandOutput = ();
+    type CommandOutput = DetailCmd;
 
     view! {
         adw::Dialog {
@@ -76,7 +93,26 @@ impl Component for DetailDialog {
 
             #[wrap(Some)]
             set_child = &adw::ToolbarView {
-                add_top_bar = &adw::HeaderBar {},
+                add_top_bar = &adw::HeaderBar {
+                    pack_end = &gtk::Box {
+                        set_orientation: gtk::Orientation::Horizontal,
+                        set_spacing: 6,
+                        set_valign: gtk::Align::Center,
+                        #[watch]
+                        set_visible: model.installed_refreshing,
+
+                        adw::Spinner {
+                            set_valign: gtk::Align::Center,
+                        },
+
+                        gtk::Label {
+                            set_label: "正在刷新已安装状态…",
+                            add_css_class: "dim-label",
+                            add_css_class: "caption",
+                            set_valign: gtk::Align::Center,
+                        },
+                    },
+                },
 
                 #[wrap(Some)]
                 set_content = &gtk::ScrolledWindow {
@@ -169,14 +205,23 @@ impl Component for DetailDialog {
             window,
             summary,
             providers,
+            install_dir,
             source,
             icons,
             game_version,
             loader,
             kind,
-            ..
         } = init;
 
+        let scan_context = ChangeContext {
+            providers: (*providers).clone(),
+            kind,
+            install_dir,
+            game_version: game_version.clone(),
+            loader: loader.clone(),
+        };
+        let initial_context = scan_context.clone();
+        let slug = summary.slug.clone();
         let recommendations_enabled =
             super::allows_recommendations(kind, game_version.as_deref(), loader.as_deref());
         let browser = VersionBrowser::builder()
@@ -187,7 +232,7 @@ impl Component for DetailDialog {
                 loader,
                 recommendations_enabled,
                 restricted: false,
-                installed_files: Vec::new(),
+                installed_files: None,
             })
             .forward(sender.input_sender(), DetailMsg::Chosen);
         let provider_label = summary.project.provider.display_name();
@@ -207,6 +252,10 @@ impl Component for DetailDialog {
             provider_label,
             icon,
             browser,
+            scan_context,
+            installed_generation: 1,
+            installed_applied: false,
+            installed_refreshing: false,
         };
         let icon_widget = model.icon.widget().clone();
         let browser_widget = model.browser.widget().clone();
@@ -230,6 +279,13 @@ impl Component for DetailDialog {
             });
         });
         root.present(Some(&window));
+        sender.oneshot_command(async move {
+            let result = scan_installed_files(&initial_context, &slug).await;
+            DetailCmd::InstalledLoaded {
+                generation: 1,
+                result,
+            }
+        });
 
         ComponentParts { model, widgets }
     }
@@ -247,6 +303,46 @@ impl Component for DetailDialog {
             }
             // 空消息只用来触发下一次 view 刷新，让 post_view 重新测量分类文字。
             DetailMsg::FitCategories => {}
+            DetailMsg::ContentDirChanged => {
+                self.installed_generation = self.installed_generation.wrapping_add(1);
+                self.installed_refreshing = true;
+                let generation = self.installed_generation;
+                let context = self.scan_context.clone();
+                let slug = self.summary.slug.clone();
+                sender.oneshot_command(async move {
+                    let result = scan_installed_files(&context, &slug).await;
+                    DetailCmd::InstalledLoaded { generation, result }
+                });
+            }
+        }
+    }
+
+    fn update_cmd(
+        &mut self,
+        message: Self::CommandOutput,
+        _sender: ComponentSender<Self>,
+        _root: &Self::Root,
+    ) {
+        match message {
+            DetailCmd::InstalledLoaded { generation, result } => {
+                let Some(outcome) = resolve_installed_scan(
+                    self.installed_generation,
+                    generation,
+                    self.installed_applied,
+                    result,
+                ) else {
+                    return;
+                };
+                self.installed_refreshing = false;
+                let InstalledScanOutcome::Apply(files) = outcome else {
+                    return;
+                };
+                self.installed_applied = true;
+                let _ = self
+                    .browser
+                    .sender()
+                    .send(VersionBrowserMsg::SetInstalledFiles(files));
+            }
         }
     }
 
@@ -268,6 +364,41 @@ impl Component for DetailDialog {
             widgets.categories_label.set_visible(visible);
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InstalledScanOutcome {
+    Apply(Vec<InstalledFile>),
+    Keep,
+}
+
+fn resolve_installed_scan(
+    expected_generation: u64,
+    incoming_generation: u64,
+    already_applied: bool,
+    result: anyhow::Result<Vec<InstalledFile>>,
+) -> Option<InstalledScanOutcome> {
+    if expected_generation != incoming_generation {
+        return None;
+    }
+    match result {
+        Ok(files) => Some(InstalledScanOutcome::Apply(files)),
+        // 首次加载失败也要结束加载页；后续刷新失败保留已有标记。
+        Err(_) if !already_applied => Some(InstalledScanOutcome::Apply(Vec::new())),
+        Err(_) => Some(InstalledScanOutcome::Keep),
+    }
+}
+
+async fn scan_installed_files(
+    context: &ChangeContext,
+    slug: &str,
+) -> anyhow::Result<Vec<InstalledFile>> {
+    let current = CurrentState::scan(context).await?;
+    Ok(current
+        .projects
+        .get(slug)
+        .map(|installed| installed.files.clone())
+        .unwrap_or_default())
 }
 
 fn fit_categories_text(
@@ -453,6 +584,39 @@ mod tests {
         };
         assert_eq!(published_label(&version), "2023-11-14 22:15:23");
     }
+
+    fn installed_file(version_id: &str) -> InstalledFile {
+        InstalledFile {
+            project: ProjectRef::new(ProviderId::Modrinth, "p"),
+            path: PathBuf::from("p.jar"),
+            disabled: false,
+            sha1: "abc".to_string(),
+            version_id: version_id.to_string(),
+            version_label: Some(version_id.to_string()),
+            published: None,
+        }
+    }
+
+    #[test]
+    fn installed_scan_ignores_stale_generations_and_keeps_markers_on_refresh_error() {
+        let file = installed_file("v1");
+        assert_eq!(
+            resolve_installed_scan(2, 1, false, Ok(vec![file.clone()])),
+            None
+        );
+        assert_eq!(
+            resolve_installed_scan(2, 2, false, Ok(vec![file.clone()])),
+            Some(InstalledScanOutcome::Apply(vec![file]))
+        );
+        assert_eq!(
+            resolve_installed_scan(2, 2, false, Err(anyhow::anyhow!("扫描失败"))),
+            Some(InstalledScanOutcome::Apply(Vec::new()))
+        );
+        assert_eq!(
+            resolve_installed_scan(2, 2, true, Err(anyhow::anyhow!("扫描失败"))),
+            Some(InstalledScanOutcome::Keep)
+        );
+    }
 }
 
 /// 按游戏版本分组的可折叠下载列表小节；展开时才加载该游戏版本的具体版本。
@@ -494,13 +658,35 @@ pub(crate) struct VersionSection {
     title: String,
     project: ProjectRef,
     providers: Arc<Providers>,
+    installed_files: Vec<InstalledFile>,
     state: SectionState,
     rows: Option<FactoryVecDeque<SectionVersionRow>>,
 }
 
+impl VersionSection {
+    pub(super) fn set_installed_files(&mut self, files: &[InstalledFile]) {
+        self.installed_files = files.to_vec();
+        let Some(rows) = &mut self.rows else {
+            return;
+        };
+        let mut guard = rows.guard();
+        let updates: Vec<(usize, bool)> = guard
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                let installed = installed_matches_version(&self.installed_files, &row.version);
+                (row.installed != installed).then_some((index, installed))
+            })
+            .collect();
+        for (index, installed) in updates {
+            guard[index].installed = installed;
+        }
+    }
+}
+
 #[relm4::factory(pub(crate))]
 impl FactoryComponent for VersionSection {
-    type Init = (String, ProjectRef, Arc<Providers>);
+    type Init = (String, ProjectRef, Arc<Providers>, Vec<InstalledFile>);
     type Input = SectionMsg;
     type Output = Box<VersionSummary>;
     type CommandOutput = SectionCmd;
@@ -544,7 +730,7 @@ impl FactoryComponent for VersionSection {
     }
 
     fn init_model(
-        (title, project, providers): Self::Init,
+        (title, project, providers, installed_files): Self::Init,
         _index: &DynamicIndex,
         _sender: FactorySender<Self>,
     ) -> Self {
@@ -552,6 +738,7 @@ impl FactoryComponent for VersionSection {
             title,
             project,
             providers,
+            installed_files,
             state: SectionState::Idle,
             rows: None,
         }
@@ -621,7 +808,8 @@ impl FactoryComponent for VersionSection {
                     let mut guard = rows.guard();
                     guard.clear();
                     for version in versions {
-                        guard.push_back(version);
+                        let installed = installed_matches_version(&self.installed_files, &version);
+                        guard.push_back((version, installed));
                     }
                 }
             }
@@ -644,11 +832,12 @@ pub(crate) enum SectionVersionRowMsg {
 pub(super) struct SectionVersionRow {
     version: VersionSummary,
     downloadable: bool,
+    installed: bool,
 }
 
 #[relm4::factory(pub(super))]
 impl FactoryComponent for SectionVersionRow {
-    type Init = VersionSummary;
+    type Init = (VersionSummary, bool);
     type Input = SectionVersionRowMsg;
     type Output = Box<VersionSummary>;
     type CommandOutput = ();
@@ -659,6 +848,7 @@ impl FactoryComponent for SectionVersionRow {
         adw::ActionRow {
             set_use_markup: true,
             set_activatable: self.downloadable,
+            set_focusable: self.downloadable,
             set_sensitive: self.downloadable,
             set_title: &download_title_markup(&self.version, self.downloadable),
             set_title_lines: 1,
@@ -675,6 +865,15 @@ impl FactoryComponent for SectionVersionRow {
                 add_css_class: channel_icon_class(self.version.channel),
             },
 
+            add_suffix = &gtk::Label {
+                set_label: "已安装",
+                add_css_class: "dmcl-content-badge",
+                add_css_class: "dim-label",
+                set_valign: gtk::Align::Center,
+                #[watch]
+                set_visible: self.installed,
+            },
+
             connect_activated[sender] => move |_| {
                 sender.input(SectionVersionRowMsg::Chosen);
             },
@@ -682,16 +881,20 @@ impl FactoryComponent for SectionVersionRow {
     }
 
     fn init_model(init: Self::Init, _index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
+        let (version, installed) = init;
         Self {
-            downloadable: is_downloadable(&init),
-            version: init,
+            downloadable: is_downloadable(&version),
+            version,
+            installed,
         }
     }
 
     fn update(&mut self, message: Self::Input, sender: FactorySender<Self>) {
         match message {
             SectionVersionRowMsg::Chosen => {
-                let _ = sender.output(Box::new(self.version.clone()));
+                if !self.installed {
+                    let _ = sender.output(Box::new(self.version.clone()));
+                }
             }
         }
     }
