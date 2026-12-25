@@ -89,8 +89,6 @@ impl SimpleComponent for GameArgsGroup {
             #[name(entry)]
             add_row = &adw::EntryRow {
                 set_title: "附加参数",
-                #[watch]
-                set_sensitive: !model.inherited,
                 #[track = "model.value != entry.text().as_str()"]
                 #[block_signal(entry_handler)]
                 set_text: &model.value,

@@ -503,10 +503,12 @@ impl Component for GameOptionsPage {
             GameOptionsMsg::GameArgsChanged(value) => {
                 let changed = self.form.change_game_args(value);
                 self.changed(changed, sender);
+                self.sync_game_args();
             }
             GameOptionsMsg::CustomInfoChanged(value) => {
                 let changed = self.form.change_custom_info(value);
                 self.changed(changed, sender);
+                self.sync_custom_info();
             }
             GameOptionsMsg::ProcessPrioritySelected(priority) => {
                 let changed = self.form.select_process_priority(priority);
