@@ -14,7 +14,7 @@ use super::detail::{
     VersionSection, channel_icon_class, channel_letter, download_title_markup, is_downloadable,
     published_label,
 };
-use super::resolve::{recommend, sort_game_versions};
+use super::version_order::{recommend, sort_game_versions};
 
 /// 推荐区只需要每个渠道的最新版，不必拉取项目全部历史版本。
 const RECOMMENDATION_FETCH_LIMIT: u32 = 100;
@@ -25,18 +25,31 @@ pub(crate) struct VersionBrowserInit {
     pub(crate) game_version: Option<String>,
     pub(crate) loader: Option<String>,
     pub(crate) recommendations_enabled: bool,
+    /// 只列当前游戏版本 + 加载器兼容的版本，不按 Minecraft 版本分组。
+    pub(crate) restricted: bool,
 }
 
 #[derive(Debug)]
 pub(crate) enum VersionBrowserMsg {
     Fetch,
+    SetProject(ProjectRef),
     Chosen(Box<VersionSummary>),
 }
 
 #[derive(Debug)]
 pub(crate) enum VersionBrowserCmd {
-    Loaded(Result<Vec<String>, String>),
-    RecommendationsLoaded(Result<Vec<VersionSummary>, String>),
+    Loaded {
+        generation: u64,
+        result: Result<Vec<String>, String>,
+    },
+    RecommendationsLoaded {
+        generation: u64,
+        result: Result<Vec<VersionSummary>, String>,
+    },
+    FilteredLoaded {
+        generation: u64,
+        result: Result<Vec<VersionSummary>, String>,
+    },
 }
 
 #[derive(Debug)]
@@ -65,6 +78,8 @@ pub(crate) struct VersionBrowser {
     game_version: Option<String>,
     loader: Option<String>,
     recommendations_enabled: bool,
+    restricted: bool,
+    generation: u64,
     fetch_started: bool,
     versions: FetchState,
     recommendations: FetchState,
@@ -202,8 +217,11 @@ impl Component for VersionBrowser {
             game_version,
             loader,
             recommendations_enabled,
+            restricted,
         } = init;
-        let recommendations_group = adw::PreferencesGroup::builder().title("推荐").build();
+        let recommendations_group = adw::PreferencesGroup::builder()
+            .title(if restricted { "兼容版本" } else { "推荐" })
+            .build();
         let recommendations_rows = FactoryVecDeque::builder()
             .launch(recommendations_group.clone())
             .forward(sender.input_sender(), VersionBrowserMsg::Chosen);
@@ -216,9 +234,11 @@ impl Component for VersionBrowser {
             game_version,
             loader,
             recommendations_enabled,
+            restricted,
+            generation: 0,
             fetch_started: false,
             versions: FetchState::Loading,
-            recommendations: if recommendations_enabled {
+            recommendations: if recommendations_enabled && !restricted {
                 FetchState::Loading
             } else {
                 FetchState::Done
@@ -244,20 +264,44 @@ impl Component for VersionBrowser {
                 }
                 self.fetch_started = true;
                 self.versions = FetchState::Loading;
-                self.recommendations = if self.recommendations_enabled {
+                self.recommendations = if self.recommendations_enabled && !self.restricted {
                     FetchState::Loading
                 } else {
                     FetchState::Done
                 };
 
                 let providers = Arc::clone(&self.providers);
+                if self.restricted {
+                    let project = self.project.clone();
+                    let game_version = self.game_version.clone();
+                    let loader = self.loader.clone();
+                    let generation = self.generation;
+                    sender.oneshot_command(async move {
+                        let result = providers
+                            .versions(
+                                &project,
+                                &VersionFilter {
+                                    game_version,
+                                    loader,
+                                    channel: None,
+                                    limit: u32::MAX,
+                                },
+                            )
+                            .await
+                            .map_err(|err| format!("{err:#}"));
+                        VersionBrowserCmd::FilteredLoaded { generation, result }
+                    });
+                    return;
+                }
+                let providers = Arc::clone(&self.providers);
                 let project = self.project.clone();
+                let generation = self.generation;
                 sender.oneshot_command(async move {
                     let result = providers
                         .game_versions(&project)
                         .await
                         .map_err(|err| format!("{err:#}"));
-                    VersionBrowserCmd::Loaded(result)
+                    VersionBrowserCmd::Loaded { generation, result }
                 });
 
                 if !self.recommendations_enabled {
@@ -270,6 +314,7 @@ impl Component for VersionBrowser {
                 let loader = self.loader.clone();
                 let providers = Arc::clone(&self.providers);
                 let project = self.project.clone();
+                let generation = self.generation;
                 sender.oneshot_command(async move {
                     let result = providers
                         .versions(
@@ -283,8 +328,26 @@ impl Component for VersionBrowser {
                         )
                         .await
                         .map_err(|err| format!("{err:#}"));
-                    VersionBrowserCmd::RecommendationsLoaded(result)
+                    VersionBrowserCmd::RecommendationsLoaded { generation, result }
                 });
+            }
+            VersionBrowserMsg::SetProject(project) => {
+                if self.project == project {
+                    return;
+                }
+                self.project = project;
+                self.generation = self.generation.wrapping_add(1);
+                self.fetch_started = false;
+                self.versions = FetchState::Loading;
+                self.recommendations = if self.recommendations_enabled && !self.restricted {
+                    FetchState::Loading
+                } else {
+                    FetchState::Done
+                };
+                self.sections.guard().clear();
+                self.recommendations_rows.guard().clear();
+                // 触发一次新的版本列表加载；状态已重置，等价于新项目首次映射。
+                let _ = sender.input_sender().send(VersionBrowserMsg::Fetch);
             }
             VersionBrowserMsg::Chosen(version) => {
                 let _ = sender.output(version);
@@ -299,47 +362,87 @@ impl Component for VersionBrowser {
         _root: &Self::Root,
     ) {
         match message {
-            VersionBrowserCmd::Loaded(result) => match result {
-                Ok(versions) => {
-                    self.versions = FetchState::Done;
-                    let ordered = sort_game_versions(versions, self.game_version.as_deref());
-                    let mut guard = self.sections.guard();
-                    guard.clear();
-                    for game_version in ordered {
-                        guard.push_back((
-                            game_version,
-                            self.project.clone(),
-                            Arc::clone(&self.providers),
-                        ));
+            VersionBrowserCmd::Loaded { generation, result } => {
+                if generation != self.generation {
+                    return;
+                }
+                match result {
+                    Ok(versions) => {
+                        self.versions = FetchState::Done;
+                        let ordered = sort_game_versions(versions, self.game_version.as_deref());
+                        let mut guard = self.sections.guard();
+                        guard.clear();
+                        for game_version in ordered {
+                            guard.push_back((
+                                game_version,
+                                self.project.clone(),
+                                Arc::clone(&self.providers),
+                            ));
+                        }
+                    }
+                    Err(err) => {
+                        self.versions = FetchState::Failed(err);
+                        self.sections.guard().clear();
                     }
                 }
-                Err(err) => {
-                    self.versions = FetchState::Failed(err);
-                    self.sections.guard().clear();
+            }
+            VersionBrowserCmd::RecommendationsLoaded { generation, result } => {
+                if generation != self.generation {
+                    return;
                 }
-            },
-            VersionBrowserCmd::RecommendationsLoaded(result) => match result {
-                Ok(versions) => {
-                    self.recommendations = FetchState::Done;
-                    let picked: Vec<VersionSummary> = recommend(
-                        &versions,
-                        self.game_version.as_deref(),
-                        self.loader.as_deref(),
-                    )
-                    .into_iter()
-                    .cloned()
-                    .collect();
-                    let mut guard = self.recommendations_rows.guard();
-                    guard.clear();
-                    for version in picked {
-                        guard.push_back(RecommendationRowInit { version });
+                match result {
+                    Ok(versions) => {
+                        self.recommendations = FetchState::Done;
+                        let picked: Vec<VersionSummary> = recommend(
+                            &versions,
+                            self.game_version.as_deref(),
+                            self.loader.as_deref(),
+                        )
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                        let mut guard = self.recommendations_rows.guard();
+                        guard.clear();
+                        for version in picked {
+                            guard.push_back(RecommendationRowInit { version });
+                        }
+                    }
+                    Err(err) => {
+                        self.recommendations = FetchState::Failed(err);
+                        self.recommendations_rows.guard().clear();
                     }
                 }
-                Err(err) => {
-                    self.recommendations = FetchState::Failed(err);
-                    self.recommendations_rows.guard().clear();
+            }
+            VersionBrowserCmd::FilteredLoaded { generation, result } => {
+                if generation != self.generation {
+                    return;
                 }
-            },
+                self.recommendations = FetchState::Done;
+                match result {
+                    Ok(mut versions) => {
+                        versions.retain(|version| {
+                            version
+                                .is_compatible(self.game_version.as_deref(), self.loader.as_deref())
+                        });
+                        versions.sort_by(|left, right| {
+                            right
+                                .published
+                                .cmp(&left.published)
+                                .then_with(|| right.id.cmp(&left.id))
+                        });
+                        self.versions = FetchState::Done;
+                        let mut guard = self.recommendations_rows.guard();
+                        guard.clear();
+                        for version in versions {
+                            guard.push_back(RecommendationRowInit { version });
+                        }
+                    }
+                    Err(err) => {
+                        self.versions = FetchState::Failed(err);
+                        self.recommendations_rows.guard().clear();
+                    }
+                }
+            }
         }
     }
 }

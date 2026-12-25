@@ -276,27 +276,19 @@ impl Component for ContentPage {
                 cleanup_error,
             } => {
                 self.upgrade.finish_running();
-                match cleanup_error {
-                    Some(err) => self.shell.page_toast(
-                        &self.page_toast,
-                        &format!("升级完成，但移除旧文件失败：{err}"),
-                    ),
-                    None => self
-                        .shell
-                        .page_toast(&self.page_toast, &format!("已升级 {count} 项内容")),
-                }
+                let text = match cleanup_error {
+                    Some(err) => format!("升级完成，但移除旧文件失败：{err}"),
+                    None => format!("已升级 {count} 项内容"),
+                };
+                self.shell.page_toast(&self.page_toast, &text);
                 self.library.mark_stale();
             }
-            ContentPageCmd::UpgradeFailed {
-                error,
-                rollback_error,
-            } => {
+            ContentPageCmd::UpgradeFailed { error } => {
                 self.upgrade.finish_running();
-                let text = match (is_cancelled_error(&error), rollback_error) {
-                    (true, Some(err)) => format!("升级已取消，但清理未完成文件失败：{err}"),
-                    (true, None) => "升级已取消".to_string(),
-                    (false, Some(err)) => format!("升级失败：{error}；清理未完成文件失败：{err}"),
-                    (false, None) => format!("升级失败：{error}"),
+                let text = if is_cancelled_error(&error) {
+                    "升级已取消".to_string()
+                } else {
+                    format!("升级失败：{error}")
                 };
                 self.shell.page_toast(&self.page_toast, &text);
                 self.library.mark_stale();

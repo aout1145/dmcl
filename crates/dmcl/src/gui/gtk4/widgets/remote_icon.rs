@@ -13,27 +13,27 @@ use dmcl_mirror::Source;
 
 use crate::gui::gtk4::widgets::online_icon::{IconCache, load_icon};
 
-pub(super) struct RemoteIconInit {
-    pub(super) container_size: i32,
-    pub(super) icon_size: i32,
-    pub(super) fallback_icon: &'static str,
-    pub(super) fallback_pixel_size: i32,
-    pub(super) source: Source,
-    pub(super) icons: IconCache,
-    pub(super) url: Option<String>,
+pub(crate) struct RemoteIconInit {
+    pub(crate) container_size: i32,
+    pub(crate) icon_size: i32,
+    pub(crate) fallback_icon: &'static str,
+    pub(crate) fallback_pixel_size: i32,
+    pub(crate) source: Source,
+    pub(crate) icons: IconCache,
+    pub(crate) url: Option<String>,
 }
 
 #[derive(Debug)]
-pub(super) enum RemoteIconMsg {
+pub(crate) enum RemoteIconMsg {
     Start,
 }
 
 #[derive(Debug)]
-pub(super) enum RemoteIconCmd {
+pub(crate) enum RemoteIconCmd {
     Loaded(Option<gdk::Texture>),
 }
 
-pub(super) struct RemoteIcon {
+pub(crate) struct RemoteIcon {
     container_size: i32,
     icon_size: i32,
     fallback_icon: &'static str,
@@ -45,7 +45,7 @@ pub(super) struct RemoteIcon {
     icon: Option<gdk::Texture>,
 }
 
-#[relm4::component(pub(super))]
+#[relm4::component(pub(crate))]
 impl Component for RemoteIcon {
     type Init = RemoteIconInit;
     type Input = RemoteIconMsg;

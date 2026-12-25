@@ -10,11 +10,10 @@ use relm4::prelude::*;
 
 use dmcl_content::{ContentType, LoaderTag};
 
-use super::download::DownloadMsg;
 use super::search::{SearchMsg, SearchState, dropdown_labels, enable_dropdown_search, string_list};
 use super::{
-    ContentCmd, ContentDownloadArgs, ContentDownloadOut, ContentDownloadPage, ContentMsg,
-    content_icon_name, content_providers, download_tab_title,
+    ContentCmd, ContentDownloadArgs, ContentDownloadPage, ContentMsg, content_icon_name,
+    content_providers, download_tab_title,
 };
 use crate::gui::gtk4::app::page_host::PageInit;
 use crate::gui::gtk4::app::{PageToast, Shell, config_store};
@@ -26,7 +25,7 @@ use crate::gui::gtk4::widgets::online_icon::icon_cache;
 impl Component for ContentDownloadPage {
     type Init = PageInit<(Rc<Shell>, adw::ApplicationWindow, ContentDownloadArgs)>;
     type Input = ContentMsg;
-    type Output = ContentDownloadOut;
+    type Output = ();
     type CommandOutput = ContentCmd;
 
     view! {
@@ -366,22 +365,6 @@ impl Component for ContentDownloadPage {
                 },
             },
 
-            add_overlay = &gtk::Button {
-                set_icon_name: "folder-download-symbolic",
-                set_tooltip_text: Some("待下载列表"),
-                set_halign: gtk::Align::End,
-                set_valign: gtk::Align::End,
-                set_margin_end: 24,
-                set_margin_bottom: 24,
-                add_css_class: "circular",
-                add_css_class: "suggested-action",
-                add_css_class: "dmcl-content-download-fab",
-                #[watch]
-                set_visible: model.has_pending_activity(),
-                connect_clicked[sender] => move |_| {
-                    sender.input(ContentMsg::Download(DownloadMsg::FabClicked));
-                },
-            },
         }
     }
 
@@ -491,12 +474,8 @@ impl Component for ContentDownloadPage {
             list,
             icons,
             detail_dialog: None,
-            pending_dialog: None,
-            pending: Vec::new(),
-            unresolved: Vec::new(),
-            active_parse: None,
+            change_dialog: None,
             watch: None,
-            next_token: 0,
         };
         model
             .tab
@@ -517,7 +496,6 @@ impl Component for ContentDownloadPage {
     }
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
-        let output = sender.clone();
         match message {
             ContentMsg::Started => {
                 self.restart_watch(&sender);
@@ -527,7 +505,6 @@ impl Component for ContentDownloadPage {
             ContentMsg::Search(message) => self.handle_search(message, sender),
             ContentMsg::Download(message) => self.handle_download(message, sender),
         }
-        self.emit_pending_dirty(&output);
     }
 
     fn update_cmd(
@@ -536,11 +513,14 @@ impl Component for ContentDownloadPage {
         sender: ComponentSender<Self>,
         _root: &Self::Root,
     ) {
-        let output = sender.clone();
         match message {
             ContentCmd::Search(message) => self.handle_search_cmd(message, sender),
-            ContentCmd::Download(message) => self.handle_download_cmd(message, sender),
+            ContentCmd::CleanupFailed(error) => {
+                self.shell.page_toast(
+                    &self.page_toast,
+                    &format!("下载完成，但移除旧文件失败：{error}"),
+                );
+            }
         }
-        self.emit_pending_dirty(&output);
     }
 }

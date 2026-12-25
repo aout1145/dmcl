@@ -51,6 +51,45 @@ fn is_disabled(path: &Path) -> bool {
         .is_some_and(|name| name.to_string_lossy().ends_with(".disabled"))
 }
 
+pub(crate) fn disabled_path(path: &Path) -> bool {
+    is_disabled(path)
+}
+
+/// 只列出内容目录里的顶层条目并计算单文件 SHA1，不解析元数据或图标。
+pub(crate) async fn list_content_hashes(
+    content_dir: &Path,
+    kind: ContentType,
+) -> Result<Vec<(PathBuf, String)>> {
+    match kind {
+        ContentType::Mod => {
+            let files = mods::list_files(content_dir).await?;
+            tokio::task::spawn_blocking(move || {
+                parallel_map(files, |path| {
+                    let sha1 = cached_sha1(&path);
+                    (path, sha1)
+                })
+            })
+            .await
+            .context("计算内容文件摘要任务崩溃")
+        }
+        ContentType::ResourcePack | ContentType::ShaderPack => {
+            let packs = packs::list_paths(content_dir, kind).await?;
+            tokio::task::spawn_blocking(move || {
+                parallel_map(packs, |(path, archive)| {
+                    let sha1 = if archive {
+                        cached_sha1(&path)
+                    } else {
+                        String::new()
+                    };
+                    (path, sha1)
+                })
+            })
+            .await
+            .context("计算内容文件摘要任务崩溃")
+        }
+    }
+}
+
 /// 取文件的 SHA1，内容未变化时复用进程内缓存；读不到文件时返回空串。
 pub(crate) fn cached_sha1(path: &Path) -> String {
     FILE_HASH_CACHE
@@ -108,19 +147,6 @@ pub struct LocalEntry {
     pub loader: Option<Loader>,
     pub description: Option<String>,
     pub icon: Option<Vec<u8>>,
-}
-
-/// 只列出内容目录里可在线识别的内容文件路径，不解析元数据与哈希；供依赖解析使用。
-pub(crate) async fn list_content_paths(
-    content_dir: &Path,
-    kind: ContentType,
-) -> Result<Vec<PathBuf>> {
-    match kind {
-        ContentType::Mod => mods::list_files(content_dir).await,
-        ContentType::ResourcePack | ContentType::ShaderPack => {
-            packs::list_archive_paths(content_dir, kind).await
-        }
-    }
 }
 
 /// 去掉 `§` 加一个字符的旧版格式码。

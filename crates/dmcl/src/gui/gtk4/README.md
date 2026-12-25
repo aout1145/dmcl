@@ -103,7 +103,7 @@ View（从模型声明式渲染）**。
   `update_cmd` 的签名带 `root: &Self::Root`。宏在 `update` / `update_cmd` 之后自动刷新视图。
 - 后台任务通过组件命令启动并回传到 `CommandOutput`，在 `update_cmd` 中处理：
 
-  ```rust
+  ```rust,ignore
   #[derive(Debug)]
   enum JavaDialogCmd {
       ProbeFinished {
@@ -165,7 +165,7 @@ View（从模型声明式渲染）**。
   `gtk::FileDialog::open_future` 返回非 `Send` 且依赖 GLib 主上下文的 future，不在 tokio
   命令里 await 它：
 
-  ```rust
+  ```rust,ignore
   let input = sender.input_sender().clone();
   dialog.open(parent.as_ref(), None::<&gio::Cancellable>, move |result| {
       let _ = input.send(JavaDialogMsg::PathPicked(/* ... */));
@@ -182,7 +182,7 @@ View（从模型声明式渲染）**。
 - 父组件把子组件存成 `Controller<Child>`，用 `.forward(sender.input_sender(), |out| ...)`
   把 Output 映射成父组件的 Input：
 
-  ```rust
+  ```rust,ignore
   let dialog = JavaDialog::builder()
       .launch(JavaDialogInit { /* ... */ })
       .forward(sender.input_sender(), |msg| JavaPageMsg::DialogOut(msg));
@@ -198,8 +198,7 @@ View（从模型声明式渲染）**。
 - 子→父只用 `sender.output(...)`，不调用父组件方法或访问父组件状态。
 - 单向数据流：View 只把意图往上发（Output），由状态持有者修改模型，再把状态变化以消息 /
   参数往下传；多个组件不各自持有同一份可变业务状态，也不用跨组件共享的 `Rc<Cell<bool>>`
-  上报脏状态——由子组件输出 `Dirty(bool)` / `PendingDirty(bool)` 消息，父组件持有自己的
-  普通字段。
+  上报脏状态——由子组件输出 `Dirty(bool)` 消息，父组件持有自己的普通字段。
 - 父组件持有子对话框的 `Option<Controller<...>>`，同一时间只允许一个同类模态对话框，
   已打开时忽略重复打开请求。
 - 共享配置只通过 `ConfigStore`：组件持有 `ConfigRef`，写走 `update`，其他组件通过
@@ -212,7 +211,7 @@ View（从模型声明式渲染）**。
 - 可变的控件属性写在 `view!` 里并加 `#[watch]`；仅在条件成立时赋值用
   `#[track = "布尔表达式"]`：
 
-  ```rust
+  ```rust,ignore
   gtk::Label {
       #[watch]
       set_label: &model.summary,
@@ -237,7 +236,7 @@ View（从模型声明式渲染）**。
 - `view!` 支持条件 `if` / `match model.some_enum`。在 `match` 分支里解构枚举并引用解构出的
   变量时，使用该变量的属性带 `#[watch]`（或 `#[track = "..."]`）：
 
-  ```rust
+  ```rust,ignore
   gtk::Label {
       #[watch]
       set_label: msg,
@@ -266,7 +265,7 @@ View（从模型声明式渲染）**。
   `#[block_signal(handler)]`；数字框、下拉框、开关和 CheckButton 同理。不使用 `Cell<bool>`
   之类的同步标志屏蔽信号，也不为局部改动引入 `relm4::binding` 风格：
 
-  ```rust
+  ```rust,ignore
   #[name(path_row)]
   add = &adw::EntryRow {
       set_title: "可执行文件",
@@ -297,7 +296,7 @@ View（从模型声明式渲染）**。
   `on_probe_finished(&mut self, generation, result) -> DialogAction`、
   `on_submit(&mut self) -> DialogAction`；返回的动作只描述副作用：
 
-  ```rust
+  ```rust,ignore
   enum DialogAction {
       None,
       StartProbe { generation: u64, path: PathBuf },
@@ -329,7 +328,7 @@ View（从模型声明式渲染）**。
   打开时的数据快照 / 依赖。
 - 关闭 / 响应信号只发送 Input 消息：
 
-  ```rust
+  ```rust,ignore
   adw::Dialog {
       connect_closed[sender] => move |_| {
           sender.input(JavaDialogMsg::Closed);
@@ -339,8 +338,7 @@ View（从模型声明式渲染）**。
   ```
 
 - 关闭动作：完整 `Component` 优先使用 `update` 参数里的 `root: &Self::Root` 调用
-  `root.close()`，不把 widget 存进 Model；若用 `SimpleComponent` 且确实需要，遵循现有
-  `PendingDialog` / `UpgradeDialog` 的 `dialog: adw::Dialog` 字段写法。
+  `root.close()`，不把 widget 存进 Model；需要异步命令的对话框同样用完整 `Component`。
 - 显示用 `glib::idle_add_local_once(move || dialog.present(Some(&window)))` 之类的延后
   `present`；父窗口取 `relm4::main_adw_application().active_window()` / 应用主窗口或由
   调用方传入。
@@ -440,14 +438,16 @@ gtk4/
 │   └── download/                # 新建实例页、内容下载页与公共组件
 │       ├── common/              # InstanceSummary / VersionSelect / LoaderSelector
 │       ├── custom/              # 「自定义」新建实例页与 PostInstall
-│       └── content/             # 通用内容下载页、详情 / 待下载 / 升级任务
+│       └── content/             # 通用内容下载页、详情与下载任务
 ├── widgets/                     # 跨页面复用的部件与逻辑
 │   ├── account_avatar.rs        # 账户头像：默认皮肤、微软皮肤拉取与共享有界缓存
 │   ├── account_login.rs         # 微软设备代码登录窗口与流程（账户页 / 启动重试共用）
 │   ├── category_picker.rs       # 分类选择器（新建实例 / 实例设置）
+│   ├── content_change/          # 内容更改对话框：差异行、依赖开关与版本改选（下载页 / 实例内容页共用）
 │   ├── content_list/            # 内容列表：列表组件与视口懒加载 / 行与徽章组件
 │   ├── instance_icon.rs         # 实例图标来源、自动规则与 PNG 编码
-│   └── online_icon.rs           # 在线图标：共享有界缓存与加载解码
+│   ├── online_icon.rs           # 在线图标：共享有界缓存与加载解码
+│   └── remote_icon.rs           # 在线内容图标组件：异步加载与占位显示
 └── assets/                      # 内置素材
     ├── icons/                   # 实例图标内置素材
     └── avatars/                 # 离线账户默认皮肤头像素材
@@ -467,7 +467,8 @@ gtk4/
 | 首选项公共组件 | `ChoiceRow`、Java 选项列表、探测缓存与展示文案 | [pages/settings/common/README.md](pages/settings/common/README.md) |
 | 下载域与公共组件 | 数据流、`InstanceSummary`、`VersionSelect`、`LoaderSelector` | [pages/download/README.md](pages/download/README.md) |
 | 新建实例页 | `CustomPage` 的装配、联动与安装 | [pages/download/custom/README.md](pages/download/custom/README.md) |
-| 内容下载页 | `ContentDownloadPage`：在线检索、项目详情、依赖解析与待下载列表 | [pages/download/content/README.md](pages/download/content/README.md) |
+| 内容下载页 | `ContentDownloadPage`：在线检索、项目详情与下载任务 | [pages/download/content/README.md](pages/download/content/README.md) |
+| 内容更改对话框 | `ChangeDialog`、差异行与依赖开关、`VersionChooser` | [widgets/content_change/README.md](widgets/content_change/README.md) |
 
 ## 消息与边界
 

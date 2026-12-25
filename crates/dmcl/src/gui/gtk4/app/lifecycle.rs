@@ -72,29 +72,13 @@ impl AppModel {
         }
     }
 
-    /// 关闭主窗口：有待放弃的「需要确认」内容页时先确认，再进入任务退出流程。
+    /// 关闭主窗口：直接进入任务退出流程。
     pub(super) fn request_close_main(
         &self,
-        root: &adw::ApplicationWindow,
-        sender: &ComponentSender<Self>,
+        _root: &adw::ApplicationWindow,
+        _sender: &ComponentSender<Self>,
     ) {
-        let pending = self.content_tabs.values().any(|entry| entry.pending_dirty);
-        if !pending {
-            let _ = self.tasks_center.sender().send(TaskMsg::CloseMain);
-            return;
-        }
-        let input = sender.input_sender().clone();
-        confirm_discard(
-            root,
-            "放弃待下载内容？",
-            "关闭主窗口会丢失待下载的内容",
-            "放弃",
-            move |discard| {
-                if discard {
-                    let _ = input.send(AppMsg::CloseMainConfirmed);
-                }
-            },
-        );
+        let _ = self.tasks_center.sender().send(TaskMsg::CloseMain);
     }
 
     pub(super) fn on_tab_close_requested(
@@ -116,28 +100,6 @@ impl AppModel {
                 "放弃未应用的更改？",
                 "补丁或加载器更改尚未应用，关闭标签后会丢失。",
                 "放弃更改",
-                move |discard| {
-                    let _ = input.send(AppMsg::TabCloseResult {
-                        page: page_for_reply.clone(),
-                        discard,
-                    });
-                },
-            );
-            return;
-        }
-        let pending_dirty = self
-            .content_tabs
-            .values()
-            .find(|entry| entry.tab == page)
-            .is_some_and(|entry| entry.pending_dirty);
-        if pending_dirty {
-            let input = sender.input_sender().clone();
-            let page_for_reply = page;
-            confirm_discard(
-                root,
-                "放弃待下载内容？",
-                "关闭页面后会丢失待下载的内容",
-                "放弃",
                 move |discard| {
                     let _ = input.send(AppMsg::TabCloseResult {
                         page: page_for_reply.clone(),

@@ -243,6 +243,36 @@ impl VersionSummary {
         true
     }
 
+    /// 两个版本是否表示同一个发布版本（跨平台比较时不依赖发布时间与标题文案）。
+    ///
+    /// 比较项目内版本 id、主文件哈希；同一提供方内再比较平台给出的版本号字段。
+    /// 不解析展示文案中的版本号。
+    pub fn same_version(&self, other: &Self) -> bool {
+        if self.project == other.project && self.id == other.id {
+            return true;
+        }
+        if let (Some(left), Some(right)) = (self.primary_file(), other.primary_file()) {
+            for (left, right) in [
+                (left.sha512.as_deref(), right.sha512.as_deref()),
+                (left.sha1.as_deref(), right.sha1.as_deref()),
+            ] {
+                if let (Some(left), Some(right)) = (left, right)
+                    && !left.trim().is_empty()
+                    && left.trim().eq_ignore_ascii_case(right.trim())
+                {
+                    return true;
+                }
+            }
+        }
+        if let (Some(left), Some(right)) = (self.version.as_deref(), other.version.as_deref())
+            && !left.trim().is_empty()
+            && left.trim().eq_ignore_ascii_case(right.trim())
+        {
+            return true;
+        }
+        false
+    }
+
     /// 版本展示标签：优先版本号，其次标题，最后回退文件名。
     pub fn label(&self, file_name: &str) -> String {
         if let Some(value) = self

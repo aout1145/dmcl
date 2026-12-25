@@ -168,6 +168,31 @@ impl Provider for CurseForge {
         })
     }
 
+    async fn project_by_slug(
+        &self,
+        slug: &str,
+        kind: ContentType,
+    ) -> Result<Option<ProjectSummary>> {
+        if non_empty_slug(slug).is_none() {
+            return Ok(None);
+        }
+        let params = [
+            format!("gameId={GAME_ID}"),
+            format!("classId={}", class_id(kind)),
+            format!("slug={}", encode_component(slug.trim())),
+            "index=0".to_string(),
+            "pageSize=10".to_string(),
+        ];
+        let page: Page<WireMod> = self
+            .get(&format!("{BASE}/mods/search?{}", params.join("&")))
+            .await?;
+        Ok(page.data.iter().find_map(|provider| {
+            provider
+                .to_summary()
+                .filter(|summary| summary.kind == kind && summary.slug == slug.trim())
+        }))
+    }
+
     async fn projects(&self, ids: &[String]) -> Result<Vec<ProjectSummary>> {
         let mut ids: Vec<u64> = ids.iter().filter_map(|id| id.parse().ok()).collect();
         if ids.is_empty() {
@@ -615,6 +640,11 @@ fn content_type(class_id: u32) -> Option<ContentType> {
     }
 }
 
+fn non_empty_slug(slug: &str) -> Option<&str> {
+    let slug = slug.trim();
+    (!slug.is_empty()).then_some(slug)
+}
+
 fn page_url(kind: ContentType, slug: &str) -> String {
     let section = match kind {
         ContentType::Mod => "mc-mods",
@@ -869,7 +899,8 @@ struct WireMod {
 impl WireMod {
     fn to_summary(&self) -> Option<ProjectSummary> {
         let kind = content_type(self.class_id?)?;
-        let page_url = page_url(kind, &self.slug);
+        let slug = non_empty_slug(&self.slug)?;
+        let page_url = page_url(kind, slug);
         let categories = dedup(self.categories.iter().map(category_tag).collect());
         let loaders = dedup(
             self.latest_files_indexes
@@ -881,7 +912,7 @@ impl WireMod {
         );
         Some(ProjectSummary {
             project: ProjectRef::new(ProviderId::CurseForge, self.id.to_string()),
-            slug: self.slug.clone(),
+            slug: slug.to_string(),
             page_url,
             name: self.name.clone(),
             description: self.summary.clone(),
@@ -1005,6 +1036,17 @@ mod tests {
                 relation_type: 3,
             }],
         }
+    }
+
+    #[test]
+    fn summaries_require_a_non_empty_slug() {
+        let blank: WireMod =
+            serde_json::from_str(r#"{"id":7,"name":"Example","slug":"  ","classId":6}"#).unwrap();
+        assert!(blank.to_summary().is_none());
+        let valid: WireMod =
+            serde_json::from_str(r#"{"id":7,"name":"Example","slug":" example ","classId":6}"#)
+                .unwrap();
+        assert_eq!(valid.to_summary().unwrap().slug, "example");
     }
 
     #[test]

@@ -39,13 +39,12 @@ pub(crate) async fn scan(dir: &Path, kind: ContentType) -> Result<Vec<LocalConte
         .context("内容包扫描任务崩溃")
 }
 
-/// 只列出文件形态内容包的路径；目录形态没有单文件哈希，不参与在线识别。
-pub(crate) async fn list_archive_paths(dir: &Path, kind: ContentType) -> Result<Vec<PathBuf>> {
+/// 列出资源包 / 光影目录下的顶层内容路径与是否为 zip 文件，不解析内容。
+pub(crate) async fn list_paths(dir: &Path, kind: ContentType) -> Result<Vec<(PathBuf, bool)>> {
     Ok(list_packs(dir, kind)
         .await?
         .into_iter()
-        .filter(|pack| pack.archive)
-        .map(|pack| pack.path)
+        .map(|pack| (pack.path, pack.archive))
         .collect())
 }
 

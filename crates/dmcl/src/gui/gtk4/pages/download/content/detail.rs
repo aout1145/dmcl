@@ -11,15 +11,14 @@ use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use dmcl_content::{
-    Channel, ContentType, LoaderTag, ProjectRef, ProjectSummary, ProjectVersion, Providers,
-    Relation, VersionFilter, VersionSummary,
+    Channel, ContentType, LoaderTag, ProjectRef, ProjectSummary, Providers, VersionFilter,
+    VersionSummary,
 };
 use dmcl_mirror::Source;
 
-use super::confirm::{ConfirmDialog, ConfirmInit, ConfirmOut};
-use super::icon::{RemoteIcon, RemoteIconInit};
 use super::versions::{VersionBrowser, VersionBrowserInit};
 use crate::gui::gtk4::dialog_content;
+use crate::gui::gtk4::widgets::remote_icon::{RemoteIcon, RemoteIconInit};
 
 /// 详情对话框初始化参数。
 pub(crate) struct DetailInit {
@@ -31,11 +30,7 @@ pub(crate) struct DetailInit {
     pub(crate) game_version: Option<String>,
     /// 检索时选择的加载器 id。
     pub(crate) loader: Option<String>,
-    /// 实例的目标游戏版本与加载器；确认框据此判断所选版本是否兼容。
-    pub(crate) instance_game_version: Option<String>,
-    pub(crate) instance_loader: Option<String>,
     pub(crate) kind: ContentType,
-    pub(crate) concurrency: usize,
 }
 
 /// 详情对话框发给页面的消息。
@@ -44,7 +39,6 @@ pub(crate) enum DetailMsg {
     Closed,
     Chosen(Box<VersionSummary>),
     FitCategories,
-    ConfirmOut(ConfirmOut),
 }
 
 /// 详情对话框发给主下载页的回调。
@@ -52,25 +46,16 @@ pub(crate) enum DetailMsg {
 pub(crate) enum DetailOut {
     Chosen {
         summary: Box<ProjectSummary>,
-        version: Box<ProjectVersion>,
-        optional: Vec<Relation>,
+        version: Box<VersionSummary>,
     },
     Closed,
 }
 
 pub(crate) struct DetailDialog {
-    window: gtk::Window,
     summary: ProjectSummary,
     provider_label: &'static str,
-    providers: Arc<Providers>,
-    source: Source,
-    icons: crate::gui::gtk4::widgets::online_icon::IconCache,
     icon: Controller<RemoteIcon>,
     browser: Controller<VersionBrowser>,
-    confirm_dialog: Option<Controller<ConfirmDialog>>,
-    instance_game_version: Option<String>,
-    instance_loader: Option<String>,
-    concurrency: usize,
 }
 
 #[relm4::component(pub(crate))]
@@ -188,10 +173,8 @@ impl Component for DetailDialog {
             icons,
             game_version,
             loader,
-            instance_game_version,
-            instance_loader,
             kind,
-            concurrency,
+            ..
         } = init;
 
         let recommendations_enabled =
@@ -203,6 +186,7 @@ impl Component for DetailDialog {
                 game_version,
                 loader,
                 recommendations_enabled,
+                restricted: false,
             })
             .forward(sender.input_sender(), DetailMsg::Chosen);
         let provider_label = summary.project.provider.display_name();
@@ -212,24 +196,16 @@ impl Component for DetailDialog {
                 icon_size: 72,
                 fallback_icon: super::content_icon_name(kind),
                 fallback_pixel_size: 48,
-                source: source.clone(),
+                source,
                 icons: Arc::clone(&icons),
                 url: summary.icon_url.clone(),
             })
             .detach();
         let model = DetailDialog {
-            window: window.clone(),
             summary,
             provider_label,
-            providers,
-            source,
-            icons,
             icon,
             browser,
-            confirm_dialog: None,
-            instance_game_version,
-            instance_loader,
-            concurrency,
         };
         let icon_widget = model.icon.widget().clone();
         let browser_widget = model.browser.widget().clone();
@@ -263,36 +239,13 @@ impl Component for DetailDialog {
                 let _ = sender.output(DetailOut::Closed);
             }
             DetailMsg::Chosen(version) => {
-                if self.confirm_dialog.is_some() {
-                    return;
-                }
-                let controller = ConfirmDialog::builder()
-                    .launch(ConfirmInit {
-                        window: self.window.clone(),
-                        summary: self.summary.clone(),
-                        version: *version,
-                        providers: Arc::clone(&self.providers),
-                        source: self.source.clone(),
-                        icons: Arc::clone(&self.icons),
-                        instance_game_version: self.instance_game_version.clone(),
-                        instance_loader: self.instance_loader.clone(),
-                        concurrency: self.concurrency,
-                    })
-                    .forward(sender.input_sender(), DetailMsg::ConfirmOut);
-                self.confirm_dialog = Some(controller);
+                let _ = sender.output(DetailOut::Chosen {
+                    summary: Box::new(self.summary.clone()),
+                    version,
+                });
             }
             // 空消息只用来触发下一次 view 刷新，让 post_view 重新测量分类文字。
             DetailMsg::FitCategories => {}
-            DetailMsg::ConfirmOut(out) => match out {
-                ConfirmOut::Add { version, optional } => {
-                    let _ = sender.output(DetailOut::Chosen {
-                        summary: Box::new(self.summary.clone()),
-                        version,
-                        optional,
-                    });
-                }
-                ConfirmOut::Closed => self.confirm_dialog = None,
-            },
         }
     }
 

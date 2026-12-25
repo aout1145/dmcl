@@ -1,9 +1,9 @@
 # dmcl-content
 
-本地内容扫描、在线内容提供方（Modrinth 与 CurseForge）、已装内容识别、依赖解析与升级
-检查。负责把内容目录里的内容文件解析成展示信息、按哈希在线反查版本，并从已选版本递归解析
-要一并安装的依赖，或检查本地内容的最新兼容版本、计算目标路径与升级依赖；不读配置文件，
-也不写盘。
+本地内容扫描、在线内容提供方（Modrinth 与 CurseForge）、已装内容识别、统一的内容更改
+模型（当前状态 + 需求依赖图 → 差异与执行计划）与升级检查。负责把内容目录里的内容文件解析
+成展示信息、按哈希在线反查版本，计算新安装 / 升级 / 降级 / 依赖补齐要下载的目标路径与待
+清理旧文件，或检查本地内容的最新兼容版本；不读配置文件，也不写盘。
 
 内容目录和内容提供方都由调用方传入；本地元数据只用于展示。所有实现模块都是私有的，
 公开接口只在 crate 根导出：调用方统一通过 `Providers` 与 `ProviderId` / `ProjectRef`
@@ -21,12 +21,18 @@ src/
     curseforge.rs CurseForge API、Murmur2 指纹、classId / modLoaderType 映射
     modrinth.rs   Modrinth API、wire 类型转换、版本级依赖归一
   local/
-    mod.rs        LocalContent / LocalEntry、内容目录扫描、文件哈希复用与内容路径列表
+    mod.rs        LocalContent / LocalEntry、内容目录扫描、文件哈希复用
     mods/         mods/ 扫描、并行解析、各加载器元数据
     packs/        resourcepacks/ 与 shaderpacks/ 扫描，zip 或目录
-  contents.rs     InstalledContent 与按平台列表的轻量目录识别
-  resolve.rs      依赖解析：ContentContext、Resolver、按需识别已装内容
-  upgrade.rs      升级检查：检查单候选、计算目标路径、汇总并解析升级依赖
+  installed.rs    InstalledContent：本地内容文件与在线识别结果
+  change/
+    mod.rs        统一内容更改模型的对外导出
+    state.rs      ChangeContext / ChangeRoot / CurrentState / Installed / InstalledFile /
+                  ChangeAction：扫描与差异判定
+    graph.rs      Node / Candidate / NodeId / DesiredGraph：Arena 节点、依赖边与裁剪
+    plan.rs       ApplyPlan：目标路径、冲突检查与清理列表
+    session.rs    ChangeSession：打开、依赖解析、图编辑与待选重算
+  upgrade.rs      升级检查：UpgradeContext、检查单候选并汇总根项目的关键兼容版本候选
 ```
 
 ## 约定
@@ -111,28 +117,24 @@ src/
   `Relation { project, version, kind }`：`Required` / `Optional` / `Incompatible` /
   `Bundled` 原样保留，具体怎么用由调用方决定；依赖解析只自动处理 `Required` 并跳过
   `Bundled`。Modrinth 的版本级依赖在解析单个版本时用 `/v2/versions?ids=` 批量补出项目 id。
-- 依赖解析由 `resolve` 负责：`ContentContext` 统一携带 `providers`、内容类型、安装目录、
-  游戏版本与加载器；`Resolver::new(context, concurrency)` 创建一次解析会话，
-  `add(selected, summary, version, optional)` 把手动选择的版本加入已选列表并递归补齐未安装的
-  `Required` 依赖，`add_roots(selected, roots)` 批量加入升级根项目。手动选择的版本与给定
-  游戏版本或加载器不兼容时只加入该版本，不解析依赖；没有 `Required` 依赖且没有可选依赖时
-  直接加入根项目，不扫描已装目录。依赖图不跨平台，解析需要判断已装依赖时只向根项目所属平台
-  （以及根关系涉及的平台）反查已装内容：只列出内容文件路径，不解析已装模组的 jar 元数据与
-  图标，哈希和识别请求由全局文件哈希缓存与响应缓存复用；已装内容按同平台项目 id 跳过。
-  同一项目已在已选列表里时，依赖只在发布时间更新时替换，手动选择总是替换同项目。依赖版本
-  优先使用平台钉住且兼容当前游戏版本与加载器的版本；否则按 Modrinth App 的规则，在当前
-  游戏版本与加载器兼容的版本中先取最新正式版（`Release`），没有正式版才放宽到 `Beta`，
-  再没有才取 `Alpha`。依赖按层并发解析：每层先按平台批量取缺失的项目摘要，同一项目（及平台
-  钉住的版本）去重后通过 `JoinSet` 在并发上限内解析完整版本，已解析结果跨层缓存，过时版本
-  的依赖不再展开，最后按原关系顺序合并；异常或取消会中止同层未完成任务。
+- **统一内容更改由 `change` 负责**：`ChangeSession::open` 传入内容目录、实例游戏版本与
+  加载器、根项目（摘要 + 版本摘要），扫描 `CurrentState`（按非空 slug 跨平台聚合已装文件，
+  摘要与其他平台识别复用 `Providers` 缓存），建立 `DesiredGraph` 并解析依赖。图节点由 Arena
+  持有，只保存 `slug`、完整 `ProjectVersion` 和用 `NodeId` 表示的依赖边；展示用
+  `ProjectSummary` 留在图外摘要缓存。各提供方构造 `ProjectSummary` 时校验 `slug` 非空。
+  依赖解析：必需依赖缺失时自动加入；已装必需依赖在关系钉住版本且目标版本不同时默认加入，
+  否则保持当前版本；可选依赖解析具体版本后进入待选列表，每次图变化后从现存节点重算。图
+  操作按进入节点的现有关系先建入边再展开必需依赖，成环的边不建；删除或替换版本后按可达性
+  稠密裁剪并重映射 `NodeId`。差异动作区分新增 / 升级 / 降级 / 替换，升级与降级按版本
+  `published` 比较，相同或未知回退为替换。`ApplyPlan::build` 生成待下载目标与成功后清理的
+  旧文件，校验目标重名、旧文件清理冲突、覆盖无法识别的文件与已有文件，并沿用旧文件停用
+  `.disabled` 状态；`ChangeSession` 同时保存显式改版本（可切换平台）与移除节点的操作入口。
+  必需或可选依赖的请求 / 数据错误会返回错误，由界面整框提示并允许重试；仅没有兼容当前游戏
+  版本与加载器的版本时不报错，供界面显示「无兼容版本」。
 - 升级检查由 `upgrade` 负责：`check_candidate(context, candidate, latest)` 检查单个本地候选，
-  按实例游戏版本与加载器取最新兼容版本（`latest` 已查到时可传入直接复用，避免重复请求版本
-  列表）、读取完整版本并算出替换目标（保留 `.disabled`）。`plan_upgrades(context, concurrency,
-  outcomes)` 汇总候选结果、按项目或 slug 去重、拼出逐项错误，并在需要时按需识别已装内容解析
-  缺失的必需依赖，产出 `UpgradePlan`。调用方可把每个候选作为一个任务并行检查，
-  最后再调用 `plan_upgrades`；`UpgradePlan::target_path` 给出根项目与依赖的目标路径，
-  `download_targets` 校验目标重名、与待清理旧文件冲突及覆盖已有文件，`cleanup_paths` 给出
-  去重后的待移除旧路径。这里只做查询与规划，下载和写盘由调用方负责。
+  按实例游戏版本与加载器取最新兼容版本（`latest` 已查到时可传入直接复用），返回根项目候选
+  （`ProjectSummary` + `VersionSummary`）；`collect_upgrades` 汇总候选并拼出逐项错误。它不
+  再解析依赖或生成升级计划，跨平台同 slug 候选合并、目标路径与清理统一交给 `ChangeSession`。
 - 两个平台的版本列表都在本地按发布时间从新到旧排序，不依赖 API 返回顺序。
 - 资源包和光影可以是 zip 或未打包目录：名称取文件 / 目录名（去掉 `.disabled` 和 `.zip`），
   图标取根目录的 `pack.png`，资源包再读 `pack.mcmeta` 的描述（文本组件摊平成纯文本）。
