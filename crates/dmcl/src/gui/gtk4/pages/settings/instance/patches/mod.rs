@@ -6,7 +6,7 @@
 //! 由「调整」分组统一应用加载器与补丁。
 //!
 //! 第一行 Minecraft 固定不可拖动；其余行通过 [`drag_list`] 调整顺序，补丁间依赖只约束
-//! 相对先后，违反依赖顺序的拖动会被忽略。
+//! 相对先后，违反依赖顺序的拖动会被忽略；导入或启用会破坏依赖顺序的补丁时拒绝并提示。
 
 mod dialog;
 
@@ -248,16 +248,37 @@ impl PatchEditor {
         move_item(&mut self.items, mv);
     }
 
-    fn toggle_builtin(&mut self, key: &str, enabled: bool) {
-        if let Some(PatchItem::Builtin {
-            enabled: current, ..
+    fn toggle_builtin(&mut self, key: &str, enabled: bool) -> Result<(), String> {
+        let Some(PatchItem::Builtin {
+            patch,
+            enabled: current,
         }) = self
             .items
             .iter_mut()
             .find(|item| item.key() == key && matches!(item, PatchItem::Builtin { .. }))
-        {
-            *current = enabled;
+        else {
+            return Ok(());
+        };
+        if *current == enabled {
+            return Ok(());
         }
+        let title = patch.name;
+        *current = enabled;
+        if !dependency_order_valid(&self.items) {
+            if let Some(PatchItem::Builtin {
+                enabled: current, ..
+            }) = self
+                .items
+                .iter_mut()
+                .find(|item| item.key() == key && matches!(item, PatchItem::Builtin { .. }))
+            {
+                *current = !enabled;
+            }
+            return Err(format!(
+                "启用「{title}」会破坏补丁依赖顺序，请先调整补丁顺序。"
+            ));
+        }
+        Ok(())
     }
 
     fn remove_user(&mut self, key: &str) {
@@ -436,9 +457,16 @@ fn add_user_patch(items: &mut Vec<PatchItem>, patch: VersionJsonPatch) -> Result
     if items.iter().any(|item| item.key() == patch.id) {
         return Err(format!("已存在 id 为「{}」的补丁。", patch.id));
     }
+    let id = patch.id.clone();
     items.push(PatchItem::User {
         patch: Box::new(patch),
     });
+    if !dependency_order_valid(items) {
+        items.pop();
+        return Err(format!(
+            "已有补丁依赖「{id}」，导入后必须排在其依赖者之前。"
+        ));
+    }
     Ok(())
 }
 
@@ -638,6 +666,57 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn imported_patch_that_breaks_dependency_order_is_rejected() {
+        let mut items = vec![PatchItem::User {
+            patch: Box::new(patch(json!({
+                "id": "dependent",
+                "name": "Dependent",
+                "version": "1",
+                "requires": [{"kind": "patch", "id": "base"}]
+            }))),
+        }];
+        let err = add_user_patch(
+            &mut items,
+            patch(json!({"id": "base", "name": "Base", "version": "1"})),
+        )
+        .unwrap_err();
+        assert!(err.contains("base"));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].key(), "dependent");
+        assert!(dependency_order_valid(&items));
+    }
+
+    #[test]
+    fn enabling_builtin_that_breaks_dependency_order_is_rejected() {
+        let state = supported_state(vec![
+            patch(json!({
+                "id": "needs-fix",
+                "name": "Needs Fix",
+                "version": "1",
+                "requires": [{"kind": "patch", "id": "lwjgl2-ime-fix"}]
+            })),
+            patch(json!({
+                "id": "lwjgl2-ime-fix",
+                "name": "LWJGL2 IME Fix",
+                "version": "0.0.1"
+            })),
+        ]);
+        let mut editor = PatchEditor::new(&state);
+        let keys: Vec<&str> = editor.items.iter().map(PatchItem::key).collect();
+        assert_eq!(keys, ["needs-fix", "lwjgl2-ime-fix"]);
+
+        editor.toggle_builtin("lwjgl2-ime-fix", false).unwrap();
+        let err = editor.toggle_builtin("lwjgl2-ime-fix", true).unwrap_err();
+        assert!(err.contains("LWJGL2 IME Fix"));
+        let enabled: Vec<(&str, bool)> = editor
+            .items
+            .iter()
+            .map(|item| (item.key(), item.enabled()))
+            .collect();
+        assert_eq!(enabled, [("needs-fix", true), ("lwjgl2-ime-fix", false)]);
     }
 
     #[test]

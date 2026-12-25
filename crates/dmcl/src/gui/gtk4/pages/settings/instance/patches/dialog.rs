@@ -175,7 +175,10 @@ impl Component for PatchesDialog {
                 self.refresh_rows();
             }
             PatchesDialogMsg::Toggle { key, enabled } => {
-                self.editor.toggle_builtin(&key, enabled);
+                match self.editor.toggle_builtin(&key, enabled) {
+                    Ok(()) => self.notice = None,
+                    Err(err) => self.notice = Some(err),
+                }
                 self.refresh_rows();
             }
             PatchesDialogMsg::Remove(key) => {
