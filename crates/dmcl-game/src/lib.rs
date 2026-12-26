@@ -37,6 +37,7 @@ pub use natives::{ensure_natives, extract_natives};
 pub use options::{GameFilesOptions, download_planned};
 pub use plan::{
     PlannedFile, base_name, native_artifact, plan_asset_objects, plan_assets_index,
-    plan_client_jar, plan_files, plan_libraries, plan_native_jars, plan_natives,
+    plan_client_jar, plan_files, plan_libraries, plan_libraries_all, plan_native_jars,
+    plan_natives,
 };
 pub use version::{ResolvedVersion, VersionRef, main_jar_path, main_jar_path_for, resolve_version};

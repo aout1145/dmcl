@@ -34,7 +34,9 @@ instance_lock.rs 进程内实例级互斥锁与对应的任务图入口
 
 「这个版本由哪些文件组成」是纯函数，输入版本字段，输出待检查 / 下载的文件列表。规划阶段
 的 URL 是真实地址，真正下载时才按 `dmcl_mirror::Source` 展开候选地址。这样安装、启动与
-加载器安装可以复用同一套规划，也可以只取其中一部分。
+加载器安装可以复用同一套规划，也可以只取其中一部分。启动 classpath 用 `plan_libraries`
+对同键库取版本最高者；安装器 processor 的 classpath 点名具体版本，依赖用
+`plan_libraries_all` 保留全部声明坐标。
 
 资源对象的落盘位置由索引本身决定：`virtual` 索引（如 `legacy`）铺到
 `assets/virtual/<id>`，`map_to_resources` 索引（pre-1.6）铺到根目录的 `resources`，其余

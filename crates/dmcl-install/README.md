@@ -43,7 +43,9 @@ io.rs         原子写盘（同目录临时文件 + rename）
 
 三种加载器各有自己的安装步骤，但都只**返回 `dmcl_mcpatch::VersionJsonPatch`**，不直接改写
 版本 JSON。Forge 与 NeoForge 的安装器档案分别建模；Forge 同时兼容现代式与经典式安装器，
-NeoForge 只有现代式。需要跑 processor 时，由安装图按需选择 Java，JRE 下载复用同一份下载
+NeoForge 只有现代式。安装器档案里的依赖按精确坐标全量下载，不做启动 classpath 的
+最高版本去重，因为 processor 的 classpath 会点名具体版本，同一个 artifact 的多个版本
+可能同时被使用。需要跑 processor 时，由安装图按需选择 Java，JRE 下载复用同一份下载
 上下文与全局进度。没有加载器的原版安装也会写出一份空 `applied` 的
 `.dmcl/patches.json`，让识别流程能直接读到版本 id。
 

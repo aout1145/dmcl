@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
 use dmcl_download::{Checksum, DownloadContext, file_ok};
-use dmcl_game::{PlannedFile, ResolvedVersion, base_name, download_planned, plan_libraries};
+use dmcl_game::{
+    PlannedFile, ResolvedVersion, base_name, download_planned, plan_libraries, plan_libraries_all,
+};
 use dmcl_mcmeta::layout::{libraries_dir, version_jar_path};
 use dmcl_mcmeta::maven::lib_name_to_path;
 use dmcl_mcmeta::os::classpath_separator;
@@ -214,7 +216,8 @@ pub(crate) async fn download_installer_dependencies(
     plan: &InstallerPlan,
     ctx: &TaskContext,
 ) -> Result<InstallerDeps> {
-    let mut planned: Vec<PlannedFile> = plan_libraries(&previous.reference, &plan.libraries);
+    // processor classpath 点名具体版本，不能按启动 classpath 的最高版本去重
+    let mut planned: Vec<PlannedFile> = plan_libraries_all(&previous.reference, &plan.libraries);
 
     // 老式安装器没有 processor：只需要把安装器档案库下好。
     if plan.processors.is_empty() {

@@ -132,51 +132,86 @@ fn lib_checksum(lib: &Library) -> Option<Checksum> {
 
 /// 库文件（**不含** natives 分类器 jar；natives 由 [`plan_native_jars`] 单独规划，
 /// 因为它依赖启动时选中的 java 架构）。
+///
+/// 按启动 classpath 的语义，同键只取版本最高的条目。
 pub fn plan_libraries(reference: &VersionRef, libraries: &[Library]) -> Vec<PlannedFile> {
     let libraries_dir = libraries_dir(&reference.root);
     let rules = RuleContext::current();
+
+    library_winners(libraries, &rules)
+        .into_iter()
+        .map(|lib| plan_library(&libraries_dir, lib))
+        .collect()
+}
+
+/// 规则过滤后保留每个声明坐标（按落盘路径去重），不做同键最高版本去重。
+///
+/// 安装器 processor 的 classpath 会点名具体版本（同一个 artifact 的不同版本可能被
+/// 不同 processor 同时需要），所以安装器依赖要用这个规划，而不是 [`plan_libraries`]。
+pub fn plan_libraries_all(reference: &VersionRef, libraries: &[Library]) -> Vec<PlannedFile> {
+    let libraries_dir = libraries_dir(&reference.root);
+    let rules = RuleContext::current();
+    let mut seen = std::collections::BTreeSet::new();
     let mut planned = Vec::new();
 
-    for lib in library_winners(libraries, &rules) {
-        let coord = lib.name.as_str();
-        let lib_path = lib_name_to_path(coord);
-
-        // 有 artifact 的「普通库」：用文档里给的地址；地址为空时只检查本地文件。
-        if let Some(artifact) = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref()) {
-            // `path` 是仓库里的相对路径；极少数文档不带它，这时按 maven 坐标推导
-            let relative = artifact
-                .path
-                .clone()
-                .unwrap_or_else(|| lib_name_to_path(coord));
-            let url = artifact.url.clone().filter(|url| !url.trim().is_empty());
-            planned.push(PlannedFile {
-                url,
-                save_to: libraries_dir.join(&relative),
-                checksum: artifact.sha1.clone().map(Checksum::sha1),
-                size: artifact.size,
-                name: base_name(&relative),
-            });
+    for lib in libraries {
+        if !rules_allow(&lib.rules, &rules) || is_natives_only(lib) {
             continue;
         }
+        let file = plan_library(&libraries_dir, lib);
+        if seen.insert(file.save_to.clone()) {
+            planned.push(file);
+        }
+    }
+    planned
+}
 
-        // 没有 artifact 的库按 maven 坐标拼本地路径。
-        // 显式给了 `downloads` 块却没有 artifact（例如 1.12.2 Forge 的 `{}`）时，
-        // 文件由加载器安装器铺好，只能检查本地、不能从仓库补下载。
-        let url = match lib.url.as_deref() {
-            Some(base) => Some(format!("{}/{lib_path}", base.trim_end_matches('/'))),
-            None if lib.downloads.is_some() => None,
-            None => Some(maven_library_url(&lib_path)),
-        };
-        planned.push(PlannedFile {
+fn is_natives_only(lib: &Library) -> bool {
+    lib.downloads.as_ref().is_some_and(|downloads| {
+        downloads.artifact.is_none()
+            && downloads
+                .classifiers
+                .as_ref()
+                .is_some_and(|classifiers| !classifiers.is_empty())
+    })
+}
+
+fn plan_library(libraries_dir: &Path, lib: &Library) -> PlannedFile {
+    let coord = lib.name.as_str();
+    let lib_path = lib_name_to_path(coord);
+
+    // 有 artifact 的「普通库」：用文档里给的地址；地址为空时只检查本地文件。
+    if let Some(artifact) = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref()) {
+        // `path` 是仓库里的相对路径；极少数文档不带它，这时按 maven 坐标推导
+        let relative = artifact
+            .path
+            .clone()
+            .unwrap_or_else(|| lib_name_to_path(coord));
+        let url = artifact.url.clone().filter(|url| !url.trim().is_empty());
+        return PlannedFile {
             url,
-            save_to: libraries_dir.join(&lib_path),
-            checksum: lib_checksum(lib),
-            size: None,
-            name: base_name(&lib_path),
-        });
+            save_to: libraries_dir.join(&relative),
+            checksum: artifact.sha1.clone().map(Checksum::sha1),
+            size: artifact.size,
+            name: base_name(&relative),
+        };
     }
 
-    planned
+    // 没有 artifact 的库按 maven 坐标拼本地路径。
+    // 显式给了 `downloads` 块却没有 artifact（例如 1.12.2 Forge 的 `{}`）时，
+    // 文件由加载器安装器铺好，只能检查本地、不能从仓库补下载。
+    let url = match lib.url.as_deref() {
+        Some(base) => Some(format!("{}/{lib_path}", base.trim_end_matches('/'))),
+        None if lib.downloads.is_some() => None,
+        None => Some(maven_library_url(&lib_path)),
+    };
+    PlannedFile {
+        url,
+        save_to: libraries_dir.join(&lib_path),
+        checksum: lib_checksum(lib),
+        size: None,
+        name: base_name(&lib_path),
+    }
 }
 
 /// rules 过滤后每个库键（`group:artifact:classifier`）只留一份：版本号高者胜，
@@ -191,14 +226,7 @@ fn library_winners<'a>(libraries: &'a [Library], rules: &RuleContext) -> Vec<&'a
         if !rules_allow(&lib.rules, rules) {
             continue;
         }
-        let natives_only = lib.downloads.as_ref().is_some_and(|downloads| {
-            downloads.artifact.is_none()
-                && downloads
-                    .classifiers
-                    .as_ref()
-                    .is_some_and(|classifiers| !classifiers.is_empty())
-        });
-        if natives_only {
+        if is_natives_only(lib) {
             continue;
         }
 
@@ -627,6 +655,40 @@ mod tests {
         let names: Vec<&str> = planned.iter().map(|file| file.name.as_str()).collect();
         // 只有当前 rules 通过的最高版本；natives-only 条目不参与竞争
         assert_eq!(names, ["bar-2.jar", "baz-1.jar"]);
+    }
+
+    #[test]
+    fn installer_libraries_keep_every_declared_version() {
+        let reference = reference();
+        let json = version(
+            r#"{
+                "libraries": [
+                    {"name": "net.minecraftforge:srgutils:0.4.3", "downloads": {"artifact": {
+                        "url": "https://maven.minecraftforge.net/srgutils-0.4.3.jar",
+                        "path": "net/minecraftforge/srgutils/0.4.3/srgutils-0.4.3.jar"}}},
+                    {"name": "net.minecraftforge:srgutils:0.5.6", "downloads": {"artifact": {
+                        "url": "https://maven.minecraftforge.net/srgutils-0.5.6.jar",
+                        "path": "net/minecraftforge/srgutils/0.5.6/srgutils-0.5.6.jar"}}},
+                    {"name": "net.minecraftforge:srgutils:0.5.6", "downloads": {"artifact": {
+                        "url": "https://maven.minecraftforge.net/srgutils-0.5.6.jar",
+                        "path": "net/minecraftforge/srgutils/0.5.6/srgutils-0.5.6.jar"}}},
+                    {"name": "foo:bar:3",
+                     "rules": [{"action": "allow", "os": {"name": "plan9"}}],
+                     "downloads": {"artifact": {"path": "foo/bar/3/bar-3.jar"}}},
+                    {"name": "foo:native:2",
+                     "downloads": {"classifiers": {"natives-linux": {"path": "foo/native/2/native-2.jar"}}}}
+                ]
+            }"#,
+        );
+
+        let all = plan_libraries_all(&reference, &json.libraries);
+        let names: Vec<&str> = all.iter().map(|file| file.name.as_str()).collect();
+        // processor classpath 点名具体版本：同键各版本都要保留，规则过滤、重复项与 natives-only 仍排除
+        assert_eq!(names, ["srgutils-0.4.3.jar", "srgutils-0.5.6.jar"]);
+        assert_eq!(
+            all[0].save_to,
+            PathBuf::from("/mc/libraries/net/minecraftforge/srgutils/0.4.3/srgutils-0.4.3.jar")
+        );
     }
 
     #[test]
