@@ -162,7 +162,7 @@ impl SimpleComponent for ToastHost {
 /// 单条提示的阶段；互斥状态放在一个枚举里。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToastPhase {
-    /// 还没映射，等待进场。
+    /// 等待开始进场。
     Entering,
     /// 已展开显示。
     Visible,
@@ -195,7 +195,6 @@ impl ToastRow {
 #[derive(Debug)]
 pub(crate) enum ToastRowMsg {
     Start,
-    Mapped,
     Dismiss,
     Exited,
 }
@@ -227,10 +226,6 @@ impl FactoryComponent for ToastRow {
             set_transition_duration: self.transition_ms(),
             #[watch]
             set_reveal_child: self.phase == ToastPhase::Visible,
-
-            connect_map[sender] => move |_| {
-                let _ = sender.input_sender().send(ToastRowMsg::Mapped);
-            },
 
             connect_child_revealed_notify[sender] => move |revealer| {
                 if !revealer.is_child_revealed() {
@@ -269,16 +264,14 @@ impl FactoryComponent for ToastRow {
     fn update(&mut self, message: Self::Input, sender: FactorySender<Self>) {
         match message {
             ToastRowMsg::Start => {
+                // 工厂行在 attach 到已映射父容器之后才调用 init_widgets 连接信号，
+                // 因此不能再依赖 connect_map 触发进场：Start 发送时控件已经挂载完成。
                 if self.phase == ToastPhase::Entering {
+                    self.phase = ToastPhase::Visible;
                     sender.oneshot_command(async {
                         tokio::time::sleep(Duration::from_secs(TOAST_SECONDS)).await;
                         ToastRowCmd::Timeout
                     });
-                }
-            }
-            ToastRowMsg::Mapped => {
-                if self.phase == ToastPhase::Entering {
-                    self.phase = ToastPhase::Visible;
                 }
             }
             ToastRowMsg::Dismiss => match self.phase {
