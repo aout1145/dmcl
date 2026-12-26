@@ -92,6 +92,7 @@ impl Component for ContentPage {
             page_toast,
         } = init;
         let config = config_store::store().config();
+        config.subscribe(sender.input_sender(), |_| ContentMsg::Reload);
         let (game_dir, isolated) = {
             let config = config.read();
             effective_game_dir(&config, &root_path, &name)

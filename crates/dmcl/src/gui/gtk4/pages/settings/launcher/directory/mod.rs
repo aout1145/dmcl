@@ -77,6 +77,7 @@ impl SimpleComponent for DirectoryPage {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let config = config_store::store().config();
+        config.subscribe(sender.input_sender(), |_| DirectoryMsg::ConfigChanged);
         let group = adw::PreferencesGroup::builder()
             .title("Minecraft 目录")
             .description("管理启动器使用的 Minecraft 目录。部分修改将在下次打开启动器时生效。")

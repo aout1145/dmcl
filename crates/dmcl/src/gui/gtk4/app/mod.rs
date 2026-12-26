@@ -6,7 +6,7 @@
 //! 页面、首次设置向导（`setup`）与任务对话框（`tasks`）都是独立组件、各带自己的消息。
 //! 一次性页面（实现 [`Page`](page_host::Page)）交给 [`PageHost`](page_host::PageHost) 懒创建；常驻页面由
 //! [`PageSlot`](page_host::PageSlot) 直接持有。共享能力（跑任务、弹提示、打开任务对话框）
-//! 在 [`Shell`] 里；共享配置是 [`config_store`] 里的全局单例，根组件负责初始化和订阅。
+//! 在 [`Shell`] 里；共享配置是 [`config_store`] 里的全局单例，组件直接在 `init` 里订阅。
 //! 这里没有实例业务逻辑。
 
 mod background_tasks;
@@ -60,6 +60,7 @@ use crate::gui::gtk4::pages::settings::{InstanceOut, PreferencesPage};
 use header::{Header, HeaderMsg, HeaderOut};
 use page_host::{PageHost, PageSlot, TabTitle};
 use setup::{SetupOut, SetupWizard};
+use tabs::tab_id;
 use tasks::{TaskCenter, TaskCenterOut};
 use toast::ToastHost;
 
@@ -80,11 +81,13 @@ enum AppMsg {
     },
     /// 首次启动向导结束。
     Setup(SetupOut),
+    /// 共享配置改过了：补建新增 root 的主页并刷新标题栏菜单。
+    ConfigChanged,
     /// 打开或聚焦首选项（应用级快捷键）。
     OpenPreferences,
     /// 打开「关于」对话框（主菜单的应用级 action）。
     About,
-    /// 根组件首次进入事件循环后启动后台任务与配置订阅。
+    /// 根组件首次进入事件循环后启动后台任务。
     Started,
     /// 页面改标签标题。
     SetTabTitle {
@@ -99,14 +102,14 @@ enum AppMsg {
     /// 页面请求关闭自己的标签。
     CloseTab(u64),
     /// 用户或页面请求关闭某个标签，由根组件决定是否确认。
-    TabCloseRequested(adw::TabPage),
+    TabCloseRequested(u64),
     /// 关闭标签确认框的结果。
     TabCloseResult {
-        page: adw::TabPage,
+        id: u64,
         discard: bool,
     },
     /// 某个标签已经被移除；清理对应页面的标签句柄。
-    TabClosed(adw::TabPage),
+    TabClosed(u64),
     /// 主窗口收到关闭请求。
     CloseRequested,
 }
@@ -114,8 +117,6 @@ enum AppMsg {
 /// 根组件后台命令的结果。
 #[derive(Debug)]
 enum AppCmd {
-    /// 共享配置改过了：补建新增 root 的主页，并刷新标题栏菜单。
-    ConfigChanged,
     /// 启动时自动检查更新有了结果。
     UpdateChecked {
         generation: u64,
@@ -142,13 +143,15 @@ struct ContentTab {
     tab: adw::TabPage,
 }
 
-/// 标签的显示元数据；常驻页面的标题与图标在标签关闭后保留，重新打开时补写。
+/// 一条标签记录：打开时保存实际标签页；常驻页面的标题与图标在标签关闭后保留，重新打开时补写。
 #[derive(Debug, Default)]
-struct TabMeta {
+struct TabEntry {
     /// 常驻页面：关闭标签不丢弃元数据。
     persistent: bool,
     title: Option<String>,
     icon_name: Option<String>,
+    /// 当前打开的标签页；关闭后为 `None`。
+    page: Option<adw::TabPage>,
 }
 
 type ContentTabKey = (String, String, ContentType);
@@ -188,10 +191,8 @@ struct AppModel {
     config: ConfigRef,
     /// 启动器更新状态与首选项共用。
     update_store: Rc<UpdateStore>,
-    /// 所有标签的标题 / 图标元数据，键是标签 id。
-    tab_meta: HashMap<u64, TabMeta>,
-    /// 当前打开的标签页，键是标签 id。
-    tab_pages: HashMap<u64, adw::TabPage>,
+    /// 所有标签的记录，键是标签 id。
+    tabs: HashMap<u64, TabEntry>,
     next_tab_id: u64,
     /// 退出流程阶段；保存窗口状态期间忽略重复请求。
     quit: QuitPhase,
@@ -243,6 +244,7 @@ impl Component for AppModel {
         gtk::Window::set_default_icon_name("io.github.aout1145.DMCL");
 
         let config = config_store::store().config();
+        config.subscribe(sender.input_sender(), |_| AppMsg::ConfigChanged);
         let update_store = Rc::new(update::UpdateStore::new());
         let page_host = PageHost::new(adw::TabView::new());
         let tab_view = page_host.view.clone();
@@ -299,18 +301,18 @@ impl Component for AppModel {
         let shell = Rc::new(Shell::new(tasks_center.sender().clone(), toasts));
 
         let mut next_tab_id = 0u64;
-        let mut tab_meta = HashMap::new();
+        let mut tabs = HashMap::new();
 
         // 所有 root 的主页从启动起就常驻；启动时只给默认 root 建标签页。
         let mut homes = Vec::new();
         for (name, path) in roots {
             let id = next_tab_id;
             next_tab_id += 1;
-            tab_meta.insert(
+            tabs.insert(
                 id,
-                TabMeta {
+                TabEntry {
                     persistent: true,
-                    ..TabMeta::default()
+                    ..TabEntry::default()
                 },
             );
             let tab = TabTitle::new(id, sender.input_sender().clone());
@@ -336,11 +338,11 @@ impl Component for AppModel {
         // 设置页同样是常驻页面；启动时创建，之后重复触发只聚焦已有标签。
         let preferences_id = next_tab_id;
         next_tab_id += 1;
-        tab_meta.insert(
+        tabs.insert(
             preferences_id,
-            TabMeta {
+            TabEntry {
                 persistent: true,
-                ..TabMeta::default()
+                ..TabEntry::default()
             },
         );
         let preferences_tab = TabTitle::new(preferences_id, sender.input_sender().clone());
@@ -369,13 +371,17 @@ impl Component for AppModel {
         {
             let input = sender.input_sender().clone();
             tab_view.connect_page_detached(move |_, page, _| {
-                let _ = input.send(AppMsg::TabClosed(page.clone()));
+                if let Some(id) = tab_id(page) {
+                    let _ = input.send(AppMsg::TabClosed(id));
+                }
             });
         }
         {
             let input = sender.input_sender().clone();
             tab_view.connect_close_page(move |_, page| {
-                let _ = input.send(AppMsg::TabCloseRequested(page.clone()));
+                if let Some(id) = tab_id(page) {
+                    let _ = input.send(AppMsg::TabCloseRequested(id));
+                }
                 gtk::glib::Propagation::Stop
             });
         }
@@ -395,8 +401,7 @@ impl Component for AppModel {
             shell,
             config,
             update_store,
-            tab_meta,
-            tab_pages: HashMap::new(),
+            tabs,
             next_tab_id,
             quit: QuitPhase::Running,
         };
@@ -411,6 +416,7 @@ impl Component for AppModel {
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, root: &Self::Root) {
         match message {
             AppMsg::Started => self.start(&sender),
+            AppMsg::ConfigChanged => self.on_config_changed(&sender),
             AppMsg::Header(HeaderOut::Tasks) => self.shell.open_tasks(),
             AppMsg::Header(HeaderOut::Home(name)) => self.open_home(&name),
             AppMsg::Setup(out) => match out {
@@ -440,11 +446,13 @@ impl Component for AppModel {
             AppMsg::SetTabTitle { id, title } => self.set_tab_title(id, &title),
             AppMsg::SetTabIcon { id, icon_name } => self.set_tab_icon(id, &icon_name),
             AppMsg::CloseTab(id) => self.close_tab(id),
-            AppMsg::TabCloseRequested(page) => self.on_tab_close_requested(page, root, &sender),
-            AppMsg::TabCloseResult { page, discard } => {
-                self.page_host.view.close_page_finish(&page, discard);
+            AppMsg::TabCloseRequested(id) => self.on_tab_close_requested(id, root, &sender),
+            AppMsg::TabCloseResult { id, discard } => {
+                if let Some(page) = self.tabs.get(&id).and_then(|entry| entry.page.clone()) {
+                    self.page_host.view.close_page_finish(&page, discard);
+                }
             }
-            AppMsg::TabClosed(page) => self.on_tab_closed(&page),
+            AppMsg::TabClosed(id) => self.on_tab_closed(id),
             AppMsg::CloseRequested => self.request_close_main(root, &sender),
         }
     }
@@ -452,11 +460,10 @@ impl Component for AppModel {
     fn update_cmd(
         &mut self,
         message: Self::CommandOutput,
-        sender: ComponentSender<Self>,
+        _sender: ComponentSender<Self>,
         root: &Self::Root,
     ) {
         match message {
-            AppCmd::ConfigChanged => self.on_config_changed(&sender),
             AppCmd::UpdateChecked { generation, result } => {
                 if !self.update_store.finish(generation, &result) {
                     return;

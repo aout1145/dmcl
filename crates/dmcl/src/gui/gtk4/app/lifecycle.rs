@@ -1,33 +1,16 @@
-//! 根组件的启动、配置订阅、关闭确认与退出流程。
+//! 根组件的启动、关闭确认与退出流程。
 
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
-use super::setup::SetupMsg;
 use super::tasks::TaskMsg;
 use super::{AppCmd, AppModel, AppMsg, QuitPhase, background_tasks, config_store};
-use crate::gui::gtk4::pages::home::HomeMsg;
-use crate::gui::gtk4::pages::settings::{InstanceMsg, InstancePage, PreferencesMsg};
 
 impl AppModel {
-    /// 启动配置订阅、后台补丁处理与自动更新检查。
+    /// 启动后台补丁处理与自动更新检查。
     pub(super) fn start(&mut self, sender: &ComponentSender<Self>) {
-        let mut changes = config_store::store().changes();
-        sender.command(move |out, shutdown| async move {
-            loop {
-                tokio::select! {
-                    changed = changes.changed() => {
-                        if changed.is_err() || out.send(AppCmd::ConfigChanged).is_err() {
-                            break;
-                        }
-                    }
-                    _ = shutdown.clone().wait() => break,
-                }
-            }
-        });
-
         let background_config = self.config.clone();
         sender.command(move |_, _| background_tasks::run(background_config));
 
@@ -51,27 +34,6 @@ impl AppModel {
         }
     }
 
-    pub(super) fn on_config_changed(&mut self, sender: &ComponentSender<Self>) {
-        // roots 只增不减：新 root 补建常驻主页，删掉的保留页面；菜单按配置刷新。
-        let roots = self.config.read().minecraft.roots();
-        self.sync_roots(roots, sender);
-        for home in &self.homes {
-            let _ = home.page.controller.sender().send(HomeMsg::ConfigChanged);
-        }
-        let _ = self
-            .preferences
-            .controller
-            .sender()
-            .send(PreferencesMsg::ConfigChanged);
-        for entry in self.instance_tabs.values() {
-            self.page_host
-                .send::<InstancePage>(&entry.tab, InstanceMsg::ConfigChanged);
-        }
-        if let Some(setup) = &self.setup {
-            let _ = setup.sender().send(SetupMsg::ConfigChanged);
-        }
-    }
-
     /// 关闭主窗口：直接进入任务退出流程。
     pub(super) fn request_close_main(
         &self,
@@ -83,10 +45,13 @@ impl AppModel {
 
     pub(super) fn on_tab_close_requested(
         &self,
-        page: adw::TabPage,
+        id: u64,
         root: &adw::ApplicationWindow,
         sender: &ComponentSender<Self>,
     ) {
+        let Some(page) = self.tabs.get(&id).and_then(|entry| entry.page.clone()) else {
+            return;
+        };
         let instance_dirty = self
             .instance_tabs
             .values()
@@ -94,17 +59,13 @@ impl AppModel {
             .is_some_and(|entry| entry.dirty);
         if instance_dirty {
             let input = sender.input_sender().clone();
-            let page_for_reply = page;
             confirm_discard(
                 root,
                 "放弃未应用的更改？",
                 "补丁或加载器更改尚未应用，关闭标签后会丢失。",
                 "放弃更改",
                 move |discard| {
-                    let _ = input.send(AppMsg::TabCloseResult {
-                        page: page_for_reply.clone(),
-                        discard,
-                    });
+                    let _ = input.send(AppMsg::TabCloseResult { id, discard });
                 },
             );
             return;

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
-use tokio::sync::watch;
+use relm4::{Sender, SharedState};
 
 use super::config_store;
 use super::shell::Shell;
@@ -14,9 +14,10 @@ use crate::config::UpdateChannel;
 use crate::update::{OS_MANAGED_UPDATES, UpdateCheck, UpdateInfo};
 
 /// 更新检查状态；由启动器统一持有，启动检查和首选项页共用。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum UpdateState {
     /// 正在检查。
+    #[default]
     Checking,
     /// 已是最新。
     UpToDate,
@@ -45,14 +46,14 @@ struct CheckState {
 
 /// 更新状态仓库：单次检查在途时忽略重复触发，旧渠道的结果不会覆盖新渠道。
 pub(crate) struct UpdateStore {
-    state: watch::Sender<UpdateState>,
+    state: SharedState<UpdateState>,
     check: Cell<CheckState>,
 }
 
 impl UpdateStore {
     pub fn new() -> Self {
         Self {
-            state: watch::channel(UpdateState::Checking).0,
+            state: SharedState::new(),
             check: Cell::new(CheckState {
                 phase: CheckPhase::Idle,
                 generation: 0,
@@ -61,11 +62,22 @@ impl UpdateStore {
     }
 
     pub fn state(&self) -> UpdateState {
-        self.state.borrow().clone()
+        self.state.read().clone()
     }
 
-    pub fn subscribe(&self) -> watch::Receiver<UpdateState> {
-        self.state.subscribe()
+    fn set_state(&self, state: UpdateState) {
+        *self.state.write() = state;
+    }
+
+    /// 状态每次修改后向 `sender` 发送 `f(&UpdateState)` 生成的消息。
+    pub fn subscribe<Msg>(
+        &self,
+        sender: &Sender<Msg>,
+        f: impl Fn(&UpdateState) -> Msg + Send + Sync + 'static,
+    ) where
+        Msg: Send + 'static,
+    {
+        self.state.subscribe(sender, f);
     }
 
     /// 还没有开始过检查且当前没有检查在途。
@@ -84,8 +96,7 @@ impl UpdateStore {
             phase: CheckPhase::InFlight,
             generation,
         });
-        self.state
-            .send_modify(|state| *state = UpdateState::Checking);
+        self.set_state(UpdateState::Checking);
         Some(generation)
     }
 
@@ -96,8 +107,7 @@ impl UpdateStore {
             phase: CheckPhase::Idle,
             generation: state.generation.wrapping_add(1),
         });
-        self.state
-            .send_modify(|state| *state = UpdateState::Checking);
+        self.set_state(UpdateState::Checking);
     }
 
     /// 写入检查结果；`generation` 过期时返回 `false` 并丢弃结果。
@@ -115,7 +125,7 @@ impl UpdateStore {
             Ok(UpdateCheck::Available(info)) => UpdateState::Available(info.clone()),
             Err(_) => UpdateState::Failed,
         };
-        self.state.send_modify(|current| *current = state);
+        self.set_state(state);
         true
     }
 }
@@ -192,6 +202,18 @@ pub(crate) fn open_uri(parent: &impl IsA<gtk::Window>, uri: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscribers_receive_update_state_changes() {
+        let store = UpdateStore::new();
+        let (sender, receiver) = relm4::channel();
+        store.subscribe(&sender, |state| state.clone());
+
+        let generation = store.begin_check().unwrap();
+        assert_eq!(receiver.recv_sync(), Some(UpdateState::Checking));
+        assert!(store.finish(generation, &Ok(UpdateCheck::UpToDate)));
+        assert_eq!(receiver.recv_sync(), Some(UpdateState::UpToDate));
+    }
 
     fn available() -> UpdateInfo {
         UpdateInfo {

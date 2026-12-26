@@ -295,6 +295,7 @@ impl Component for GameOptionsPage {
             allow_inherit,
             required_java_major,
         } = init;
+        config.subscribe(sender.input_sender(), |_| GameOptionsMsg::Reload);
         let state = target.load();
         let global = config.read().launch.clone();
         let form = FormState::new(state, global, allow_inherit);

@@ -21,22 +21,18 @@ use crate::gui::gtk4::app::page_host::TabTitle;
 use crate::gui::gtk4::app::{PageToast, Shell, UpdateStore, config_store};
 
 use super::common::JavaProbeCache;
-use super::game::{GameOptionsInit, GameOptionsMsg, GameOptionsPage, GlobalGameOptionsTarget};
-use account::AccountMsg;
+use super::game::{GameOptionsInit, GameOptionsPage, GlobalGameOptionsTarget};
 pub(crate) use account::AccountPage;
-use appearance::{AppearanceMsg, AppearancePage};
+use appearance::AppearancePage;
 pub(crate) use appearance::{CSS as APPEARANCE_CSS, apply_accent, apply_font_scale, apply_theme};
-use category::{LauncherMsg, LauncherPage};
-use directory::DirectoryMsg;
+use category::LauncherPage;
 pub(crate) use directory::DirectoryPage;
-use download::{DownloadMsg, DownloadPage, DownloadPageInit};
-use java::{JavaMsg, JavaPage, JavaPageInit};
+use download::{DownloadPage, DownloadPageInit};
+use java::{JavaPage, JavaPageInit};
 
 /// 首选项页收到的消息。
 #[derive(Debug)]
 pub(crate) enum PreferencesMsg {
-    /// 共享配置改过了，交给各分类重新读取。
-    ConfigChanged,
     /// 侧栏选中了某个分类。
     Category(Category),
 }
@@ -324,15 +320,6 @@ impl SimpleComponent for PreferencesPage {
 
     fn update(&mut self, message: Self::Input, _sender: ComponentSender<Self>) {
         match message {
-            PreferencesMsg::ConfigChanged => {
-                let _ = self.directory.sender().send(DirectoryMsg::ConfigChanged);
-                let _ = self.account.sender().send(AccountMsg::ConfigChanged);
-                let _ = self.java.sender().send(JavaMsg::ConfigChanged);
-                let _ = self.game.sender().send(GameOptionsMsg::Reload);
-                let _ = self.appearance.sender().send(AppearanceMsg::ConfigChanged);
-                let _ = self.download.sender().send(DownloadMsg::ConfigChanged);
-                let _ = self.launcher.sender().send(LauncherMsg::ConfigChanged);
-            }
             PreferencesMsg::Category(category) => self.category = category,
         }
     }

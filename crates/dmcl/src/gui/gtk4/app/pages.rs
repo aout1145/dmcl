@@ -223,6 +223,13 @@ impl AppModel {
         }
     }
 
+    /// 共享配置变更后同步 root 主页与标题栏菜单。
+    pub(super) fn on_config_changed(&mut self, sender: &ComponentSender<Self>) {
+        // roots 只增不减：新 root 补建常驻主页，删掉的保留页面；菜单按配置刷新。
+        let roots = self.config.read().minecraft.roots();
+        self.sync_roots(roots, sender);
+    }
+
     /// 配置里的 root 有增减：给新 root 补建主页，再把菜单交给标题栏。
     ///
     /// 只在新增时建页面——同名的 root 改路径不重建（页面已经按旧路径挂了 watcher），

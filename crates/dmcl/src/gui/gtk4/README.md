@@ -80,7 +80,8 @@ View（从模型声明式渲染）**。
   `#[block_signal]` 的写法，不使用 `relm4::binding` 风格（`gtk::EntryBuffer` 仅适用于
   `gtk::Entry`，`adw::EntryRow` 没有该属性）。
 - **Message（`Input`）**：描述已经发生的事件或用户意图，如 `PathChanged(String)`、
-  `Submit`、`Closed`。消息携带事件发生时的值（例如输入文本），处理时不再读控件。
+  `Submit`、`Closed`。消息携带事件发生时的值（例如输入文本、标签 id），处理时不再读控件；
+  不携带 GTK 控件句柄，这样消息保持普通数据，也能被共享状态的订阅端直接发送。
 - **Output**：组件对父组件的输出，如 `Save { ... }`、`Closed`，只通过 `sender.output(...)`
   发出；用 `let _ = sender.output(...)` 或处理错误，不对输出 `.unwrap()`。
 - **View**：`view!` 声明控件与绑定。初始值直接写 `model.xxx`，需要随模型刷新的属性加
@@ -94,7 +95,7 @@ View（从模型声明式渲染）**。
 - 互斥状态用 enum 表达，不用多个可互相矛盾的布尔量 / 集合；派生值（按钮可用性、标题、
   提示文案与样式）由 Model 的方法从状态计算，不缓存第二份真值。
 - 只有 Model 变化会触发 `#[watch]` / `#[track = "..."]` 的视图刷新；外部状态变化后通过
-  消息通知（例如 `ConfigChanged`）让组件重新读取。
+  消息通知（例如 `ConfigChanged`）让组件重新读取，共享配置的订阅在组件 `init` 里直接建立。
 
 ### 组件类型与后台命令
 
@@ -202,8 +203,9 @@ View（从模型声明式渲染）**。
   上报脏状态——由子组件输出 `Dirty(bool)` 消息，父组件持有自己的普通字段。
 - 父组件持有子对话框的 `Option<Controller<...>>`，同一时间只允许一个同类模态对话框，
   已打开时忽略重复打开请求。
-- 共享配置只通过 `ConfigStore`：组件持有 `ConfigRef`，写走 `update`，其他组件通过
-  `ConfigChanged` 消息重新读取，不把配置复制到各自的 Model。
+- 共享配置只通过 `ConfigStore`：组件持有 `ConfigRef`，写走 `update`，各组件在 `init` 里
+  用 `ConfigRef::subscribe` 订阅变更并发送自己的重读消息，不把配置复制到各自的 Model，
+  也不由父组件逐层转发。
 - 只有一条 Output 时也用 `.forward(...)` 接到父组件的 Input；需要等待子组件多次输出再转发
   的场景，按现有 channel / forward 模式处理，不复制状态。
 
@@ -395,12 +397,16 @@ View（从模型声明式渲染）**。
 - 组件需要读配置时拿只读的 `ConfigRef`，需要写时走 `ConfigStore::update`；不接收 `Config`
   参数，也不各存副本。`ConfigRef` 指向共享配置，`update` 原地修改，之前拿到的句柄也能读到
   新值。
-- 跨页面自动刷新是「`update` → 根组件消息 → 页面消息 → `#[watch]` 重画」：`#[watch]`
-  本身不会监听外部状态，页面必须先收到一条消息。
+- 跨页面自动刷新是「`update` → 共享状态的订阅回调发送消息 → 页面 `#[watch]` 重画」：
+  `#[watch]` 本身不会监听外部状态，页面必须先订阅并收到一条消息。组件在 `init` 里调用
+  `config.subscribe(sender.input_sender(), |_| Msg::ConfigChanged)`，根组件也订阅一份，
+  用来补建新 root 的主页并刷新标题栏菜单；页面之间不再由根组件转发。
 - `update` 自己负责异步落盘，并强制调用方传一个失败处理函数（在 GLib 主线程上执行）；
   保存内部串行化。`update` 必须在 GTK 主线程调用。
 - 后台任务用 `update_async`：同步改内存并通知页面，返回的 future 只负责落盘。
-- 读 guard 要短命：`std::sync::RwLock` 不可重入，持着 guard 调 `update` 会自锁。
+- 订阅回调在写 guard 释放时同步执行，只能发送消息，不能在回调里读配置、写配置或做耗时
+  操作；每次写入都会通知一次，不像 `watch` 那样合并连续修改。
+- 读 guard 要短命：`SharedState` 内部是 `RwLock`，不可重入，持着 guard 调 `update` 会自锁。
 - 启动时加载配置发现的问题先备份原文件为同目录的 `dmcl.json.bak-*`，再把修复后的配置写回
   （无法恢复时写回默认配置）；弹窗说明恢复结果、备份与写回结果。
 - `minecraft.roots` 只增不减：新增 root 时补建常驻主页；删除 root 不销毁页面，只从标题栏
@@ -482,8 +488,8 @@ gtk4/
   子组件只发意图 / 动作。
 - **子组件 → 页面**：通过组件输出消息上报选择、名称变化、脏状态、安装请求等，父组件用
   `.forward(...)` 接到自己的 Input。
-- **页面 ↔ 共享配置**：读取用 `ConfigRef`，写入走 `ConfigStore::update`；写完后由根组件
-  的配置变更消息通知需要重画的组件。
+- **页面 ↔ 共享配置**：读取用 `ConfigRef`，写入走 `ConfigStore::update`；组件在 `init`
+  里直接订阅共享状态，写完后各自收到消息并重画。
 
 ## GTK 测试
 

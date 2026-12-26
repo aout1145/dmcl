@@ -63,6 +63,8 @@ pub(super) enum LauncherMsg {
     Shown,
     /// 共享配置变了：重新读取更新设置。
     ConfigChanged,
+    /// 共享更新状态变了。
+    StateChanged,
     /// 用户选了另一个更新渠道。
     ChannelSelected(u32),
     /// 用户切换了启动时自动检查。
@@ -76,8 +78,6 @@ pub(super) enum LauncherMsg {
 /// 「启动器」分类的后台命令结果。
 #[derive(Debug)]
 pub(super) enum LauncherCmd {
-    /// 共享更新状态仓库变了。
-    StateChanged,
     /// 后台检查结束。
     Checked {
         generation: u64,
@@ -192,31 +192,13 @@ impl Component for LauncherPage {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let config = config_store::store().config();
+        config.subscribe(sender.input_sender(), |_| LauncherMsg::ConfigChanged);
+        store.subscribe(sender.input_sender(), |_| LauncherMsg::StateChanged);
         let LauncherConfig {
             update_channel: channel,
             auto_check_updates: auto_check,
         } = config.read().launcher.clone();
         let state = store.state();
-
-        // 共享更新状态由启动器统一持有；状态变化通过后台命令回到本组件。
-        let mut changes = store.subscribe();
-        sender.command(move |out, shutdown| async move {
-            let shutdown = shutdown.wait();
-            tokio::pin!(shutdown);
-            loop {
-                tokio::select! {
-                    _ = &mut shutdown => break,
-                    changed = changes.changed() => {
-                        if changed.is_err() {
-                            break;
-                        }
-                        if out.send(LauncherCmd::StateChanged).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
 
         let input = sender.input_sender().clone();
         root_widget.connect_map(move |_| {
@@ -244,6 +226,7 @@ impl Component for LauncherPage {
                 }
             }
             LauncherMsg::ConfigChanged => self.reload(),
+            LauncherMsg::StateChanged => self.state = self.store.state(),
             LauncherMsg::ChannelSelected(index) => {
                 let channel = channel_from_index(index);
                 if self.channel == channel {
@@ -286,9 +269,6 @@ impl Component for LauncherPage {
         _root: &Self::Root,
     ) {
         match message {
-            LauncherCmd::StateChanged => {
-                self.state = self.store.state();
-            }
             LauncherCmd::Checked { generation, result } => {
                 let applied = self.store.finish(generation, &result);
                 self.state = self.store.state();

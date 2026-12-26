@@ -105,6 +105,7 @@ impl Component for AccountPage {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let config = config_store::store().config();
+        config.subscribe(sender.input_sender(), |_| AccountMsg::ConfigChanged);
         let group = adw::PreferencesGroup::builder()
             .title("账户")
             .description("管理启动器可用的账户。")

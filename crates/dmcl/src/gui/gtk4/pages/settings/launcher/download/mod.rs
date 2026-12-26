@@ -449,6 +449,7 @@ impl Component for DownloadPage {
     ) -> ComponentParts<Self> {
         let DownloadPageInit { shell, cache } = init;
         let config = config_store::store().config();
+        config.subscribe(sender.input_sender(), |_| DownloadMsg::ConfigChanged);
 
         let java_expander = adw::ExpanderRow::builder()
             .title("安装器 Java")

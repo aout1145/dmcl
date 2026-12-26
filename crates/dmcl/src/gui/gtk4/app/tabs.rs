@@ -1,12 +1,29 @@
 //! 标签页与常驻主页的打开、切换和清理。
 
 use relm4::adw;
+use relm4::gtk::glib::prelude::ObjectExt;
 use relm4::prelude::*;
 
 use super::header::HeaderMsg;
 use super::page_host::TabTitle;
-use super::{AppModel, TabMeta};
+use super::{AppModel, TabEntry};
 use crate::gui::gtk4::pages::home::HomeMsg;
+
+const TAB_ID_DATA_KEY: &str = "dmcl-tab-id";
+
+/// 把根组件分配的标签 id 附在 `AdwTabPage` 上，供 GTK 信号回调反查后仍以纯数据发消息。
+pub(super) fn set_tab_id(page: &adw::TabPage, id: u64) {
+    // SAFETY: 只在 GTK 主线程访问；值是 `Copy` 的 `u64`，随 GObject 销毁由 GLib 释放。
+    unsafe {
+        page.set_data(TAB_ID_DATA_KEY, id);
+    }
+}
+
+/// 读取附在标签页上的稳定 id。
+pub(super) fn tab_id(page: &adw::TabPage) -> Option<u64> {
+    // SAFETY: 与 `set_tab_id` 使用同一个键和类型，且只在 GTK 主线程读取。
+    unsafe { page.data::<u64>(TAB_ID_DATA_KEY).map(|data| *data.as_ptr()) }
+}
 
 impl AppModel {
     pub(super) fn alloc_tab(
@@ -16,71 +33,69 @@ impl AppModel {
     ) -> (u64, TabTitle) {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        self.tab_meta.insert(
+        self.tabs.insert(
             id,
-            TabMeta {
+            TabEntry {
                 persistent,
-                ..TabMeta::default()
+                ..TabEntry::default()
             },
         );
         (id, TabTitle::new(id, sender.input_sender().clone()))
     }
 
     pub(super) fn bind_tab(&mut self, id: u64, page: &adw::TabPage) {
-        if let Some(meta) = self.tab_meta.get(&id) {
-            if let Some(title) = &meta.title {
-                page.set_title(title);
-            }
-            if let Some(icon_name) = &meta.icon_name {
-                page.set_icon(Some(&gtk::gio::ThemedIcon::new(icon_name)));
-            }
-        }
-        self.tab_pages.insert(id, page.clone());
-    }
-
-    pub(super) fn set_tab_title(&mut self, id: u64, title: &str) {
-        if let Some(meta) = self.tab_meta.get_mut(&id) {
-            meta.title = Some(title.to_string());
-        }
-        if let Some(page) = self.tab_pages.get(&id) {
+        let Some(entry) = self.tabs.get_mut(&id) else {
+            return;
+        };
+        set_tab_id(page, id);
+        entry.page = Some(page.clone());
+        if let Some(title) = &entry.title {
             page.set_title(title);
         }
-    }
-
-    pub(super) fn set_tab_icon(&mut self, id: u64, icon_name: &str) {
-        if let Some(meta) = self.tab_meta.get_mut(&id) {
-            meta.icon_name = Some(icon_name.to_string());
-        }
-        if let Some(page) = self.tab_pages.get(&id) {
+        if let Some(icon_name) = &entry.icon_name {
             page.set_icon(Some(&gtk::gio::ThemedIcon::new(icon_name)));
         }
     }
 
+    pub(super) fn set_tab_title(&mut self, id: u64, title: &str) {
+        if let Some(entry) = self.tabs.get_mut(&id) {
+            entry.title = Some(title.to_string());
+            if let Some(page) = &entry.page {
+                page.set_title(title);
+            }
+        }
+    }
+
+    pub(super) fn set_tab_icon(&mut self, id: u64, icon_name: &str) {
+        if let Some(entry) = self.tabs.get_mut(&id) {
+            entry.icon_name = Some(icon_name.to_string());
+            if let Some(page) = &entry.page {
+                page.set_icon(Some(&gtk::gio::ThemedIcon::new(icon_name)));
+            }
+        }
+    }
+
     pub(super) fn close_tab(&mut self, id: u64) {
-        if let Some(page) = self.tab_pages.get(&id).cloned() {
+        if let Some(page) = self.tabs.get(&id).and_then(|entry| entry.page.clone()) {
             self.page_host.view.close_page(&page);
         }
     }
 
-    pub(super) fn on_tab_closed(&mut self, page: &adw::TabPage) {
+    pub(super) fn on_tab_closed(&mut self, id: u64) {
+        let Some(page) = self.tabs.get_mut(&id).and_then(|entry| entry.page.take()) else {
+            return;
+        };
         // 一次性页面：关闭即销毁。
-        self.page_host.close(page);
-        self.instance_tabs.retain(|_, entry| &entry.tab != page);
-        self.content_tabs.retain(|_, entry| &entry.tab != page);
+        self.page_host.close(&page);
+        self.instance_tabs.retain(|_, entry| entry.tab != page);
+        self.content_tabs.retain(|_, entry| entry.tab != page);
         // 常驻页面：只清空标签句柄，组件继续存活。
         for home in &mut self.homes {
-            home.page.close(page);
+            home.page.close(&page);
         }
-        self.preferences.close(page);
-        let tab_id = self
-            .tab_pages
-            .iter()
-            .find_map(|(id, tab)| (tab == page).then_some(*id));
-        if let Some(id) = tab_id {
-            self.tab_pages.remove(&id);
-            if !self.tab_meta.get(&id).is_some_and(|meta| meta.persistent) {
-                self.tab_meta.remove(&id);
-            }
+        self.preferences.close(&page);
+        if !self.tabs.get(&id).is_some_and(|entry| entry.persistent) {
+            self.tabs.remove(&id);
         }
         self.sync_header_homes();
     }

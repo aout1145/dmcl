@@ -293,6 +293,7 @@ impl Component for SetupWizard {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let config = config_store::store().config();
+        config.subscribe(sender.input_sender(), |_| SetupMsg::ConfigChanged);
 
         // 账户页与目录页都是现成的组件，直接作为向导的两步。
         let account = AccountPage::builder().launch(shell.clone()).detach();

@@ -178,6 +178,7 @@ impl Component for JavaPage {
     ) -> ComponentParts<Self> {
         let JavaPageInit { shell, cache } = init;
         let config = config_store::store().config();
+        config.subscribe(sender.input_sender(), |_| JavaMsg::ConfigChanged);
         let group = adw::PreferencesGroup::new();
         let javas = FactoryVecDeque::builder().launch(group).forward(
             sender.input_sender(),

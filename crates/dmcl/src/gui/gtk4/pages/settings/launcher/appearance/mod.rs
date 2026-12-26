@@ -510,8 +510,9 @@ impl Component for AppearancePage {
     ) -> ComponentParts<Self> {
         // 本次启动实际选用的渲染器可能来自命令行，与配置里的保存值不同。
         let initial_renderer = renderer::startup();
+        let config = config_store::store().config();
+        config.subscribe(sender.input_sender(), |_| AppearanceMsg::ConfigChanged);
         let values = {
-            let config = config_store::store().config();
             let config = config.read();
             AppearanceValues {
                 theme: config.gtk4.theme,

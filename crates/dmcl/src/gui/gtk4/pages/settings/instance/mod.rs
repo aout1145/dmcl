@@ -55,8 +55,6 @@ pub(crate) enum InstanceOut {
 pub(crate) enum InstanceMsg {
     /// 页面初始化后启动配置检查与版本解析。
     Started,
-    /// 全局配置改过了：让表单重新读取实例覆盖。
-    ConfigChanged,
     /// 左侧分类被点击。
     SelectCategory(Category),
     /// 用户确认放弃未应用改动后切换分类。
@@ -393,7 +391,6 @@ impl Component for InstancePage {
                 self.started = true;
                 self.start_initial_tasks(&sender);
             }
-            InstanceMsg::ConfigChanged => self.notify_config_changed(),
             InstanceMsg::SelectCategory(target) => self.request_category(target, &sender),
             InstanceMsg::DiscardAndNavigate(target) => {
                 let _ = self.general.sender().send(GeneralMsg::DiscardChanges);
@@ -462,7 +459,7 @@ impl Component for InstancePage {
                     self.shell.page_toast(&self.page_toast, &text);
                 }
                 if repaired {
-                    self.notify_config_changed();
+                    self.reload_children();
                 }
             }
             InstanceCmd::RequiredJava(required) => {
@@ -500,7 +497,8 @@ impl Component for InstancePage {
 }
 
 impl InstancePage {
-    fn notify_config_changed(&self) {
+    /// 实例配置修复后让子页面重新读取。
+    fn reload_children(&self) {
         let _ = self.game.sender().send(GameOptionsMsg::Reload);
         for page in [&self.mods, &self.resource_packs, &self.shader_packs] {
             let _ = page.sender().send(ContentMsg::Reload);

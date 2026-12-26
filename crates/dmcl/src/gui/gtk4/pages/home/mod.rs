@@ -296,7 +296,6 @@ impl Component for HomePage {
                 }
             }
             HomeMsg::CreateInstance => self.open_create_dialog(&sender),
-            HomeMsg::ConfigChanged => {}
             HomeMsg::CreateCustom => {
                 let categories = self.category_names();
                 let _ = sender.output(HomeOut::CreateCustom { categories });
