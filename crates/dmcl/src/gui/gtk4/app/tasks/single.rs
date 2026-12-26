@@ -9,7 +9,6 @@ use dmcl_task::TaskEvent;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use crate::gui::gtk4::app::main_window;
@@ -161,10 +160,10 @@ impl SimpleComponent for SingleTaskDialog {
         };
         let widgets = view_output!();
         set_dialog_bottom_margins(&widgets.actions);
+        // 单任务对话框在任务中心处理 Start 时同步创建，主窗口已存在；不能延后到 idle，
+        // 否则很快完成的任务可能在 present 之前就执行成功后的 close，导致对话框仍被显示。
         if let Some(window) = main_window() {
-            glib::idle_add_local_once(move || {
-                root.present(Some(&window));
-            });
+            root.present(Some(&window));
         }
         ComponentParts { model, widgets }
     }
