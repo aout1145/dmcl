@@ -34,7 +34,7 @@ fn java_file(name: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("dmcl-java-dialog-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join(if cfg!(windows) { "java.exe" } else { "java" });
+    let file = dmcl_java::executable(&dir);
     std::fs::write(&file, b"").unwrap();
     (dir, file)
 }
