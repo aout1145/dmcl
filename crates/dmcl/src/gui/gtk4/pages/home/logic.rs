@@ -207,9 +207,8 @@ impl HomePage {
         }
         self.sync_sections(false);
 
-        let handle = self.shell.run(format!("启动 {name}"), chain);
-        // 启动链已经在任务对话框里跑，主动打开让用户看到进度。
-        self.shell.open_tasks();
+        // 启动链在单任务状态对话框里展示进度，任务同时进入完整任务列表。
+        let handle = self.shell.run_in_dialog(format!("启动 {name}"), chain);
         // 这个任务随组件常驻：关闭标签后启动链继续跑，结果仍会回到主页。只有程序退出时
         // 命令被取消，GameSession 随命令一起丢弃，游戏进程继续独立运行。
         sender.oneshot_command(async move {

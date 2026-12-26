@@ -265,7 +265,7 @@ impl UpgradeFlow {
                 return None;
             }
         };
-        let handle = ctx.shell.run(task_name, graph);
+        let handle = ctx.shell.run_in_dialog(task_name, graph);
         let id = self.next_check_id;
         self.next_check_id = self.next_check_id.wrapping_add(1);
         self.checks.push(ActiveCheck { id, scope });
@@ -510,9 +510,8 @@ impl super::ContentPage {
                 return;
             }
         };
-        let handle = self.shell.run(task_name, graph);
+        let handle = self.shell.run_in_dialog(task_name, graph);
         self.upgrade.begin_running();
-        self.shell.open_tasks();
         self.shell.page_toast(&self.page_toast, "已提交升级任务");
         sender.command(move |out, _| async move {
             let message = match handle.finished().await {

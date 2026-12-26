@@ -1,12 +1,14 @@
-//! 任务对话框：一个模态 `AdwDialog` + 任务卡片列表（组件）。
+//! 任务中心：完整任务列表对话框、单任务状态对话框、任务卡片、取消、警告确认与起止提示。
 //!
-//! 任务相关的一切都在这里：对话框本身、卡片、取消、警告确认、起止提示、关闭时清理。
-//! 它不知道任务是什么；事件由 [`crate::gui::gtk4::app::Shell`] 转发过来。
+//! 任务相关的一切都在这里；它不知道任务是什么，事件由
+//! [`crate::gui::gtk4::app::Shell`] 转发过来。
 
 mod confirm;
 pub(crate) mod message;
+mod single;
 mod step_row;
 mod task_card;
+mod task_content;
 mod task_row;
 mod task_view;
 
@@ -20,14 +22,15 @@ use relm4::prelude::*;
 
 use dmcl_task::{CancelHandle, TaskEvent};
 
-pub(crate) use message::TaskMsg;
-/// 任务卡片的全局样式（日志区边框）。
-pub(crate) use task_card::CSS;
+pub(crate) use message::{TaskMsg, TaskStartDisplay};
+/// 任务内容区的全局样式（日志区边框）。
+pub(crate) use task_content::CSS;
 /// 任务图的最终结果。
 pub(crate) use task_view::TaskOutcome;
 
 use super::{ToastService, main_window};
-use task_card::{CardOut, TaskCard};
+use single::{SingleTaskDialog, SingleTaskDialogInit, SingleTaskDialogMsg, SingleTaskDialogOut};
+use task_card::{CardOut, TaskCard, TaskCardInit};
 
 /// 任务对话框发给 root 的消息。
 #[derive(Debug)]
@@ -46,10 +49,18 @@ pub(crate) struct TaskCenter {
     cancels: HashMap<u64, CancelHandle>,
     /// 弹起止提示用。
     toasts: ToastService,
+    /// 当前的单任务状态对话框；同一时间只保留一个，后来的弹窗请求直接忽略。
+    single_dialog: Option<SingleDialog>,
     /// 上次上报给标题栏的未结束任务数，只在变化时发消息。
     reported_running: usize,
     /// 退出流程阶段；确认退出后等待所有任务（含回滚）结束。
     quit: QuitPhase,
+}
+
+/// 单任务状态对话框及其对应的任务 id。
+struct SingleDialog {
+    task_id: u64,
+    controller: Controller<SingleTaskDialog>,
 }
 
 /// 关闭主窗口的退出流程阶段。
@@ -123,6 +134,7 @@ impl SimpleComponent for TaskCenter {
             cards,
             cancels: HashMap::new(),
             toasts,
+            single_dialog: None,
             reported_running: 0,
             quit: QuitPhase::Idle,
         };
@@ -141,9 +153,20 @@ impl SimpleComponent for TaskCenter {
                     self.dialog.present(Some(&window));
                 }
             }
-            TaskMsg::Start { id, name, cancel } => {
-                self.cards.guard().push_front((id, name.clone()));
+            TaskMsg::Start {
+                id,
+                name,
+                cancel,
+                display,
+            } => {
+                self.cards.guard().push_front(TaskCardInit {
+                    id,
+                    name: name.clone(),
+                });
                 self.cancels.insert(id, cancel);
+                if display == TaskStartDisplay::SingleDialog {
+                    self.open_single_dialog(id, name.clone(), &sender);
+                }
                 self.toasts.global_toast(&format!("任务「{name}」开始"));
             }
             TaskMsg::Event { id, event } => {
@@ -172,6 +195,14 @@ impl SimpleComponent for TaskCenter {
                         card.apply(&event);
                     }
                 }
+                if let Some(dialog) = &self.single_dialog
+                    && dialog.task_id == id
+                {
+                    let _ = dialog
+                        .controller
+                        .sender()
+                        .send(SingleTaskDialogMsg::Event(event));
+                }
             }
             TaskMsg::Finished { id, outcome } => {
                 let index = self.cards.iter().position(|card| card.id == id);
@@ -185,6 +216,14 @@ impl SimpleComponent for TaskCenter {
                     TaskOutcome::Failed(_) => format!("任务「{name}」失败"),
                 };
 
+                if let Some(dialog) = &self.single_dialog
+                    && dialog.task_id == id
+                {
+                    let _ = dialog
+                        .controller
+                        .sender()
+                        .send(SingleTaskDialogMsg::Finished(outcome.clone()));
+                }
                 if let Some(index) = index {
                     let mut guard = self.cards.guard();
                     if let Some(card) = guard.get_mut(index) {
@@ -205,17 +244,22 @@ impl SimpleComponent for TaskCenter {
                         self.cards.guard().remove(index);
                         self.cancels.remove(&id);
                     } else {
-                        // 运行中：取消，并立刻进入「取消中」。
-                        if let Some(cancel) = self.cancels.get(&id) {
-                            cancel.cancel();
-                        }
-                        let mut guard = self.cards.guard();
-                        if let Some(card) = guard.get_mut(index) {
-                            card.request_cancel();
-                        }
+                        self.cancel_task(id);
                     }
                 }
             }
+            TaskMsg::SingleDialog(out) => match out {
+                SingleTaskDialogOut::Closed { id } => {
+                    if self
+                        .single_dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.task_id == id)
+                    {
+                        self.single_dialog = None;
+                    }
+                }
+                SingleTaskDialogOut::Cancel { id } => self.cancel_task(id),
+            },
             TaskMsg::Closed => self.clear_succeeded(),
             TaskMsg::CloseMain => {
                 if self.quit != QuitPhase::Idle {
@@ -246,6 +290,42 @@ impl SimpleComponent for TaskCenter {
 }
 
 impl TaskCenter {
+    /// 为指定任务打开单任务状态对话框；已有对话框时忽略请求。
+    fn open_single_dialog(&mut self, task_id: u64, name: String, sender: &ComponentSender<Self>) {
+        if self.single_dialog.is_some() {
+            return;
+        }
+        let controller = SingleTaskDialog::builder()
+            .launch(SingleTaskDialogInit { id: task_id, name })
+            .forward(sender.input_sender(), TaskMsg::SingleDialog);
+        self.single_dialog = Some(SingleDialog {
+            task_id,
+            controller,
+        });
+    }
+
+    /// 请求取消一个任务，同时同步完整列表里的卡片和对应的单任务对话框。
+    fn cancel_task(&mut self, id: u64) {
+        if let Some(cancel) = self.cancels.get(&id) {
+            cancel.cancel();
+        }
+        let index = self.cards.iter().position(|card| card.id == id);
+        if let Some(index) = index {
+            let mut guard = self.cards.guard();
+            if let Some(card) = guard.get_mut(index) {
+                card.request_cancel();
+            }
+        }
+        if let Some(dialog) = &self.single_dialog
+            && dialog.task_id == id
+        {
+            let _ = dialog
+                .controller
+                .sender()
+                .send(SingleTaskDialogMsg::CancelRequested);
+        }
+    }
+
     /// 所有任务都结束后才允许销毁窗口，否则进程退出会打断仍在执行的回滚。
     fn finish_quit_if_ready(&self, sender: &ComponentSender<Self>) {
         if self.quit == QuitPhase::Canceling && self.cards.iter().all(TaskCard::is_finished) {
@@ -280,22 +360,15 @@ impl TaskCenter {
 
     /// 给所有还没结束的卡片发取消请求；已经结束的不动。
     fn cancel_unfinished(&mut self) {
-        let unfinished: Vec<(usize, u64)> = self
+        let unfinished: Vec<u64> = self
             .cards
             .iter()
-            .enumerate()
-            .filter(|(_, card)| !card.is_finished())
-            .map(|(index, card)| (index, card.id))
+            .filter(|card| !card.is_finished())
+            .map(|card| card.id)
             .collect();
 
-        for (index, id) in unfinished {
-            if let Some(cancel) = self.cancels.get(&id) {
-                cancel.cancel();
-            }
-            let mut guard = self.cards.guard();
-            if let Some(card) = guard.get_mut(index) {
-                card.request_cancel();
-            }
+        for id in unfinished {
+            self.cancel_task(id);
         }
     }
 

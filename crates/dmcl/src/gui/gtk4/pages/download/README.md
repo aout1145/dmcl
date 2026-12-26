@@ -33,7 +33,7 @@ CustomPage
   自动命名 / 图标 / 冲突检查 / InstallSpec
         │
         ▼
-  Shell::run(install_task) → 任务对话框 → 关闭页面
+  Shell::run_in_dialog(install_task) → 单任务状态对话框 → 关闭页面
         │
         ▼
   PostInstall（脱离页面生命周期）→ 安装成功后写分类与自定义图标

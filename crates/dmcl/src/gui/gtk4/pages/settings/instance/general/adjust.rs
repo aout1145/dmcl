@@ -201,8 +201,7 @@ impl GeneralPage {
         match result {
             Ok(graph) => {
                 let task_name = format!("调整 {}", self.name);
-                let handle = self.shell.run(task_name, graph.0);
-                self.shell.open_tasks();
+                let handle = self.shell.run_in_dialog(task_name, graph.0);
                 sender.oneshot_command(async move {
                     let result = match handle.finished().await {
                         Ok(_) => Ok(()),

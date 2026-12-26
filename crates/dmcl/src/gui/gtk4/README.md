@@ -201,8 +201,13 @@ View（从模型声明式渲染）**。
 - 单向数据流：View 只把意图往上发（Output），由状态持有者修改模型，再把状态变化以消息 /
   参数往下传；多个组件不各自持有同一份可变业务状态，也不用跨组件共享的 `Rc<Cell<bool>>`
   上报脏状态——由子组件输出 `Dirty(bool)` 消息，父组件持有自己的普通字段。
-- 父组件持有子对话框的 `Option<Controller<...>>`，同一时间只允许一个同类模态对话框，
-  已打开时忽略重复打开请求。
+- 父组件持有子对话框的 `Option<Controller<...>>`，同一时间只允许一个同类模态对话框。
+  由用户直接操作打开、重复请求没有意义的对话框（如 Java、离线账户、根目录、重命名、补丁、
+  下载详情与内容更改确认），已打开时忽略重复打开请求；由异步结果产生、可能连续到达且不能
+  丢失的请求（如主页实例警告、崩溃报告、升级检查），由所属页面用 `VecDeque` 保存数据，
+  当前对话框关闭后再依次展示，不叠放多个同类模态对话框。
+- 不把对话框的 `Controller` 与启动闭包抽进通用管理器；排队和打开逻辑留在持有对话框的组件里，
+  需要复用的只有纯数据结构时可以单独提取并单测。
 - 共享配置只通过 `ConfigStore`：组件持有 `ConfigRef`，写走 `update`，各组件在 `init` 里
   用 `ConfigRef::subscribe` 订阅变更并发送自己的重读消息，不把配置复制到各自的 Model，
   也不由父组件逐层转发。
@@ -431,7 +436,7 @@ gtk4/
 │   ├── setup/                   # 首次启动设置向导
 │   ├── toast.rs                 # 提示堆叠与 ToastHost
 │   ├── header/                  # 标题栏、根目录菜单、关于
-│   └── tasks/                   # 任务对话框、任务卡片与警告确认
+│   └── tasks/                   # 完整任务对话框、单任务状态对话框、任务卡片与警告确认
 ├── pages/                       # 页面
 │   ├── home/                    # 主页 / 实例磁贴 / 启动停止
 │   │   ├── mod.rs / logic.rs / relogin.rs / message.rs / state.rs / watch.rs
@@ -466,7 +471,7 @@ gtk4/
 | --- | --- | --- |
 | app 外壳 | 根组件、`Shell`、`PageHost` / `PageSlot`、标题栏、toast | [app/README.md](app/README.md) |
 | 首次启动向导 | `SetupWizard`、完成条件、跳过与保存 | [app/setup/README.md](app/setup/README.md) |
-| 任务对话框 | `TaskCenter`、任务卡片、警告确认 | [app/tasks/README.md](app/tasks/README.md) |
+| 任务对话框 | `TaskCenter`、`SingleTaskDialog`、`TaskCard` / `TaskContent`、警告确认 | [app/tasks/README.md](app/tasks/README.md) |
 | 主页 | `HomePage`、`InstanceCard`、启动 / 停止、崩溃报告 | [pages/home/README.md](pages/home/README.md) |
 | 设置页 | `PreferencesPage` 及目录 / 账户 / Java / 游戏选项 / 外观 / 下载 / 启动器分类 | [pages/settings/README.md](pages/settings/README.md) |
 | 游戏设置表单 | `GameOptionsPage`、`FormState`、各分组子组件 | [pages/settings/game/README.md](pages/settings/game/README.md) |
@@ -483,7 +488,7 @@ gtk4/
 提示。跨组件的边界只有四条：
 
 - **页面 → `Shell`**：传 `TaskGraph`，拿回可 `await` 的结果句柄；任务事件由 `Shell`
-  转发给任务对话框。
+  转发给任务中心。`run_in_dialog` 额外请求单任务状态对话框，`run` 只进入完整任务列表。
 - **页面 → 子组件**：通过组件输入消息或 `Sync` 推送只读快照 / 状态；共享状态由父组件持有，
   子组件只发意图 / 动作。
 - **子组件 → 页面**：通过组件输出消息上报选择、名称变化、脏状态、安装请求等，父组件用

@@ -21,7 +21,7 @@ shell.rs          通用任务与提示服务
 toast.rs          应用级与页面级提示（ToastHost 组件 + ToastService）
 header/           标题栏、根目录菜单、关于
 setup/            首次启动设置向导
-tasks/            任务对话框与任务卡片
+tasks/            完整任务对话框、单任务状态对话框与任务卡片
 ```
 
 ## 根组件
@@ -68,7 +68,9 @@ tasks/            任务对话框与任务卡片
 
 - `run` 在 tokio 上跑任务图，把 `TaskEvent` 转发给任务组件，返回一个可 `await` 的结果句柄；
   任务产出不经 `Shell`，保持通用。
-- `open_tasks` 主动弹出任务对话框。
+- `run_in_dialog` 与 `run` 相同，但额外为这个任务弹出单任务状态对话框；任务仍进入完整
+  任务列表，已有单任务对话框时忽略后来的弹窗请求。
+- `open_tasks` 主动弹出完整任务对话框。
 - `global_toast` 发应用级提示；`page_toast` 只在目标页面可见时显示，页面不可见时直接丢弃。
   `ToastService` 只持有提示层组件的消息发送端，提示列表由 `ToastHost` 的工厂行渲染与定时退场。
 - 任务开始 / 结束的提示属于 app 层，始终走 `global_toast`。任务失败除了展示文本，还保留
@@ -108,5 +110,5 @@ tasks/            任务对话框与任务卡片
 
 ## 任务对话框
 
-`TaskCenter` 是独立的模态对话框，细节见 [tasks/README.md](tasks/README.md)。app 层只负责在
-根组件里启动它，并把 `Shell` 产生的事件转给它。
+`TaskCenter` 管理完整任务对话框与单任务状态对话框，细节见 [tasks/README.md](tasks/README.md)。
+app 层只负责在根组件里启动它，并把 `Shell` 产生的事件转给它。

@@ -16,8 +16,40 @@ pub(crate) enum TaskStatus {
     Failed,
 }
 
+impl TaskStatus {
+    pub fn is_finished(self) -> bool {
+        matches!(self, Self::Done | Self::Cancelled | Self::Failed)
+    }
+
+    /// 应用一条事件后的状态；只有节点失败会影响任务状态。
+    pub fn on_event(self, event: &TaskEvent) -> Self {
+        match event {
+            TaskEvent::TaskFailed { .. } if self != Self::Canceling => Self::Failed,
+            _ => self,
+        }
+    }
+
+    /// 任务图结束后的状态。
+    pub fn on_finish(self, outcome: &TaskOutcome) -> Self {
+        match outcome {
+            TaskOutcome::Succeeded => Self::Done,
+            TaskOutcome::Cancelled(_) => Self::Cancelled,
+            TaskOutcome::Failed(_) => Self::Failed,
+        }
+    }
+
+    /// 请求取消后的状态。
+    pub fn on_cancel_request(self) -> Self {
+        if self == Self::Running {
+            Self::Canceling
+        } else {
+            self
+        }
+    }
+}
+
 /// 任务图的最终结果。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum TaskOutcome {
     Succeeded,
     /// 用户取消，附结束原因（通常是「任务已取消」或 FailFast 的首个错误）。
@@ -275,7 +307,6 @@ impl StepView {
 /// 一个任务的展示状态。
 #[derive(Debug, Clone)]
 pub(crate) struct TaskState {
-    pub name: String,
     steps: Vec<StepDef>,
     counts: Vec<StepCounts>,
     /// 与 `steps` 对齐的任务明细，展开 Step 时显示。
@@ -288,9 +319,8 @@ pub(crate) struct TaskState {
 }
 
 impl TaskState {
-    pub fn new(name: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
-            name: name.into(),
             steps: Vec::new(),
             counts: Vec::new(),
             tasks: Vec::new(),
@@ -304,6 +334,7 @@ impl TaskState {
 
     /// 应用一条事件。
     pub fn apply(&mut self, event: &TaskEvent) {
+        self.status = self.status.on_event(event);
         match event {
             TaskEvent::GraphStarted { steps, .. } => {
                 self.steps = steps.clone();
@@ -333,9 +364,6 @@ impl TaskState {
                 counts.running = counts.running.saturating_sub(1);
                 counts.completed += 1;
                 counts.failed += 1;
-                if self.status != TaskStatus::Canceling {
-                    self.status = TaskStatus::Failed;
-                }
                 self.record(task, TaskItemStatus::Failed);
             }
             TaskEvent::TaskSkipped { task } => {
@@ -389,31 +417,21 @@ impl TaskState {
 
     /// 请求取消：正在运行时进入「取消中」。
     pub fn request_cancel(&mut self) {
-        if self.status == TaskStatus::Running {
-            self.status = TaskStatus::Canceling;
-        }
+        self.status = self.status.on_cancel_request();
     }
 
     /// 任务结束（`run` 的返回值）。
     pub fn finish(&mut self, outcome: TaskOutcome) {
+        self.status = self.status.on_finish(&outcome);
         match outcome {
-            TaskOutcome::Succeeded => self.status = TaskStatus::Done,
-            TaskOutcome::Cancelled(reason) => {
-                self.status = TaskStatus::Cancelled;
-                self.error = reason;
-            }
-            TaskOutcome::Failed(error) => {
-                self.status = TaskStatus::Failed;
-                self.error = Some(error);
-            }
+            TaskOutcome::Succeeded => {}
+            TaskOutcome::Cancelled(reason) => self.error = reason,
+            TaskOutcome::Failed(error) => self.error = Some(error),
         }
     }
 
     pub fn is_finished(&self) -> bool {
-        matches!(
-            self.status,
-            TaskStatus::Done | TaskStatus::Cancelled | TaskStatus::Failed
-        )
+        self.status.is_finished()
     }
 
     /// 进度条右侧的文字：只显示已下载 / 总字节。
@@ -513,7 +531,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut state = TaskState::new("任务");
+        let mut state = TaskState::new();
         for event in events.lock().unwrap().iter() {
             state.apply(event);
         }
@@ -571,7 +589,7 @@ mod tests {
 
     #[test]
     fn logs_and_global_progress_are_recorded() {
-        let mut state = TaskState::new("t");
+        let mut state = TaskState::new();
         state.apply(&TaskEvent::Log {
             task: None,
             message: "第一行".into(),
@@ -592,7 +610,7 @@ mod tests {
 
     #[test]
     fn canceling_always_keeps_the_progress_bar_indeterminate() {
-        let mut state = TaskState::new("t");
+        let mut state = TaskState::new();
         state.counts = vec![StepCounts {
             running: 1,
             ..Default::default()
@@ -765,7 +783,7 @@ mod tests {
         );
         trigger.await.unwrap();
 
-        let mut state = TaskState::new("任务");
+        let mut state = TaskState::new();
         for event in events.lock().unwrap().iter() {
             state.apply(event);
         }
@@ -779,9 +797,62 @@ mod tests {
         assert_eq!(views[1].counts_text(), "未执行");
     }
 
+    #[tokio::test]
+    async fn status_transitions_follow_events_and_outcome() {
+        let mut builder = TaskGraphBuilder::new("测试");
+        let step = builder.step("准备");
+        let sink = builder.add(step, "一", (), task_fn(|_: (), _ctx| async move { Ok(()) }));
+        let graph = builder.build(sink).unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let collected = events.clone();
+        graph
+            .run(move |event| collected.lock().unwrap().push(event))
+            .await
+            .unwrap();
+        let task = events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|event| match event {
+                TaskEvent::TaskAdded { task } => Some(task.clone()),
+                _ => None,
+            })
+            .unwrap();
+
+        assert_eq!(
+            TaskStatus::Running.on_event(&TaskEvent::TaskFailed { task: task.clone() }),
+            TaskStatus::Failed
+        );
+        assert_eq!(
+            TaskStatus::Canceling.on_event(&TaskEvent::TaskFailed { task }),
+            TaskStatus::Canceling
+        );
+        assert_eq!(
+            TaskStatus::Running.on_event(&TaskEvent::GraphFinished),
+            TaskStatus::Running
+        );
+        assert_eq!(
+            TaskStatus::Running.on_cancel_request(),
+            TaskStatus::Canceling
+        );
+        assert_eq!(TaskStatus::Failed.on_cancel_request(), TaskStatus::Failed);
+        assert_eq!(
+            TaskStatus::Running.on_finish(&TaskOutcome::Succeeded),
+            TaskStatus::Done
+        );
+        assert_eq!(
+            TaskStatus::Canceling.on_finish(&TaskOutcome::Cancelled(None)),
+            TaskStatus::Cancelled
+        );
+        assert_eq!(
+            TaskStatus::Running.on_finish(&TaskOutcome::Failed("boom".into())),
+            TaskStatus::Failed
+        );
+    }
+
     #[test]
     fn finish_sets_status_while_cancelling_is_kept() {
-        let mut state = TaskState::new("t");
+        let mut state = TaskState::new();
         state.request_cancel();
         assert_eq!(state.status, TaskStatus::Canceling);
         state.finish(TaskOutcome::Cancelled(Some("任务已取消".into())));

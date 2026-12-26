@@ -2,9 +2,10 @@
 //!
 //! 它是**通用**的「跑任务 + 公共 UI」服务，不知道实例/游戏是什么：
 //!
-//! * [`Shell::run`] 把一张任务图跑起来，把进度事件转发给任务 popup，并返回一个
-//!   **可 `await` 的结果句柄**（不是回调）；
-//! * [`Shell::open_tasks`] 主动打开任务对话框；
+//! * [`Shell::run`] 把一张任务图跑起来，把进度事件转发给任务中心，并返回一个
+//!   **可 `await` 的结果句柄**（不是回调）；[`Shell::run_in_dialog`] 额外弹出只显示这个
+//!   任务的单任务状态对话框；
+//! * [`Shell::open_tasks`] 主动打开完整任务对话框；
 //! * [`Shell::global_toast`] / [`Shell::page_toast`] 在主界面弹提示，前者始终显示，
 //!   后者只在页面可见时显示。
 
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use dmcl_account::requires_login;
 use dmcl_task::{Cancelled, TaskGraph};
 
-use super::tasks::{TaskMsg, TaskOutcome};
+use super::tasks::{TaskMsg, TaskOutcome, TaskStartDisplay};
 use super::toast::{PageToast, ToastService};
 
 /// 任务失败原因：给用户看的文本，以及是否是需要重新登录的账户错误。
@@ -66,8 +67,28 @@ impl Shell {
         }
     }
 
-    /// 跑一张任务图：事件喂给任务 popup，返回结果句柄。
+    /// 跑一张任务图：事件喂给任务中心，返回结果句柄。
     pub fn run<O>(&self, name: String, graph: TaskGraph<O>) -> TaskHandle<O>
+    where
+        O: Send + Sync + 'static,
+    {
+        self.run_with_display(name, graph, TaskStartDisplay::ListOnly)
+    }
+
+    /// 跑一张任务图，并弹出只显示这个任务的单任务状态对话框。
+    pub fn run_in_dialog<O>(&self, name: String, graph: TaskGraph<O>) -> TaskHandle<O>
+    where
+        O: Send + Sync + 'static,
+    {
+        self.run_with_display(name, graph, TaskStartDisplay::SingleDialog)
+    }
+
+    fn run_with_display<O>(
+        &self,
+        name: String,
+        graph: TaskGraph<O>,
+        display: TaskStartDisplay,
+    ) -> TaskHandle<O>
     where
         O: Send + Sync + 'static,
     {
@@ -75,7 +96,12 @@ impl Shell {
         self.next_id.set(id + 1);
 
         let cancel = graph.cancel_handle();
-        let _ = self.tasks.send(TaskMsg::Start { id, name, cancel });
+        let _ = self.tasks.send(TaskMsg::Start {
+            id,
+            name,
+            cancel,
+            display,
+        });
 
         let events = self.tasks.clone();
         let done = self.tasks.clone();

@@ -11,8 +11,9 @@
 //! 加载器互斥与冲突提示由 [`LoaderSelector`] 统一处理：冲突行禁用并提示「与 xx 冲突」，
 //! 取消选择后恢复。
 //!
-//! 用户点安装后主动打开任务列表并立即关闭本页（[`Shell::open_tasks`]）；任务结果由
-//! 任务对话框展示。标签的移除由 `AdwTabView` 的 `page-detached` 清理。
+//! 用户点安装后弹出单任务状态对话框并立即关闭本页（[`Shell::run_in_dialog`]）；任务结果由
+//! 单任务状态对话框展示，完整记录保留在任务列表里。标签的移除由 `AdwTabView` 的
+//! `page-detached` 清理。
 
 mod message;
 mod post_install;
@@ -113,7 +114,7 @@ impl CustomPage {
             .send(SummaryIn::SetReady(self.mc_version.is_some()));
     }
 
-    /// 安装当前装配：把任务交给任务对话框，然后打开任务列表并立即关页。
+    /// 安装当前装配：启动安装任务并弹出单任务状态对话框，然后立即关页。
     fn install(&mut self, name: String, category: String, icon: Option<PathBuf>) {
         let Some(mc) = self.mc_version.clone() else {
             self.shell
@@ -141,7 +142,7 @@ impl CustomPage {
             }
         };
         // 结果句柄交给脱离页面生命周期的收尾组件：安装成功后写分类与自定义图标。
-        let handle = self.shell.run(
+        let handle = self.shell.run_in_dialog(
             format!("安装 {name}"),
             dmcl_install::install_task(options, spec),
         );
@@ -153,9 +154,8 @@ impl CustomPage {
             category: category.trim().to_string(),
             icon,
         });
-        // 先打开任务对话框，再在下一轮 idle 关页：关页只会移除标签，不影响对话框。
-        // 关页会丢掉页面本体，所以先用克隆拿住 `TabTitle`，idle 里不再碰 `self`。
-        self.shell.open_tasks();
+        // 单任务状态对话框已由 `run_in_dialog` 打开，下一轮 idle 再关页：关页只会移除标签，
+        // 不影响对话框。关页会丢掉页面本体，所以先用克隆拿住 `TabTitle`，idle 里不再碰 `self`。
         let tab = self.tab.clone();
         gtk::glib::idle_add_local_once(move || tab.close());
     }
