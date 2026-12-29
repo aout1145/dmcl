@@ -7,8 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
-# The application is a library (so a GUI / daemon can reuse the exact same
-# config + front-end plumbing) plus the CLI binary.
+# 应用层库负责单实例锁与前端分派，二进制是 `dacite`。
 [lib]
 name = "dmcl"
 path = "src/lib.rs"
@@ -19,60 +18,31 @@ path = "src/main.rs"
 
 [features]
 default = []
-# GTK4 + libadwaita 图形前端（relm4）。默认关，用 `--features gtk4` 开启；
+# GTK4 + libadwaita 图形前端。默认关，用 `--features gtk4` 开启；
 # 需要系统装有 GTK4 / libadwaita 开发库。
-gtk4 = [
-    "dep:relm4",
-    "dep:gtk4",
-    "dep:libadwaita",
-    "dep:sysinfo",
-    "dep:dmcl-watch",
-    "dep:zip",
-    "dep:dmcl-crash-analysis",
-    "dep:dmcl-content",
-]
+gtk4 = ["dep:dmcl-gtk4", "dmcl-gtk4/gtk4"]
 
 [dependencies]
-dmcl-cache.workspace = true
+dmcl-config.workspace = true
+dmcl-cli.workspace = true
 dmcl-task.workspace = true
-async-trait.workspace = true
-dmcl-mcmeta.workspace = true
-dmcl-mcpatch.workspace = true
-dmcl-mirror.workspace = true
-dmcl-download.workspace = true
-dmcl-game.workspace = true
-dmcl-install.workspace = true
-dmcl-java.workspace = true
-dmcl-account.workspace = true
-dmcl-launch.workspace = true
 
-tokio.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-indexmap.workspace = true
-sha1.workspace = true
-time.workspace = true
-dirs.workspace = true
 anyhow.workspace = true
-clap.workspace = true
-dialoguer.workspace = true
-keyring.workspace = true
-shell-words.workspace = true
-version-compare.workspace = true
-uuid = { workspace = true, features = ["v7"] }
+tokio.workspace = true
 
-# 图形前端：可选依赖，只有开启 `gtk4` feature 才编译。
-relm4 = { workspace = true, optional = true }
-gtk4 = { workspace = true, optional = true }
-libadwaita = { workspace = true, optional = true }
-sysinfo = { workspace = true, optional = true }
-dmcl-watch = { workspace = true, optional = true }
-zip = { workspace = true, optional = true }
-dmcl-crash-analysis = { workspace = true, optional = true }
-dmcl-content = { workspace = true, optional = true }
+dmcl-gtk4 = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
+
+[dev-dependencies]
+dmcl-game.workspace = true
+dmcl-install.workspace = true
+dmcl-java.workspace = true
+dmcl-launch.workspace = true
+dmcl-mcmeta.workspace = true
+dmcl-mirror.workspace = true
+dmcl-task.workspace = true
 
 [lints]
 workspace = true

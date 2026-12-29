@@ -679,40 +679,18 @@ name = "dmcl"
 version = "0.0.3"
 dependencies = [
  "anyhow",
- "async-trait",
- "clap",
- "dialoguer",
- "dirs",
- "dmcl-account",
- "dmcl-cache",
- "dmcl-content",
- "dmcl-crash-analysis",
- "dmcl-download",
+ "dmcl-cli",
+ "dmcl-config",
  "dmcl-game",
+ "dmcl-gtk4",
  "dmcl-install",
  "dmcl-java",
  "dmcl-launch",
  "dmcl-mcmeta",
- "dmcl-mcpatch",
  "dmcl-mirror",
  "dmcl-task",
- "dmcl-watch",
- "gtk4",
- "indexmap",
- "keyring",
- "libadwaita",
- "relm4",
- "serde",
- "serde_json",
- "sha1",
- "shell-words",
- "sysinfo",
- "time",
  "tokio",
- "uuid",
- "version-compare",
  "winresource",
- "zip",
 ]
 
 [[package]]
@@ -736,6 +714,51 @@ version = "0.0.3"
 dependencies = [
  "anyhow",
  "lru",
+]
+
+[[package]]
+name = "dmcl-cli"
+version = "0.0.3"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clap",
+ "dialoguer",
+ "dmcl-account",
+ "dmcl-config",
+ "dmcl-game",
+ "dmcl-install",
+ "dmcl-java",
+ "dmcl-launch",
+ "dmcl-mcmeta",
+ "dmcl-mirror",
+ "dmcl-task",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "dmcl-config"
+version = "0.0.3"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "dirs",
+ "dmcl-account",
+ "dmcl-cache",
+ "dmcl-download",
+ "dmcl-game",
+ "dmcl-install",
+ "dmcl-java",
+ "dmcl-launch",
+ "dmcl-mcmeta",
+ "dmcl-mirror",
+ "keyring",
+ "serde",
+ "serde_json",
+ "shell-words",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -793,6 +816,39 @@ dependencies = [
  "dmcl-task",
  "serde_json",
  "tokio",
+ "zip",
+]
+
+[[package]]
+name = "dmcl-gtk4"
+version = "0.0.3"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "dmcl-account",
+ "dmcl-cache",
+ "dmcl-config",
+ "dmcl-content",
+ "dmcl-crash-analysis",
+ "dmcl-download",
+ "dmcl-game",
+ "dmcl-install",
+ "dmcl-java",
+ "dmcl-launch",
+ "dmcl-mcmeta",
+ "dmcl-mcpatch",
+ "dmcl-mirror",
+ "dmcl-task",
+ "dmcl-watch",
+ "gtk4",
+ "libadwaita",
+ "relm4",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "time",
+ "tokio",
+ "version-compare",
  "zip",
 ]
 
@@ -1768,8 +1824,6 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown",
- "serde",
- "serde_core",
 ]
 
 [[package]]

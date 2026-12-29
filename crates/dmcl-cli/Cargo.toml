@@ -1,0 +1,31 @@
+[package]
+name = "dmcl-cli"
+description = "Dacite command-line frontend."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+dmcl-config.workspace = true
+dmcl-account.workspace = true
+dmcl-game.workspace = true
+dmcl-install.workspace = true
+dmcl-java.workspace = true
+dmcl-launch.workspace = true
+dmcl-mcmeta.workspace = true
+dmcl-mirror.workspace = true
+dmcl-task.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+clap.workspace = true
+dialoguer.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

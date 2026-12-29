@@ -6,13 +6,14 @@
 
 ## 概览
 
-一个 cargo workspace，按职责拆成十六个 crate：**文件摘要与有界缓存**（`dmcl-cache`）、**通用任务**
+一个 cargo workspace，按职责拆成十九个 crate：**文件摘要与有界缓存**（`dmcl-cache`）、**通用任务**
 （`dmcl-task`）、**镜像与取数**（`dmcl-mirror`）、**Minecraft 元数据**（`dmcl-mcmeta`）、
 **版本 patch**（`dmcl-mcpatch`）、**下载**（`dmcl-download`）、**版本文件物化**
 （`dmcl-game`）、**Java 运行时**（`dmcl-java`）、**安装**（`dmcl-install`）、
 **账户**（`dmcl-account`）、**启动**（`dmcl-launch`）、**崩溃分析**
 （`dmcl-crash-analysis`）、**内容管理**（`dmcl-content`）、**文件监听**
-（`dmcl-watch`），以及**应用层**（`dmcl`）。
+（`dmcl-watch`），以及**配置**（`dmcl-config`）、**命令行前端**（`dmcl-cli`）、
+**GTK4 前端**（`dmcl-gtk4`）与**应用入口**（`dmcl`）。
 
 ```text
 dmcl-rs/
@@ -33,7 +34,10 @@ dmcl-rs/
     ├── dmcl-crash-analysis/   # 从游戏日志分析异常退出的可能原因
     ├── dmcl-content/          # 内容扫描、在线提供方、已装识别、依赖解析与升级检查
     ├── dmcl-watch/            # 文件监听封装：文件目标转父目录监听、防抖与目录对齐
-    └── dmcl/                  # 应用：config + cli + gui（GTK4）
+    ├── dmcl-config/           # 配置文档、恢复与到各业务 crate Options 的转换
+    ├── dmcl-cli/              # 命令行前端：命令定义、本地化与分发
+    ├── dmcl-gtk4/             # GTK4/libadwaita 前端（由自身 gtk4 feature 门控）
+    └── dmcl/                  # 应用入口：单实例锁、前端分派与 dacite 二进制
 ```
 
 ## 依赖关系
@@ -60,7 +64,12 @@ dmcl-launch ────► dmcl-account / dmcl-game / dmcl-java / dmcl-mcmeta /
 dmcl-crash-analysis ──► 无业务 crate 依赖
 dmcl-content ─────────► dmcl-mirror / dmcl-cache
 
-dmcl ───────────► 全部
+dmcl-config ─────► dmcl-cache / dmcl-account / dmcl-download / dmcl-game / dmcl-install
+                  / dmcl-java / dmcl-launch / dmcl-mcmeta / dmcl-mirror
+dmcl-cli ────────► dmcl-config / dmcl-account / dmcl-game / dmcl-install / dmcl-java
+                  / dmcl-launch / dmcl-mcmeta / dmcl-mirror / dmcl-task
+dmcl-gtk4 ───────► dmcl-config + 各业务 crate（整个 crate 由 gtk4 feature 门控）
+dmcl ───────────► dmcl-config / dmcl-cli / dmcl-task；开启 gtk4 feature 时依赖 dmcl-gtk4
 ```
 
 - `dmcl-cache` 是最底层的缓存设施（有界 LRU 与文件摘要缓存），不依赖任何业务 crate；
@@ -83,20 +92,28 @@ dmcl ───────────► 全部
 - `dmcl-install` 与 `dmcl-launch` 是**平级能力**：都通过 `dmcl-game` 使用同一套规划 /
   完整性 / natives，通过 `dmcl-java` 使用同一套 Java 解析；`dmcl-launch` **不依赖**
   `dmcl-install`，只通过 `dmcl-account` 取用账户；
-- 只有 `dmcl` 知道配置文件的存在。
+- `dmcl-config` 是唯一知道配置文件存在的 crate：读配置、恢复配置，并把配置翻译成各业务
+  crate 的 `*Options`（因此依赖 `dmcl-game` / `dmcl-install` / `dmcl-java` / `dmcl-launch`
+  等业务 crate，负责转换而不是业务）；
+- `dmcl-cli` 与 `dmcl-gtk4` 是平级的两个前端：都从调用方拿到 `Config` / `LoadedConfig`，
+  把预览与任务交给业务 crate，彼此不依赖；
+- `dmcl` 只做应用入口：进程级单实例、配置同步加载、前端分派与 `dacite` 二进制；
+  `dmcl-gtk4` 的唤醒回调由入口通过注册参数接入，避免反向依赖；
+- `dmcl-gtk4` 的全部内容由自身 `gtk4` feature 门控，`dmcl` 的 `gtk4` feature 同时启用它；
+  默认 workspace 构建不编译 GTK 代码，也不要求 GTK 开发库。
 
 不引入反向 / 环形依赖；也不要为了「两个 crate 都要用」随手新建 common crate —— 就近拆分，
 或各留一份小副本。
 
 ## crate 不读配置
 
-除 `dmcl` 外，**没有任何 crate 会去读配置文件**。所有外部输入都由调用者通过结构体传入：
+除 `dmcl-config` 外，**没有任何 crate 会去读配置文件**。所有外部输入都由调用者通过结构体传入：
 
 | crate           | 入参                                                                                  |
 | --------------- | ------------------------------------------------------------------------------------- |
-| `dmcl-cache`    | 文件摘要单例由 `dmcl` 启停；通用缓存容器由使用方自行构造；不涉及 HTTP 响应              |
+| `dmcl-cache`    | 文件摘要单例由应用入口按配置启停；通用缓存容器由使用方自行构造；不涉及 HTTP 响应        |
 | `dmcl-task`     | 无（纯任务抽象）                                                                      |
-| `dmcl-mirror`   | `FetchOptions`（UA、重试、退避、超时）、调用方构造的 `MirrorSet`；HTTP 缓存由 `dmcl` 启停 |
+| `dmcl-mirror`   | `FetchOptions`（UA、重试、退避、超时）、调用方构造的 `MirrorSet`；HTTP 缓存由应用入口按配置启停 |
 | `dmcl-mcmeta`   | `MirrorSet`（MC 根表）、`MirrorPolicy`；取数入口是 `McMetaSource` trait                 |
 | `dmcl-mcpatch`  | 无（纯文档与路径操作）                                                                |
 | `dmcl-download` | `DownloadOptions`（并发、分块、重试、UA 等）、`DownloadItem`（地址、校验、附加请求头） |
@@ -109,9 +126,12 @@ dmcl ───────────► 全部
 | `dmcl-crash-analysis` | 日志文本、`Exit`（退出码 / 信号）                                                 |
 | `dmcl-content`  | 内容目录、`Providers`、`ProviderId` / `ProjectRef`、`ChangeContext` / `UpgradeContext`、已选版本与可选依赖、实例游戏版本与加载器（升级检查） |
 | `dmcl-watch`    | 监听目标与 `WatchSpec`（关注的文件 / 目录、事件过滤、静默期）                         |
-| `dmcl`          | `dmcl.json`（唯一读写配置的地方）                                                     |
+| `dmcl-cli`      | `Config` / `LaunchConfig`、根目录与命令参数                                           |
+| `dmcl-gtk4`     | `LoadedConfig`、`Gtk4Renderer`、唤醒回调注册；通过 `dmcl-config` 读写配置              |
+| `dmcl`          | 无业务输入；只调用 `dmcl-config` 同步加载配置后分派前端                               |
 
-这样每个业务 crate 都能被 GUI / TUI / 测试用自定义选项直接调用。
+`dmcl-config` 是唯一读写配置文件的 crate。这样每个业务 crate 都能被 GUI / TUI / 测试用
+自定义选项直接调用。
 
 ## crate 文档
 
@@ -134,10 +154,13 @@ dmcl ───────────► 全部
 | `dmcl-crash-analysis` | 从游戏日志判断崩溃原因，给出结论与建议 | [crates/dmcl-crash-analysis/README.md](crates/dmcl-crash-analysis/README.md) |
 | `dmcl-content` | 本地内容扫描、在线提供方、已装识别、依赖解析与升级检查 | [crates/dmcl-content/README.md](crates/dmcl-content/README.md) |
 | `dmcl-watch` | 跨平台文件监听：文件目标转父目录监听、防抖与目录集合对齐 | [crates/dmcl-watch/README.md](crates/dmcl-watch/README.md) |
-| `dmcl` | 配置、CLI 与 GTK4 前端 | [crates/dmcl/README.md](crates/dmcl/README.md) |
+| `dmcl-config` | 配置文档、恢复与到各业务 Options 的转换 | [crates/dmcl-config/README.md](crates/dmcl-config/README.md) |
+| `dmcl-cli` | 命令行前端：命令定义、本地化与分发 | [crates/dmcl-cli/README.md](crates/dmcl-cli/README.md) |
+| `dmcl-gtk4` | GTK4/libadwaita 图形前端 | [crates/dmcl-gtk4/README.md](crates/dmcl-gtk4/README.md) |
+| `dmcl` | 应用入口：单实例锁、前端分派与 `dacite` 二进制 | [crates/dmcl/README.md](crates/dmcl/README.md) |
 
 GTK4 前端文档按目录拆分，入口是
-[crates/dmcl/src/gui/gtk4/README.md](crates/dmcl/src/gui/gtk4/README.md)（整体架构与
+[crates/dmcl-gtk4/README.md](crates/dmcl-gtk4/README.md)（整体架构与
 relm4 约定）。
 
 新增或调整设计时，细节写进对应 crate 的 README；只有跨 crate 的总体结构 / 依赖变化才改
@@ -145,7 +168,8 @@ relm4 约定）。
 
 ## 构建
 
-需要 stable Rust **1.96** 或更新。图形界面由 cargo feature `gtk4` 门控，默认不编译；只构建
+需要 stable Rust **1.96** 或更新。图形界面由 `dmcl` 的 cargo feature `gtk4` 门控，该 feature
+启用 `dmcl-gtk4/gtk4`（`dmcl-gtk4` 整个 crate 也由同名 feature 门控），默认不编译；只构建
 命令行用 `cargo build --release`。图形界面需要 GTK ≥ 4.22 与 libadwaita ≥ 1.9。
 
 依赖安装：
@@ -198,8 +222,8 @@ GTK4 构建会读取 `DMCL_MICROSOFT_CLIENT_ID`，并在配置了 `DMCL_CURSEFOR
 nightly 的资产文件名和发布说明里的版本都使用 nightly 格式的显示版本。推送 `v<version>`
 tag 时发布标题为 `v<version>` 的 Release，说明由 GitHub 自动生成。Release 只分发上述
 GTK4 包，命令行版本从源码用默认构建编译。GTK4 构建时 CI 设置 `DMCL_BUILD_CHANNEL`
-（`v*` tag 为 `stable`，其余默认 `nightly`），`build.rs` 自动从 git 获取提交时间（可用
-`DMCL_COMMIT_TIME` / `SOURCE_DATE_EPOCH` 覆盖），生成显示用版本号
+（`v*` tag 为 `stable`，其余默认 `nightly`），`dmcl-config/build.rs` 自动从 git 获取提交
+时间（可用 `DMCL_COMMIT_TIME` / `SOURCE_DATE_EPOCH` 覆盖），生成显示用版本号
 `<version>-nightly+<提交时间戳>`；两个更新渠道都用完整显示版本做版本号比较。
 
 ## 开发与测试
@@ -208,8 +232,8 @@ GTK4 包，命令行版本从源码用默认构建编译。GTK4 构建时 CI 设
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo clippy -p dmcl --features gtk4 --all-targets -- -D warnings
-cargo test -p dmcl --features gtk4
+cargo clippy --workspace --all-targets --features dmcl/gtk4 -- -D warnings
+cargo test --workspace --features dmcl/gtk4
 ```
 
 需要联网的测试标了 `#[ignore]`，用 `cargo test --workspace -- --ignored` 单独运行。

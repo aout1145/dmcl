@@ -1,0 +1,74 @@
+[package]
+name = "dmcl-gtk4"
+description = "Dacite GTK4 and libadwaita frontend."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+# 整个 crate 由 feature 门控：默认 `cargo build --workspace` 不需要 GTK 开发库，
+# 由依赖它的 `dmcl` 在 `--features gtk4` 时开启。
+gtk4 = [
+    "dep:relm4",
+    "dep:gtk4",
+    "dep:libadwaita",
+    "dep:sysinfo",
+    "dep:zip",
+    "dep:time",
+    "dep:dmcl-config",
+    "dep:dmcl-cache",
+    "dep:dmcl-account",
+    "dep:dmcl-content",
+    "dep:dmcl-crash-analysis",
+    "dep:dmcl-download",
+    "dep:dmcl-game",
+    "dep:dmcl-install",
+    "dep:dmcl-java",
+    "dep:dmcl-launch",
+    "dep:dmcl-mcpatch",
+    "dep:dmcl-mcmeta",
+    "dep:dmcl-mirror",
+    "dep:dmcl-task",
+    "dep:dmcl-watch",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:anyhow",
+    "dep:async-trait",
+    "dep:tokio",
+    "dep:version-compare",
+]
+
+[dependencies]
+dmcl-config = { workspace = true, optional = true }
+relm4 = { workspace = true, optional = true }
+gtk4 = { workspace = true, optional = true }
+libadwaita = { workspace = true, optional = true }
+sysinfo = { workspace = true, optional = true }
+zip = { workspace = true, optional = true }
+time = { workspace = true, optional = true }
+dmcl-cache = { workspace = true, optional = true }
+dmcl-account = { workspace = true, optional = true }
+dmcl-content = { workspace = true, optional = true }
+dmcl-crash-analysis = { workspace = true, optional = true }
+dmcl-download = { workspace = true, optional = true }
+dmcl-game = { workspace = true, optional = true }
+dmcl-install = { workspace = true, optional = true }
+dmcl-java = { workspace = true, optional = true }
+dmcl-launch = { workspace = true, optional = true }
+dmcl-mcpatch = { workspace = true, optional = true }
+dmcl-mcmeta = { workspace = true, optional = true }
+dmcl-mirror = { workspace = true, optional = true }
+dmcl-task = { workspace = true, optional = true }
+dmcl-watch = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+version-compare = { workspace = true, optional = true }
+
+[lints]
+workspace = true

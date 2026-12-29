@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use dmcl::config::{AccountConfig, Config};
+use dmcl_config::{AccountConfig, Config};
 use dmcl_game::{VersionRef, check_integrity, resolve_version};
 use dmcl_java::JavaOption;
 use dmcl_launch::generate_arguments;
@@ -27,7 +27,7 @@ fn work_dir() -> PathBuf {
 
 fn config_for(root: PathBuf) -> Config {
     let mut config = Config::default();
-    config.minecraft.roots = vec![dmcl::config::MinecraftRoot {
+    config.minecraft.roots = vec![dmcl_config::MinecraftRoot {
         name: "test".to_string(),
         path: root,
         default: true,

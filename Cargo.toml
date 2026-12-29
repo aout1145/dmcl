@@ -13,14 +13,20 @@
 #   dmcl-crash-analysis  crash cause analysis from game logs (no MC knowledge)
 #   dmcl-content   content scan, providers, dependency resolution, install plans
 #   dmcl-watch     cross-platform filesystem watching wrapper
-#   dmcl           the application: config + cli + gui (GTK4, feature-gated)
+#   dmcl-config    configuration documents, recovery and conversion to options
+#   dmcl-cli       command-line frontend
+#   dmcl-gtk4      GTK4/libadwaita frontend (feature-gated)
+#   dmcl           the application: single-instance lock, dispatch and `dacite` binary
 #
-# Nothing but `dmcl` itself knows about the config file: every other crate is
+# Nothing but `dmcl-config` knows about the config file: every other crate is
 # configured by the caller (see each crate's `*Options` struct).
 [workspace]
 resolver = "3"
 members = [
     "crates/dmcl-cache",
+    "crates/dmcl-config",
+    "crates/dmcl-cli",
+    "crates/dmcl-gtk4",
     "crates/dmcl",
     "crates/dmcl-task",
     "crates/dmcl-mcmeta",
@@ -69,13 +75,15 @@ dmcl-launch = { path = "crates/dmcl-launch", version = "0.0.3" }
 dmcl-crash-analysis = { path = "crates/dmcl-crash-analysis", version = "0.0.3" }
 dmcl-content = { path = "crates/dmcl-content", version = "0.0.3" }
 dmcl-watch = { path = "crates/dmcl-watch", version = "0.0.3" }
+dmcl-config = { path = "crates/dmcl-config", version = "0.0.3" }
+dmcl-cli = { path = "crates/dmcl-cli", version = "0.0.3" }
+dmcl-gtk4 = { path = "crates/dmcl-gtk4", version = "0.0.3" }
 
 # external
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "1"
-indexmap = { version = "2", features = ["serde"] }
 reqwest = "0.13"
 http = "1"
 http-cache-semantics = { version = "3", default-features = false }

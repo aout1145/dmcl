@@ -1,0 +1,32 @@
+[package]
+name = "dmcl-config"
+description = "Dacite configuration documents, recovery and conversion to business options."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+dmcl-cache.workspace = true
+dmcl-account.workspace = true
+dmcl-download.workspace = true
+dmcl-game.workspace = true
+dmcl-install.workspace = true
+dmcl-java.workspace = true
+dmcl-launch.workspace = true
+dmcl-mcmeta.workspace = true
+dmcl-mirror.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+dirs.workspace = true
+keyring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shell-words.workspace = true
+tokio.workspace = true
+uuid = { workspace = true, features = ["v7"] }
+
+[lints]
+workspace = true

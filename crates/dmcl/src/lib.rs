@@ -1,13 +1,7 @@
-//! Dacite 应用层：配置 + 前端。
+//! Dacite 应用层：单实例锁与前端分派。
 //!
-//! 这一层是**唯一**知道配置文件存在的地方：它把 `dmcl.json` 读成 [`config::Config`]，
-//! 再翻译成各业务 crate 需要的 `*Options`。前端有命令行（[`cli`]）与图形界面
-//! （[`gui`]，GTK4，feature 门控）；业务 crate 一行都不用改。
+//! 配置由 `dmcl-config` 负责，命令行与图形界面分别是 `dmcl-cli` 与 `dmcl-gtk4`；
+//! 这里只保留进程级单实例、按构建选择前端，以及生成 `dacite` 二进制的入口。
 
-pub mod app_lock;
-pub mod cli;
-pub mod config;
 pub mod gui;
-pub mod update;
-
-pub use config::Config;
+pub mod lock;

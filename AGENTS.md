@@ -3,7 +3,7 @@
 给在本仓库里工作的编码代理（以及人）。动手前先读
 [README.md](README.md)（功能 / 构建 / 用法）、[ARCHITECTURE.md](ARCHITECTURE.md)（总体结构 /
 依赖 / 文档索引），再按需看对应 crate 的 `README.md`（职责 / 文件布局 / 设计意图）。
-改 GTK4 前端时**必须遵循** [gtk4/README.md](crates/dmcl/src/gui/gtk4/README.md) 的 relm4 /
+改 GTK4 前端时**必须遵循** [gtk4/README.md](crates/dmcl-gtk4/README.md) 的 relm4 /
 `view!` 约定，尤其是「状态驱动：状态放模型，界面用 `view!` 刷新」一节。
 
 Dacite（应用 crate 名仍为 `dmcl`）：非官方 Minecraft 启动器，Rust workspace。edition 2024，MSRV **1.96**，

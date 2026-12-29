@@ -84,7 +84,7 @@ cargo build --release --features gtk4
 
 ## 第三方素材
 
-`crates/dmcl/src/gui/gtk4/assets/icons` 里的方块与加载器图标取自
+`crates/dmcl-gtk4/assets/icons` 里的方块与加载器图标取自
 [Minecraft Wiki](https://minecraft.wiki)、[NeoForged](https://neoforged.net) 和
 [OptiFine 官网](https://optifine.net)，版权归各自作者与 Mojang / Microsoft 所有，不适用
 本项目的 GPL 许可。

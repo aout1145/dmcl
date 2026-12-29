@@ -9,9 +9,9 @@
 // 运行也看不到输出，要命令行请用不带 `gtk4` 的构建。
 #![cfg_attr(all(windows, feature = "gtk4"), windows_subsystem = "windows")]
 
-use dmcl::app_lock::{AcquireOutcome, Role};
-use dmcl::cli::{self, Cli, Commands};
-use dmcl::config::{Config, LoadedConfig};
+use dmcl::lock::{AcquireOutcome, Role};
+use dmcl_cli::{Cli, Commands};
+use dmcl_config::{Config, LoadedConfig};
 use dmcl_task::Cancelled;
 
 fn main() {
@@ -43,7 +43,7 @@ fn real_main() -> anyhow::Result<()> {
         _ => false,
     };
     let role = if wants_gui { Role::Gui } else { Role::Cli };
-    match dmcl::app_lock::acquire(role)? {
+    match dmcl::lock::acquire(role)? {
         AcquireOutcome::Acquired => {}
         AcquireOutcome::WokenExistingGui => return Ok(()),
         AcquireOutcome::AlreadyRunning => {
@@ -62,14 +62,14 @@ fn real_main() -> anyhow::Result<()> {
         Some(command) if !matches!(command, Commands::Gui { .. })
     );
     if is_cli && let Some(error) = &error {
-        cli::print_config_warnings(error);
+        dmcl_cli::print_config_warnings(error);
     }
     let root_name = match parsed.root.as_deref() {
         Some(name) => match config.minecraft.root_path(name) {
             Ok(_) => name.to_string(),
             Err(err) => {
                 if !is_cli && let Some(error) = &error {
-                    cli::print_config_warnings(error);
+                    dmcl_cli::print_config_warnings(error);
                 }
                 return Err(anyhow::anyhow!("参数 --root={name} 无效：{err:#}"));
             }
@@ -85,7 +85,7 @@ fn real_main() -> anyhow::Result<()> {
         Some(Commands::Gui { frontend, renderer }) => {
             let gui_available = dmcl::gui::is_available(frontend.as_deref());
             if !gui_available && let Some(error) = &loaded.error {
-                cli::print_config_warnings(error);
+                dmcl_cli::print_config_warnings(error);
             }
             dmcl::gui::run(frontend, loaded, root_name, renderer)
         }
@@ -93,7 +93,7 @@ fn real_main() -> anyhow::Result<()> {
             let mut config = loaded.config;
             let root_path = config.minecraft.root_path(&root_name)?;
             let runtime = tokio::runtime::Runtime::new()?;
-            runtime.block_on(cli::dispatch(command, &mut config, &root_path))
+            runtime.block_on(dmcl_cli::dispatch(command, &mut config, &root_path))
         }
     }
 }
