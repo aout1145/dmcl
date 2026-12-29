@@ -6,6 +6,7 @@ use relm4::gtk;
 use relm4::prelude::*;
 
 use crate::config::{QuickPlayConfig, QuickPlayTarget};
+use crate::gui::gtk4::PendingText;
 use crate::gui::gtk4::pages::settings::common::collapse_expander;
 
 use super::state::{group_subtitle, option_selected};
@@ -43,6 +44,8 @@ pub(super) struct QuickPlayGroup {
     global: Option<QuickPlayConfig>,
     /// 三个目标行各自保留的输入草稿；选中的目标与 `value` 同步。
     inputs: [String; 3],
+    /// 仅外部同步改写输入草稿时回填输入框。
+    pending_inputs: [PendingText; 3],
 }
 
 impl QuickPlayGroup {
@@ -57,6 +60,7 @@ impl QuickPlayGroup {
             value: sync.value,
             global: sync.global,
             inputs,
+            pending_inputs: std::array::from_fn(|_| PendingText::default()),
         }
     }
 
@@ -67,7 +71,11 @@ impl QuickPlayGroup {
         self.global = sync.global;
         self.value = sync.value;
         if value_changed && let Some(quick) = &self.value {
-            self.inputs[target_slot(quick.target)] = quick.value.clone();
+            let slot = target_slot(quick.target);
+            if self.inputs[slot] != quick.value {
+                self.inputs[slot] = quick.value.clone();
+                self.pending_inputs[slot].request(quick.value.clone());
+            }
         }
     }
 
@@ -149,16 +157,15 @@ impl SimpleComponent for QuickPlayGroup {
                 set_title: "单人游戏",
                 set_use_markup: false,
                 set_activatable: true,
-                #[name(single_entry)]
                 add_suffix = &gtk::Entry {
                     set_placeholder_text: Some("世界文件夹名"),
                     set_width_chars: 18,
                     set_valign: gtk::Align::Center,
                     #[watch]
                     set_sensitive: !model.inherited,
-                    #[track = "model.input(QuickPlayTarget::Singleplayer) != single_entry.text().as_str()"]
+                    #[track = "model.pending_inputs[0].is_pending()"]
                     #[block_signal(single_handler)]
-                    set_text: model.input(QuickPlayTarget::Singleplayer),
+                    set_text: model.pending_inputs[0].text(),
                     connect_changed[sender] => move |entry| {
                         sender.input(QuickPlayMsg::ValueChanged(
                             QuickPlayTarget::Singleplayer,
@@ -182,16 +189,15 @@ impl SimpleComponent for QuickPlayGroup {
                 set_title: "多人联机",
                 set_use_markup: false,
                 set_activatable: true,
-                #[name(multi_entry)]
                 add_suffix = &gtk::Entry {
                     set_placeholder_text: Some("服务器地址"),
                     set_width_chars: 18,
                     set_valign: gtk::Align::Center,
                     #[watch]
                     set_sensitive: !model.inherited,
-                    #[track = "model.input(QuickPlayTarget::Multiplayer) != multi_entry.text().as_str()"]
+                    #[track = "model.pending_inputs[1].is_pending()"]
                     #[block_signal(multi_handler)]
-                    set_text: model.input(QuickPlayTarget::Multiplayer),
+                    set_text: model.pending_inputs[1].text(),
                     connect_changed[sender] => move |entry| {
                         sender.input(QuickPlayMsg::ValueChanged(
                             QuickPlayTarget::Multiplayer,
@@ -215,16 +221,15 @@ impl SimpleComponent for QuickPlayGroup {
                 set_title: "Realms",
                 set_use_markup: false,
                 set_activatable: true,
-                #[name(realms_entry)]
                 add_suffix = &gtk::Entry {
                     set_placeholder_text: Some("Realm ID"),
                     set_width_chars: 18,
                     set_valign: gtk::Align::Center,
                     #[watch]
                     set_sensitive: !model.inherited,
-                    #[track = "model.input(QuickPlayTarget::Realms) != realms_entry.text().as_str()"]
+                    #[track = "model.pending_inputs[2].is_pending()"]
                     #[block_signal(realms_handler)]
-                    set_text: model.input(QuickPlayTarget::Realms),
+                    set_text: model.pending_inputs[2].text(),
                     connect_changed[sender] => move |entry| {
                         sender.input(QuickPlayMsg::ValueChanged(
                             QuickPlayTarget::Realms,
@@ -251,12 +256,17 @@ impl SimpleComponent for QuickPlayGroup {
         _root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let model = Self::from_sync(init);
+        let mut model = Self::from_sync(init);
+        let pending = std::array::from_fn(|i| PendingText::new(model.inputs[i].clone()));
+        model.pending_inputs = pending;
         let widgets = view_output!();
         ComponentParts { model, widgets }
     }
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+        for pending in &mut self.pending_inputs {
+            pending.clear();
+        }
         match message {
             QuickPlayMsg::Sync(sync) => self.apply_sync(sync),
             QuickPlayMsg::NoneSelected => {

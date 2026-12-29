@@ -41,9 +41,10 @@ page/version_isolation.rs 版本隔离分组组件
   标记在途；页面用 `oneshot_command` 探测，结果经 `CommandOutput` 回到 `update_cmd` 后
   调用 `apply_probe`。实例覆盖层写盘返回 `SaveTask`，由页面后台命令执行并在完成时通知
   target 更新乐观状态；失败用页面 toast 提示。
-- **受控输入**：Model 保存文本 / 数值；输入框与数值框用 `#[track = "布尔表达式"]` 比较
-  当前控件值，再用 `#[block_signal]` 屏蔽程序回填触发的信号，不用 `Cell<bool>` 同步标志，
-  也不用会重置光标的 `#[watch] set_text`。`JvmArgsGroup` 的一次性聚焦请求在 `post_view`
+- **受控输入**：Model 保存文本 / 数值。文本输入框不把用户输入回写控件，只在外部同步
+  改写文本时通过 `PendingText` 回填并用 `#[block_signal]` 屏蔽信号，避免消息延迟时旧值
+  覆盖新输入并移动光标；数值框用 `#[track = "布尔表达式"]` 比较当前控件值并屏蔽程序回填
+  信号。不使用 `Cell<bool>` 同步标志。`JvmArgsGroup` 的一次性聚焦请求在 `post_view`
   消费，因为它不是 `view!` 属性。
 - 实例页的继承展示与写入都在表单这一层完成：每个分组提供「使用全局配置」的行，继承时展开
   行小字标注「使用全局配置」，依赖模式的输入控件变灰、自由文本输入框编辑即自动转为实例

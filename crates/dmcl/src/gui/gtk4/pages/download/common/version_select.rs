@@ -590,17 +590,13 @@ impl Component for VersionSelect {
                 set_spacing: 6,
                 set_margin_all: 12,
 
-                #[name(search_entry)]
                 gtk::SearchEntry {
                     set_placeholder_text: Some("搜索版本…"),
                     #[watch]
                     set_visible: model.show_search,
-                    #[track = "model.search != search_entry.text().as_str()"]
-                    #[block_signal(search_handler)]
-                    set_text: &model.search,
                     connect_search_changed[sender] => move |entry| {
                         sender.input(SelectIn::SearchChanged(entry.text().into()));
-                    } @search_handler,
+                    },
                 },
 
                 #[local_ref]

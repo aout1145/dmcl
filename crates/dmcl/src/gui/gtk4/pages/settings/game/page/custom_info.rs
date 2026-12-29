@@ -5,6 +5,7 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
+use crate::gui::gtk4::PendingText;
 use crate::gui::gtk4::pages::settings::common::collapse_expander;
 
 use super::state::group_subtitle;
@@ -34,6 +35,8 @@ pub(super) struct CustomInfoGroup {
     inherited: bool,
     value: String,
     global: String,
+    /// 仅外部同步改写文本时回填输入框。
+    pending_text: PendingText,
 }
 
 impl CustomInfoGroup {
@@ -43,6 +46,7 @@ impl CustomInfoGroup {
             inherited: sync.inherited,
             value: sync.value,
             global: sync.global,
+            pending_text: PendingText::default(),
         }
     }
 
@@ -86,12 +90,11 @@ impl SimpleComponent for CustomInfoGroup {
                 },
             },
 
-            #[name(entry)]
             add_row = &adw::EntryRow {
                 set_title: "版本类型",
-                #[track = "model.value != entry.text().as_str()"]
+                #[track = "model.pending_text.is_pending()"]
                 #[block_signal(entry_handler)]
-                set_text: &model.value,
+                set_text: model.pending_text.text(),
                 connect_changed[sender] => move |entry| {
                     sender.input(CustomInfoMsg::Changed(entry.text().to_string()));
                 } @entry_handler,
@@ -104,14 +107,22 @@ impl SimpleComponent for CustomInfoGroup {
         _root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let model = Self::from_sync(init);
+        let mut model = Self::from_sync(init);
+        model.pending_text = PendingText::new(model.value.clone());
         let widgets = view_output!();
         ComponentParts { model, widgets }
     }
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+        self.pending_text.clear();
         match message {
-            CustomInfoMsg::Sync(sync) => *self = Self::from_sync(sync),
+            CustomInfoMsg::Sync(sync) => {
+                let changed = self.value != sync.value;
+                *self = Self::from_sync(sync);
+                if changed {
+                    self.pending_text.request(self.value.clone());
+                }
+            }
             CustomInfoMsg::Changed(value) => {
                 if self.value == value {
                     return;

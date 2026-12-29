@@ -12,7 +12,7 @@ use relm4::gtk::gio;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
-use crate::gui::gtk4::set_dialog_bottom_margins;
+use crate::gui::gtk4::{PendingText, set_dialog_bottom_margins};
 
 use super::state::{RootDialogAction, RootDialogMode, RootDialogState};
 
@@ -51,6 +51,8 @@ pub(super) enum RootDialogMsg {
 
 pub(super) struct RootDialog {
     state: RootDialogState,
+    /// 仅程序改写路径时回填输入框。
+    pending_path: PendingText,
 }
 
 #[relm4::component(pub(super))]
@@ -99,16 +101,13 @@ impl Component for RootDialog {
                         set_vexpand: true,
 
                         add = &adw::PreferencesGroup {
-                            #[name(name_row)]
                             add = &adw::EntryRow {
                                 set_title: "目录名称",
-                                #[track = "model.state.name_text() != name_row.text().as_str()"]
-                                #[block_signal(name_handler)]
                                 set_text: model.state.name_text(),
 
                                 connect_changed[sender] => move |row| {
                                     sender.input(RootDialogMsg::NameChanged(row.text().to_string()));
-                                } @name_handler,
+                                },
 
                                 connect_apply[sender] => move |_| {
                                     sender.input(RootDialogMsg::Submit);
@@ -118,9 +117,9 @@ impl Component for RootDialog {
                             #[name(path_row)]
                             add = &adw::EntryRow {
                                 set_title: "目录路径",
-                                #[track = "model.state.path_text() != path_row.text().as_str()"]
+                                #[track = "model.pending_path.is_pending()"]
                                 #[block_signal(path_handler)]
-                                set_text: model.state.path_text(),
+                                set_text: model.pending_path.text(),
 
                                 connect_changed[sender] => move |row| {
                                     sender.input(RootDialogMsg::PathChanged(row.text().to_string()));
@@ -182,8 +181,10 @@ impl Component for RootDialog {
             initial_path,
             roots,
         } = init;
+        let state = RootDialogState::new(mode, initial_path, roots);
         let model = Self {
-            state: RootDialogState::new(mode, initial_path, roots),
+            pending_path: PendingText::new(state.path_text()),
+            state,
         };
         let widgets = view_output!();
         set_dialog_bottom_margins(&widgets.notice);
@@ -204,6 +205,9 @@ impl Component for RootDialog {
     }
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, root: &Self::Root) {
+        self.pending_path.clear();
+        let user_editing_path = matches!(&message, RootDialogMsg::PathChanged(_));
+        let previous_path = (!user_editing_path).then(|| self.state.path_text().to_string());
         let action = match message {
             RootDialogMsg::NameChanged(text) => {
                 self.state.on_name_changed(text);
@@ -233,6 +237,11 @@ impl Component for RootDialog {
                 return;
             }
         };
+        if let Some(previous) = previous_path
+            && self.state.path_text() != previous
+        {
+            self.pending_path.request(self.state.path_text());
+        }
         execute_action(action, &sender, root);
     }
 }

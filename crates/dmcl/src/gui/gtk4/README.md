@@ -230,9 +230,11 @@ View（从模型声明式渲染）**。
       set_sensitive: model.can_submit(),
   }
 
-  adw::EntryRow {
-      #[track = "model.state.path_text() != path_row.text().as_str()"]
-      set_text: model.state.path_text(),
+  #[name(enabled_row)]
+  adw::SwitchRow {
+      #[track = "model.enabled != enabled_row.is_active()"]
+      #[block_signal(enabled_handler)]
+      set_active: model.enabled,
   }
   ```
 
@@ -268,28 +270,29 @@ View（从模型声明式渲染）**。
   的派生值，先与控件现值比较再修改，操作幂等；不手写 `block_signal` / `unblock_signal`
   之类的低级信号管理（除非有明确注释说明是唯一办法）；不做业务判断、不直接发业务消息，
   业务状态变化仍走 Model / Message / `update`。
-- 受控输入框注意光标：`#[watch] set_text` 每次刷新都会重新调用 `set_text`，即使用户刚输入
-  也会把光标移回开头。条件性回填写成 `#[track = "模型文本 != 控件文本"]` +
-  `#[block_signal(handler)]`；数字框、下拉框、开关和 CheckButton 同理。不使用 `Cell<bool>`
-  之类的同步标志屏蔽信号，也不为局部改动引入 `relm4::binding` 风格：
+- 文本输入不回写用户输入：`#[watch] set_text` 每次刷新都会调用 `set_text`；即使用
+  `#[track = "模型文本 != 控件文本"]` 比较当前值，消息异步到达时模型也可能暂时落后于
+  已输入的新文本，回写旧值会覆盖新输入并把光标移回开头（Windows 上连续按键或输入法合并
+  事件时更明显）。用户输入只经消息更新 Model，不把 Model 回写到输入框。
+- 文本输入的初始值用不带 `#[watch]` / `#[track]` 的 `set_text` 一次性设置；之后若需要由
+  程序改写（如自动命名、选择文件或目录、同步外部配置），用 `PendingText` 记录目标文本：
+  `update` 里 `request(...)`，`view!` 只在 `is_pending()` 时回填并读取 `text()`，用
+  `#[block_signal(handler)]` 屏蔽回填触发的信号；每次 `update` / `update_cmd` 开头
+  `clear()`，保证只在程序改动的那次刷新回填：
 
   ```rust,ignore
-  #[name(path_row)]
-  add = &adw::EntryRow {
-      set_title: "可执行文件",
-      #[track = "model.state.path_text() != path_row.text().as_str()"]
-      #[block_signal(path_handler)]
-      set_text: model.state.path_text(),
+  #[track = "model.pending_path.is_pending()"]
+  #[block_signal(path_handler)]
+  set_text: model.pending_path.text(),
 
-      connect_changed[sender] => move |row| {
-          sender.input(JavaDialogMsg::PathChanged(row.text().to_string()));
-      } @path_handler,
-  }
+  connect_changed[sender] => move |row| {
+      sender.input(JavaDialogMsg::PathChanged(row.text().to_string()));
+  } @path_handler,
   ```
 
-  初始化时 `#[track = "..."]`（未加 `skip_init`）照常赋值一次；之后仅在条件为真时更新，
-  回填信号被屏蔽，不会触发多余的探测。若路径展示做了规范化，条件表达式比较规范化后的目标
-  文本，不依赖「发送同文本消息再在 `update` 里忽略」来兜底。
+  不使用 `Cell<bool>` 之类的同步标志屏蔽信号，也不为局部改动引入 `relm4::binding` 风格。
+  非文本控件（数字框、下拉框、开关和 CheckButton）条件性回填仍用
+  `#[track = "模型值 != 控件值"]` + `#[block_signal(handler)]`。
 
 ### 纯状态机与 Effects
 

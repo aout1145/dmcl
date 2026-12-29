@@ -233,18 +233,14 @@ impl Component for ContentDownloadPage {
                                         set_spacing: 8,
                                         set_hexpand: true,
 
-                                        #[name(name_entry)]
                                         gtk::SearchEntry {
                                             set_placeholder_text: Some("名称"),
                                             set_hexpand: true,
-                                            #[track = "model.text != name_entry.text().as_str()"]
-                                            #[block_signal(name_handler)]
-                                            set_text: &model.text,
                                             connect_search_changed[sender] => move |entry| {
                                                 sender.input(ContentMsg::Search(SearchMsg::NameChanged(
                                                     entry.text().to_string(),
                                                 )));
-                                            } @name_handler,
+                                            },
                                             connect_activate[sender] => move |_| {
                                                 sender.input(ContentMsg::Search(SearchMsg::Search));
                                             },

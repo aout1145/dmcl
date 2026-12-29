@@ -94,16 +94,14 @@ impl Component for RenameDialog {
                         set_vexpand: true,
 
                         add = &adw::PreferencesGroup {
-                            #[name(name_row)]
                             add = &adw::EntryRow {
                                 set_title: "实例名称",
-                                #[track = "model.name_text != name_row.text().as_str()"]
-                                #[block_signal(name_handler)]
+                                // 名称只由用户输入，仅创建时写入初值；模型不回写，避免覆盖新输入并移动光标。
                                 set_text: &model.name_text,
 
                                 connect_changed[sender] => move |row| {
                                     sender.input(RenameDialogMsg::NameChanged(row.text().to_string()));
-                                } @name_handler,
+                                },
 
                                 connect_apply[sender] => move |_| {
                                     sender.input(RenameDialogMsg::Confirm);

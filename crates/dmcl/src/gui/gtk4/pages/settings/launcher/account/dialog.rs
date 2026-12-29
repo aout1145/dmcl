@@ -22,10 +22,6 @@ impl OfflineAccountState {
         }
     }
 
-    pub(super) fn username(&self) -> &str {
-        &self.username
-    }
-
     pub(super) fn set_username(&mut self, text: String) {
         self.username = text;
     }
@@ -102,16 +98,14 @@ impl Component for OfflineDialog {
                 #[wrap(Some)]
                 set_content = &adw::PreferencesPage {
                     add = &adw::PreferencesGroup {
-                        #[name(name_row)]
+                        // 玩家名只由用户编辑，模型不回写输入框：Windows 上连续按键或输入法
+                        // 合并事件时，回写旧值会覆盖新输入并把光标移到开头。
                         add = &adw::EntryRow {
                             set_title: "玩家名",
-                            #[track = "model.state.username() != name_row.text().as_str()"]
-                            #[block_signal(name_handler)]
-                            set_text: model.state.username(),
 
                             connect_changed[sender] => move |row| {
                                 sender.input(OfflineDialogMsg::NameChanged(row.text().to_string()));
-                            } @name_handler,
+                            },
 
                             connect_apply[sender] => move |_| {
                                 sender.input(OfflineDialogMsg::Submit);
@@ -180,7 +174,7 @@ mod tests {
         let mut state = OfflineAccountState::new();
         state.set_username("  Steve  ".to_string());
         assert!(state.can_submit());
-        assert_eq!(state.username(), "  Steve  ");
+        assert_eq!(state.username, "  Steve  ");
         assert_eq!(state.submit().as_deref(), Some("Steve"));
     }
 }

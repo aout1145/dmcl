@@ -8,6 +8,8 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
+use crate::gui::gtk4::PendingText;
+
 const UNCATEGORIZED: &str = "未分类";
 
 /// 组件初始化参数。
@@ -44,6 +46,8 @@ pub(crate) struct CategoryPicker {
     category: String,
     expanded: bool,
     choices: FactoryVecDeque<CategoryChoice>,
+    /// 仅程序设置分类时把新值写回输入框。
+    pending_entry_text: PendingText,
 }
 
 impl CategoryPicker {
@@ -71,12 +75,13 @@ impl CategoryPicker {
         }
     }
 
-    fn apply_category(&mut self, category: String) {
+    fn apply_category(&mut self, category: String) -> bool {
         if self.category == category {
-            return;
+            return false;
         }
         self.category = category;
         self.refresh_selection();
+        true
     }
 }
 
@@ -173,13 +178,12 @@ impl SimpleComponent for CategoryPicker {
                 connect_clicked[sender] => move |_| sender.input(CategoryPickerMsg::Clear),
             },
 
-            #[name(entry_row)]
             add_row = &adw::EntryRow {
                 set_title: "自定义分类",
                 set_tooltip_text: Some("留空表示未分类"),
-                #[track = "model.category != entry_row.text().as_str()"]
+                #[track = "model.pending_entry_text.is_pending()"]
                 #[block_signal(entry_handler)]
-                set_text: &model.category,
+                set_text: model.pending_entry_text.text(),
 
                 connect_changed[sender] => move |row| {
                     sender.input(CategoryPickerMsg::Edited(row.text().into()));
@@ -211,6 +215,7 @@ impl SimpleComponent for CategoryPicker {
         }
 
         let model = Self {
+            pending_entry_text: PendingText::new(category.clone()),
             category,
             expanded: false,
             choices,
@@ -221,6 +226,7 @@ impl SimpleComponent for CategoryPicker {
     }
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+        self.pending_entry_text.clear();
         match message {
             CategoryPickerMsg::Edited(text) => {
                 if text == self.category {
@@ -231,15 +237,23 @@ impl SimpleComponent for CategoryPicker {
                 let _ = sender.output(CategoryPickerOut::Edited(text));
             }
             CategoryPickerMsg::Select(category) => {
-                self.apply_category(category.clone());
+                if self.apply_category(category.clone()) {
+                    self.pending_entry_text.request(category.clone());
+                }
                 self.expanded = false;
                 let _ = sender.output(CategoryPickerOut::Selected(category));
             }
             CategoryPickerMsg::Clear => {
-                self.apply_category(String::new());
+                if self.apply_category(String::new()) {
+                    self.pending_entry_text.request(String::new());
+                }
                 let _ = sender.output(CategoryPickerOut::Selected(String::new()));
             }
-            CategoryPickerMsg::SetCategory(category) => self.apply_category(category),
+            CategoryPickerMsg::SetCategory(category) => {
+                if self.apply_category(category.clone()) {
+                    self.pending_entry_text.request(category);
+                }
+            }
             CategoryPickerMsg::Expanded(expanded) => self.expanded = expanded,
         }
     }

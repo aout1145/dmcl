@@ -17,6 +17,7 @@ use relm4::gtk;
 use relm4::prelude::*;
 
 use crate::config::Config;
+use crate::gui::gtk4::PendingText;
 use crate::gui::gtk4::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::gui::gtk4::pages::settings::common::{ChoiceRowOut, JavaChoices, JavaProbeCache};
 
@@ -80,11 +81,14 @@ pub(super) struct DownloadPage {
     java_list: JavaChoices,
     /// 页面可见时才发起新的 Java 探测。
     visible: bool,
+    /// 仅外部配置改写 CurseForge key 时回填输入框。
+    pending_curseforge_key: PendingText,
 }
 
 impl DownloadPage {
     /// 从共享配置重新读取下载设置和 Java 表；有未写回的改动时保留本地设置。
     fn reload(&mut self) {
+        let previous_key = self.draft.curseforge_text().to_string();
         {
             let config = self.config.read();
             let download = config.download.clone();
@@ -93,6 +97,10 @@ impl DownloadPage {
             self.java_list.reload(&config, "");
         }
         self.sync_java_selection();
+        let current_key = self.draft.curseforge_text();
+        if current_key != previous_key {
+            self.pending_curseforge_key.request(current_key);
+        }
     }
 
     fn sync_java_selection(&self) {
@@ -388,12 +396,11 @@ impl Component for DownloadPage {
                 set_title: "CurseForge",
                 set_description: Some("访问 CurseForge 在线内容所需的 API key，留空时使用内置 key。"),
 
-                #[name(curseforge_api_key_row)]
                 add = &adw::PasswordEntryRow {
                     set_title: "API key",
-                    #[track = "model.draft.curseforge_text() != curseforge_api_key_row.text().as_str()"]
+                    #[track = "model.pending_curseforge_key.is_pending()"]
                     #[block_signal(api_key_handler)]
-                    set_text: model.draft.curseforge_text(),
+                    set_text: model.pending_curseforge_key.text(),
                     connect_changed[sender] => move |row| {
                         sender.input(DownloadMsg::CurseForgeKeyChanged(row.text().to_string()));
                     } @api_key_handler,
@@ -477,6 +484,7 @@ impl Component for DownloadPage {
             config,
             shell,
             page_toast: PageToast::new(&root_widget),
+            pending_curseforge_key: PendingText::new(draft.curseforge_text()),
             draft,
             java_list,
             visible: false,
@@ -497,6 +505,7 @@ impl Component for DownloadPage {
     }
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
+        self.pending_curseforge_key.clear();
         match message {
             DownloadMsg::Shown => {
                 self.visible = true;
@@ -606,6 +615,7 @@ impl Component for DownloadPage {
         _sender: ComponentSender<Self>,
         _root: &Self::Root,
     ) {
+        self.pending_curseforge_key.clear();
         match message {
             DownloadCmd::ProbeFinished { path, result } => {
                 self.java_list.apply_probe(&path, result);

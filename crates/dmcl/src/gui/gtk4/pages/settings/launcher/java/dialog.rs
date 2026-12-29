@@ -15,7 +15,7 @@ use relm4::prelude::*;
 
 use crate::config::JavaInstallation;
 use crate::gui::gtk4::pages::settings::common::java_summary;
-use crate::gui::gtk4::set_dialog_bottom_margins;
+use crate::gui::gtk4::{PendingText, set_dialog_bottom_margins};
 
 use super::state::{DialogPhase, JavaDialogAction, JavaDialogMode, JavaDialogState};
 
@@ -63,6 +63,8 @@ pub(super) struct JavaDialogInit {
 /// 添加 / 编辑 Java 的对话框。
 pub(super) struct JavaDialog {
     state: JavaDialogState,
+    /// 仅文件选择器回填路径时写回输入框。
+    pending_path: PendingText,
 }
 
 impl JavaDialog {
@@ -144,9 +146,9 @@ impl Component for JavaDialog {
                             #[name(path_row)]
                             add = &adw::EntryRow {
                                 set_title: "可执行文件",
-                                #[track = "model.state.path_text() != path_row.text().as_str()"]
+                                #[track = "model.pending_path.is_pending()"]
                                 #[block_signal(path_handler)]
-                                set_text: model.state.path_text(),
+                                set_text: model.pending_path.text(),
 
                                 connect_changed[sender] => move |row| {
                                     sender.input(JavaDialogMsg::PathChanged(row.text().to_string()));
@@ -196,8 +198,10 @@ impl Component for JavaDialog {
             details,
             javas,
         } = init;
+        let state = JavaDialogState::new(mode, java, details, javas);
         let model = JavaDialog {
-            state: JavaDialogState::new(mode, java, details, javas),
+            pending_path: PendingText::new(state.path_text()),
+            state,
         };
         let widgets = view_output!();
         set_dialog_bottom_margins(&widgets.notice);
@@ -218,12 +222,20 @@ impl Component for JavaDialog {
     }
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, root: &Self::Root) {
+        self.pending_path.clear();
         let action = match message {
             JavaDialogMsg::PathChanged(text) => self.state.on_path_changed(text),
             JavaDialogMsg::Apply | JavaDialogMsg::Submit => self.state.on_submit(),
             JavaDialogMsg::FocusLeft => self.state.on_focus_left(),
             JavaDialogMsg::Browse => self.state.on_browse(),
-            JavaDialogMsg::PathPicked(path) => self.state.on_path_picked(path),
+            JavaDialogMsg::PathPicked(path) => {
+                let previous = self.state.path_text().to_string();
+                let action = self.state.on_path_picked(path);
+                if self.state.path_text() != previous {
+                    self.pending_path.request(self.state.path_text());
+                }
+                action
+            }
             JavaDialogMsg::Cancel => JavaDialogAction::Close,
             JavaDialogMsg::Closed => {
                 let _ = sender.output(JavaDialogOut::Closed);
@@ -239,6 +251,7 @@ impl Component for JavaDialog {
         sender: ComponentSender<Self>,
         root: &Self::Root,
     ) {
+        self.pending_path.clear();
         match message {
             JavaDialogCmd::ProbeFinished { generation, result } => {
                 let action = self.state.on_probe_finished(generation, result);

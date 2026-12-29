@@ -21,6 +21,7 @@ use relm4::prelude::*;
 use dmcl_install::validate_version_name;
 use dmcl_mcmeta::layout::version_dir;
 
+use crate::gui::gtk4::PendingText;
 use crate::gui::gtk4::widgets::category_picker::{
     CategoryPicker, CategoryPickerInit, CategoryPickerOut,
 };
@@ -71,8 +72,10 @@ pub(crate) struct SummaryInit {
 }
 
 pub(crate) struct InstanceSummary {
-    /// 显示中的名称；输入框由 `#[track]` 跟随它，反向只经 `NameEdited` 消息回来。
+    /// 显示中的名称；只有自动命名或清空空白输入时才把新值回填输入框。
     name: String,
+    /// 需要程序回填到名称输入框的文本。
+    pending_name: PendingText,
     /// 用户改过名称后，自动命名永不再应用；清空名称会重置为 `false`。
     name_user_modified: bool,
     /// 名称错误提示（格式不合法或目录已存在）。
@@ -200,12 +203,11 @@ impl SimpleComponent for InstanceSummary {
                         set_hexpand: true,
                         set_selection_mode: gtk::SelectionMode::None,
 
-                        #[name(name_row)]
                         append = &adw::EntryRow {
                             set_title: "实例名称",
-                            #[track = "model.name.as_str() != name_row.text().as_str()"]
+                            #[track = "model.pending_name.is_pending()"]
                             #[block_signal(name_handler)]
-                            set_text: &model.name,
+                            set_text: model.pending_name.text(),
                             connect_changed[sender] => move |row| {
                                 sender.input(SummaryIn::NameEdited(row.text().into()));
                             } @name_handler,
@@ -269,6 +271,7 @@ impl SimpleComponent for InstanceSummary {
         let category_widget = category_picker.widget().clone();
         let model = InstanceSummary {
             name: String::new(),
+            pending_name: PendingText::default(),
             name_user_modified: false,
             name_error: None,
             root_path,
@@ -286,10 +289,12 @@ impl SimpleComponent for InstanceSummary {
     }
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+        self.pending_name.clear();
         match message {
             SummaryIn::SetAutoName(auto) => {
                 if !self.name_user_modified && auto != self.name {
                     self.name = auto;
+                    self.pending_name.request(self.name.clone());
                     self.refresh_name_state();
                     let _ = sender.output(SummaryOut::NameChanged(self.name.clone()));
                 }
@@ -324,11 +329,15 @@ impl SimpleComponent for InstanceSummary {
                 }
                 // 清空 = 放弃手动命名，交还给自动命名；页面收到空名后会重新推自动值。
                 self.name_user_modified = !text.trim().is_empty();
-                self.name = if self.name_user_modified {
-                    text
+                if self.name_user_modified {
+                    self.name = text;
                 } else {
-                    String::new()
-                };
+                    // 纯空白按清空处理，回填时清掉输入框里的空白。
+                    if !text.is_empty() {
+                        self.pending_name.request(String::new());
+                    }
+                    self.name = String::new();
+                }
                 self.refresh_name_state();
                 let _ = sender.output(SummaryOut::NameChanged(self.name.clone()));
             }

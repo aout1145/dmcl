@@ -5,6 +5,7 @@ use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::prelude::*;
 
+use crate::gui::gtk4::PendingText;
 use crate::gui::gtk4::pages::settings::common::collapse_expander;
 
 use super::state::{group_subtitle, option_selected};
@@ -39,6 +40,8 @@ pub(super) struct JvmArgsGroup {
     global: Option<String>,
     /// 点击「自定义」后的一次性聚焦请求；聚焦不是 view! 能表达的属性，在 `post_view` 消费。
     focus_request: bool,
+    /// 仅外部同步改写文本时回填输入框。
+    pending_text: PendingText,
 }
 
 impl JvmArgsGroup {
@@ -49,6 +52,7 @@ impl JvmArgsGroup {
             value: sync.value,
             global: sync.global,
             focus_request: false,
+            pending_text: PendingText::default(),
         }
     }
 
@@ -150,9 +154,9 @@ impl SimpleComponent for JvmArgsGroup {
                 set_visible: model.custom(),
                 #[watch]
                 set_sensitive: !model.inherited,
-                #[track = "model.text() != jvm_args_entry.text().as_str()"]
+                #[track = "model.pending_text.is_pending()"]
                 #[block_signal(entry_handler)]
-                set_text: model.text(),
+                set_text: model.pending_text.text(),
                 connect_changed[sender] => move |entry| {
                     sender.input(JvmArgsMsg::Changed(entry.text().to_string()));
                 } @entry_handler,
@@ -165,15 +169,24 @@ impl SimpleComponent for JvmArgsGroup {
         _root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let model = Self::from_sync(init);
+        let mut model = Self::from_sync(init);
+        model.pending_text = PendingText::new(model.text());
         let widgets = view_output!();
         ComponentParts { model, widgets }
     }
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
         self.focus_request = false;
+        self.pending_text.clear();
         match message {
-            JvmArgsMsg::Sync(sync) => *self = Self::from_sync(sync),
+            JvmArgsMsg::Sync(sync) => {
+                let previous = self.text().to_string();
+                *self = Self::from_sync(sync);
+                if self.text() != previous {
+                    let text = self.text().to_string();
+                    self.pending_text.request(text);
+                }
+            }
             JvmArgsMsg::DefaultSelected => {
                 let _ = sender.output(JvmArgsOut::ModeSelected(false));
             }

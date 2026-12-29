@@ -9,6 +9,40 @@ use relm4::gtk::prelude::*;
 
 use crate::config::{Gtk4Renderer, LoadedConfig};
 
+/// 程序主动改写文本输入框时的一次性回填请求。
+///
+/// 用户输入只经消息更新 Model，不回写控件；需要程序改写时用 [`PendingText::request`]
+/// 记录目标文本，[`PendingText::clear`] 在每次 `update` / `update_cmd` 开头调用，
+/// 视图只在 [`PendingText::is_pending`] 为真时回填，避免异步消息滞后时旧值覆盖新输入并
+/// 移动光标。
+#[derive(Debug, Default)]
+pub(crate) struct PendingText(Option<String>);
+
+impl PendingText {
+    /// 创建待回填的文本；用于视图首次创建时写入初始值。
+    pub(crate) fn new(initial: impl Into<String>) -> Self {
+        Self(Some(initial.into()))
+    }
+
+    /// 请求在下一次视图刷新时写入新文本。
+    pub(crate) fn request(&mut self, text: impl Into<String>) {
+        self.0 = Some(text.into());
+    }
+
+    /// 清除上一轮的回填请求。
+    pub(crate) fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    pub(crate) fn is_pending(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        self.0.as_deref().unwrap_or_default()
+    }
+}
+
 /// 自绘对话框内容区距左右边框和底边的外框间距。
 pub(crate) const DIALOG_PADDING: i32 = 24;
 /// 对话框内容与顶栏、底部操作区之间的间距。
