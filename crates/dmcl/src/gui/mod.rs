@@ -23,6 +23,35 @@ pub fn is_available(frontend: Option<&str>) -> bool {
     }
 }
 
+/// GUI 启动被单实例锁拒绝时弹窗提示；没有 GUI 前端时什么也不做。
+pub fn show_already_running_error() {
+    let heading = "无法启动 Dacite";
+    let body = "已有 Dacite 进程在运行（可能是命令行命令），请等待其结束后再启动图形界面。";
+    #[cfg(feature = "gtk4")]
+    gtk4::show_error(heading, body);
+    #[cfg(not(feature = "gtk4"))]
+    let _ = (heading, body);
+}
+
+/// 校验请求的前端是否可用；不可用时返回与 [`run`] 相同的错误。
+pub fn validate(frontend: Option<&str>) -> Result<()> {
+    let frontend = frontend.unwrap_or_else(|| default_frontend());
+    if is_available(Some(frontend)) {
+        Ok(())
+    } else {
+        Err(unsupported_frontend(frontend))
+    }
+}
+
+fn unsupported_frontend(frontend: &str) -> anyhow::Error {
+    let hint = if cfg!(feature = "gtk4") {
+        ""
+    } else {
+        "；这份构建没有包含 gtk4 前端（用 `--features gtk4` 重新构建）"
+    };
+    anyhow!("没有可用的 gui 前端：{frontend}{hint}")
+}
+
 /// 无子命令时的默认路径：有 GUI 前端就启动 GUI，否则打印帮助并以非零状态退出。
 pub fn run_default(loaded: LoadedConfig, root_name: String) -> Result<()> {
     if is_available(None) {
@@ -54,14 +83,7 @@ pub fn run(
     match frontend.as_str() {
         #[cfg(feature = "gtk4")]
         "gtk4" => gtk4::run(loaded, root_name, renderer),
-        other => {
-            let hint = if cfg!(feature = "gtk4") {
-                ""
-            } else {
-                "；这份构建没有包含 gtk4 前端（用 `--features gtk4` 重新构建）"
-            };
-            Err(anyhow!("没有可用的 gui 前端：{other}{hint}"))
-        }
+        other => Err(unsupported_frontend(other)),
     }
 }
 
@@ -88,6 +110,8 @@ mod tests {
             error: None,
         };
         let root_name = config.minecraft.default_root_name().unwrap().to_string();
+        let err = validate(Some("other")).unwrap_err();
+        assert!(err.to_string().contains("没有可用的 gui 前端"));
         let err = run(Some("other".to_string()), loaded, root_name, None).unwrap_err();
         assert!(err.to_string().contains("没有可用的 gui 前端"));
     }

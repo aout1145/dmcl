@@ -12,13 +12,22 @@
 
 ```text
 lib.rs         库入口
-main.rs        可执行文件入口：先同步读配置，再决定走 GUI 还是 tokio + CLI
+main.rs        可执行文件入口：先取得单实例锁与同步读配置，再决定走 GUI 还是 tokio + CLI
 build.rs       生成界面 / CLI 的完整版本号，并把图标与版本信息编译进 Windows 可执行文件
 update.rs      启动器更新检查：查询 GitHub Release、比较稳定版 / nightly
+app_lock.rs     进程级单实例：配置目录文件锁与 GUI 唤醒端点
 config/        整份配置读写、格式版本、分段恢复与各配置段（见 src/config/README.md）
 cli/           命令行定义、本地化、进度与各子命令（见 src/cli/README.md）
 gui/           图形前端分派与 GTK4 前端（见 src/gui/README.md、src/gui/gtk4/README.md）
 ```
+
+## 单实例
+
+同一配置目录同时只允许一个 `dacite` 进程：锁是配置目录下 `dacite.lock` 的操作系统文件锁，
+在读配置之前取得，进程退出时由系统释放。第二次启动时，GUI 通过本地 IPC 唤醒已有 GUI 的
+窗口（请求早于 GUI 注册回调时先暂存，注册后补发）然后退出；占用锁的进程不是 GUI（没有
+监听唤醒端点，通常是 CLI）时，GUI 构建弹窗提示后退出，CLI 直接报错退出。`--help` /
+`--version` 由参数解析直接返回，不受限制。
 
 ## 更新检查与版本号
 

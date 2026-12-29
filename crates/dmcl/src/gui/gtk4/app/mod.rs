@@ -85,6 +85,8 @@ enum AppMsg {
     ConfigChanged,
     /// 打开或聚焦首选项（应用级快捷键）。
     OpenPreferences,
+    /// 第二次启动请求把已有窗口带到前台。
+    Activate,
     /// 打开「关于」对话框（主菜单的应用级 action）。
     About,
     /// 根组件首次进入事件循环后启动后台任务。
@@ -242,6 +244,14 @@ impl Component for AppModel {
         // 窗口 / 任务栏图标：按应用 ID 从图标主题取；打包时把 assets/icon.svg 装到
         // share/icons/hicolor 下，源码运行没有安装图标时 GTK 会退回默认图标。
         gtk::Window::set_default_icon_name("io.github.aout1145.DMCL");
+
+        let input = sender.input_sender().clone();
+        crate::app_lock::set_activate_handler(move || {
+            let input = input.clone();
+            gtk::glib::MainContext::default().invoke(move || {
+                let _ = input.send(AppMsg::Activate);
+            });
+        });
 
         let config = config_store::store().config();
         config.subscribe(sender.input_sender(), |_| AppMsg::ConfigChanged);
@@ -426,6 +436,7 @@ impl Component for AppModel {
                 SetupOut::Closed => self.setup = None,
             },
             AppMsg::OpenPreferences => self.open_preferences(),
+            AppMsg::Activate => root.present(),
             AppMsg::About => show_about(root),
             AppMsg::Home {
                 root: root_name,

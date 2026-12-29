@@ -93,3 +93,28 @@ pub fn run(
 ) -> anyhow::Result<()> {
     app::run(loaded, startup_root, renderer)
 }
+
+/// 用独立、非唯一的应用弹出一个提示框，直到用户确认关闭。
+pub(crate) fn show_error(heading: &str, body: &str) {
+    use relm4::adw::prelude::*;
+
+    let app = relm4::adw::Application::builder()
+        .application_id("io.github.aout1145.DMCL.Error")
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    let heading = heading.to_string();
+    let body = body.to_string();
+    app.connect_activate(move |app| {
+        let dialog = relm4::adw::AlertDialog::new(Some(&heading), Some(&body));
+        dialog.add_response("ok", "确定");
+        dialog.set_default_response(Some("ok"));
+        dialog.set_close_response("ok");
+        let app = app.clone();
+        dialog.connect_response(None, move |dialog, _| {
+            dialog.close();
+            app.quit();
+        });
+        dialog.present(None::<&gtk::Window>);
+    });
+    app.run_with_args::<&str>(&[]);
+}

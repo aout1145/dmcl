@@ -1,6 +1,6 @@
 //! `dacite` 二进制的入口。
 //!
-//! 步骤：解析参数 → 同步读一次配置 → 无子命令走默认路径（GUI 或帮助），其余命令分发。
+//! 步骤：解析参数 → 取得单实例锁 → 同步读一次配置 → 无子命令走默认路径（GUI 或帮助），其余命令分发。
 //!
 //! GUI 必须占主线程跑 GLib 主循环，所以这里**不用** `#[tokio::main]`：先同步地把命令
 //! 定下来，走 GUI 就直接启动，其余命令再建 tokio runtime 执行。
@@ -9,6 +9,7 @@
 // 运行也看不到输出，要命令行请用不带 `gtk4` 的构建。
 #![cfg_attr(all(windows, feature = "gtk4"), windows_subsystem = "windows")]
 
+use dmcl::app_lock::{AcquireOutcome, Role};
 use dmcl::cli::{self, Cli, Commands};
 use dmcl::config::{Config, LoadedConfig};
 use dmcl_task::Cancelled;
@@ -32,6 +33,26 @@ fn is_cancelled(err: &anyhow::Error) -> bool {
 
 fn real_main() -> anyhow::Result<()> {
     let parsed = Cli::parse_localized();
+    if let Some(Commands::Gui { frontend, .. }) = &parsed.command {
+        dmcl::gui::validate(frontend.as_deref())?;
+    }
+    // 单实例锁必须在读写配置之前取得，避免与已运行实例并发改写配置。
+    let wants_gui = match &parsed.command {
+        None => dmcl::gui::is_available(None),
+        Some(Commands::Gui { .. }) => true,
+        _ => false,
+    };
+    let role = if wants_gui { Role::Gui } else { Role::Cli };
+    match dmcl::app_lock::acquire(role)? {
+        AcquireOutcome::Acquired => {}
+        AcquireOutcome::WokenExistingGui => return Ok(()),
+        AcquireOutcome::AlreadyRunning => {
+            if role == Role::Gui {
+                dmcl::gui::show_already_running_error();
+            }
+            return Err(anyhow::anyhow!("Dacite 已在运行"));
+        }
+    }
     // 启动时同步读一次配置：GUI 必须在建窗口 / GLib 主循环之前拿到它。
     let LoadedConfig { config, error } = Config::load_sync(None);
     config.download.apply_cache_settings();
