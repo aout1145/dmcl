@@ -3,8 +3,9 @@
 账户：启动快照、登录源，以及离线 / 微软账户实现。
 
 不依赖 workspace 内的其它业务 crate，也**不读全局配置**：凭据怎么保存由调用方实现
-`RefreshTokenStore`，交互式登录怎么展示由调用方实现 `DeviceCodePresenter`。启动链的登录
-节点、CLI 的 `login` 与图形界面的账户页都只是它的调用方。
+`RefreshTokenStore`，交互式登录怎么展示由调用方实现 `DeviceCodePresenter`（设备代码提示
+与授权完成后的等待状态）。启动链的登录节点、CLI 的 `login` 与图形界面的账户页都只是它的
+调用方。
 
 ## 模块布局
 

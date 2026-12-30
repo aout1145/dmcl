@@ -54,9 +54,12 @@ pub struct DeviceCodePrompt {
     pub expires_in: u64,
 }
 
-/// 由调用方决定怎么把设备代码告诉用户。
+/// 由调用方决定怎么把设备代码登录的进展告诉用户。
 pub trait DeviceCodePresenter: Send + Sync {
+    /// 设备代码就绪，需要展示给用户。
     fn present(&self, prompt: &DeviceCodePrompt);
+    /// 浏览器授权已完成；接下来要换取 Xbox / Minecraft 会话，可能还需要等待。
+    fn authorized(&self);
 }
 
 /// 一次交互式设备代码登录的结果。
@@ -283,6 +286,7 @@ pub async fn device_code_login(presenter: &dyn DeviceCodePresenter) -> Result<De
     });
 
     let token = poll_device_code(&client, client_id, &code).await?;
+    presenter.authorized();
     let refresh_token = token
         .refresh_token
         .ok_or_else(|| anyhow!("Microsoft 登录响应缺少 refresh token，无法保持登录状态"))?;

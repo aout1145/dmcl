@@ -168,6 +168,8 @@ enum LoginDialogCmd {
         generation: u64,
         prompt: DeviceCodePrompt,
     },
+    /// 浏览器授权完成，进入换取 Minecraft 会话的等待阶段。
+    Authorized { generation: u64 },
     Done {
         generation: u64,
         result: Result<DeviceCodeLogin, String>,
@@ -177,6 +179,7 @@ enum LoginDialogCmd {
 enum LoginDialogState {
     Loading,
     Prompt { prompt: DeviceCodePrompt },
+    Authorized,
 }
 
 struct LoginDialog {
@@ -191,33 +194,32 @@ impl LoginDialog {
         match self.state {
             LoginDialogState::Loading => "loading",
             LoginDialogState::Prompt { .. } => "prompt",
+            LoginDialogState::Authorized => "authorized",
+        }
+    }
+
+    fn prompt(&self) -> Option<&DeviceCodePrompt> {
+        match &self.state {
+            LoginDialogState::Prompt { prompt } => Some(prompt),
+            _ => None,
         }
     }
 
     fn verification_uri(&self) -> &str {
-        match &self.state {
-            LoginDialogState::Loading => "",
-            LoginDialogState::Prompt { prompt } => &prompt.verification_uri,
-        }
+        self.prompt().map_or("", |prompt| &prompt.verification_uri)
     }
 
     fn user_code(&self) -> &str {
-        match &self.state {
-            LoginDialogState::Loading => "",
-            LoginDialogState::Prompt { prompt } => &prompt.user_code,
-        }
+        self.prompt().map_or("", |prompt| &prompt.user_code)
     }
 
     fn expires_text(&self) -> String {
-        match &self.state {
-            LoginDialogState::Loading => String::new(),
-            LoginDialogState::Prompt { prompt } => {
-                format!(
-                    "代码 {} 秒内有效，登录完成后会自动继续。",
-                    prompt.expires_in
-                )
-            }
-        }
+        self.prompt().map_or_else(String::new, |prompt| {
+            format!(
+                "代码 {} 秒内有效，登录完成后会自动继续。",
+                prompt.expires_in
+            )
+        })
     }
 }
 
@@ -321,6 +323,42 @@ impl Component for LoginDialog {
                                         sender.input(LoginDialogMsg::OpenVerification);
                                     },
                                 },
+                            },
+
+                            gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
+                                set_halign: gtk::Align::Center,
+
+                                adw::Spinner {},
+
+                                gtk::Label {
+                                    set_label: "正在等待浏览器完成授权…",
+                                    add_css_class: "dim-label",
+                                },
+                            },
+                        },
+
+                        add_named[Some("authorized")] = &gtk::Box {
+                            set_orientation: gtk::Orientation::Vertical,
+                            set_spacing: 12,
+
+                            adw::Spinner {
+                                set_halign: gtk::Align::Center,
+                            },
+
+                            gtk::Label {
+                                set_label: "已完成浏览器授权，正在获取 Minecraft 账户信息…",
+                                set_justify: gtk::Justification::Center,
+                                set_wrap: true,
+                            },
+
+                            gtk::Label {
+                                set_label: "请稍候，这可能需要一些时间。",
+                                set_justify: gtk::Justification::Center,
+                                set_wrap: true,
+                                add_css_class: "caption",
+                                add_css_class: "dim-label",
                             },
                         },
 
@@ -426,6 +464,11 @@ impl Component for LoginDialog {
                     let _ = sender.output(LoginMsg::Prompt { generation, prompt });
                 }
             }
+            LoginDialogCmd::Authorized { generation } => {
+                if generation == self.generation {
+                    self.state = LoginDialogState::Authorized;
+                }
+            }
             LoginDialogCmd::Done { generation, result } => {
                 if generation == self.generation {
                     let _ = sender.output(LoginMsg::Done { generation, result });
@@ -446,6 +489,12 @@ impl DeviceCodePresenter for CommandPresenter {
         let _ = self.output.send(LoginDialogCmd::Prompt {
             generation: self.generation,
             prompt: prompt.clone(),
+        });
+    }
+
+    fn authorized(&self) {
+        let _ = self.output.send(LoginDialogCmd::Authorized {
+            generation: self.generation,
         });
     }
 }

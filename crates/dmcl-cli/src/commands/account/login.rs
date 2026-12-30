@@ -15,7 +15,7 @@ pub enum LoginType {
     Offline,
 }
 
-/// 把设备代码打印到终端。
+/// 把设备代码登录进展打印到终端。
 struct TerminalPresenter;
 
 impl DeviceCodePresenter for TerminalPresenter {
@@ -30,6 +30,10 @@ impl DeviceCodePresenter for TerminalPresenter {
             prompt.expires_in
         );
         println!();
+    }
+
+    fn authorized(&self) {
+        println!("已完成浏览器授权，正在获取 Minecraft 账户信息…");
     }
 }
 
