@@ -2,7 +2,10 @@
 
 use std::any::Any;
 use std::collections::VecDeque;
+use std::future::{Future, poll_fn};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::Poll;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -223,7 +226,11 @@ impl Runtime {
             let runtime = self.clone();
             let sender = sender.clone();
             joins.spawn(async move {
-                run_node(runtime, node, task, ctx, sender).await;
+                let result = match catch_panic(run_node(runtime, node, task, ctx)).await {
+                    Ok(result) => result,
+                    Err(error) => Err(error),
+                };
+                let _ = sender.send(Finished { node, result });
             });
         }
     }
@@ -376,7 +383,9 @@ impl Runtime {
             std::mem::take(&mut cleanups.items)
         };
         for cleanup in cleanups.into_iter().rev() {
-            cleanup.run(ctx.clone()).await;
+            if let Err(error) = catch_panic(cleanup.run(ctx.clone())).await {
+                ctx.log(format!("回滚动作失败：{error:#}"));
+            }
         }
     }
 
@@ -595,32 +604,60 @@ fn reaches(inner: &RuntimeInner, from: usize, target: usize) -> bool {
     false
 }
 
+/// 捕获任务 future 的 panic，把它当作节点失败。
+///
+/// 节点任务在 `JoinSet` 中执行；若让 panic 直接逃逸，任务不会发回完成消息，
+/// 调度器的未完成计数永远不会归零，整张图会挂住。
+async fn catch_panic<F: Future>(future: F) -> Result<F::Output> {
+    let mut future = Box::pin(future);
+    poll_fn(
+        |cx| match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Err(payload) => Poll::Ready(Err(anyhow::anyhow!(
+                "任务发生 panic：{}",
+                panic_message(payload.as_ref())
+            ))),
+        },
+    )
+    .await
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "未知原因".to_string()
+    }
+}
+
 async fn run_node(
     runtime: Arc<Runtime>,
     node: usize,
     task: Box<dyn NodeTask>,
     ctx: TaskContext,
-    sender: mpsc::UnboundedSender<Finished>,
-) {
-    let result = match task.run(ctx.clone()).await {
-        Ok(output) => match runtime.wait_children(node).await {
+) -> Result<()> {
+    let result = match catch_panic(task.run(ctx.clone())).await {
+        Ok(Ok(output)) => match runtime.wait_children(node).await {
             Ok(()) => {
                 runtime.complete_success(node, output);
                 Ok(())
             }
             Err(error) => Err(error),
         },
+        Ok(Err(error)) => Err(error),
         Err(error) => Err(error),
     };
 
-    let result = match result {
+    match result {
         Ok(()) => Ok(()),
         Err(error) => {
             runtime.run_node_cleanups(node, ctx).await;
             Err(error)
         }
-    };
-    let _ = sender.send(Finished { node, result });
+    }
 }
 
 impl<O: Send + Sync + 'static> TaskGraph<O> {
@@ -1383,5 +1420,93 @@ mod tests {
         );
         assert!(other_started.load(Ordering::SeqCst));
         answer.await.unwrap();
+    }
+
+    fn panicking_result() -> anyhow::Result<u32> {
+        panic!("故意 panic");
+    }
+
+    #[tokio::test]
+    async fn a_panicking_task_fails_the_graph_without_hanging() {
+        let mut builder = TaskGraphBuilder::new("panic");
+        let step = builder.step("步骤");
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let cleaned_for_task = cleaned.clone();
+
+        let panicking = builder.add(
+            step,
+            "会 panic",
+            (),
+            task_fn(move |_: (), ctx| {
+                let cleaned = cleaned_for_task.clone();
+                async move {
+                    ctx.on_rollback(move |_ctx| {
+                        let cleaned = cleaned.clone();
+                        async move {
+                            cleaned.store(true, Ordering::SeqCst);
+                        }
+                    });
+                    panicking_result()
+                }
+            }),
+        );
+        let sink = builder.add(
+            step,
+            "下游",
+            panicking,
+            task_fn(|_value: Arc<u32>, _ctx| async move { Ok(()) }),
+        );
+
+        let graph = builder.build(sink).unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let collected = events.clone();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            graph.run(move |event| collected.lock().unwrap().push(event)),
+        )
+        .await
+        .expect("panic 不应让任务图挂死");
+
+        let error = result.unwrap_err();
+        assert!(format!("{error:#}").contains("故意 panic"), "{error:#}");
+        assert!(cleaned.load(Ordering::SeqCst));
+
+        let events = events.lock().unwrap();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            TaskEvent::TaskFailed { task } if task.name() == "会 panic"
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            TaskEvent::TaskSkipped { task } if task.name() == "下游"
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_panicking_rollback_action_does_not_hang_the_graph() {
+        let mut builder = TaskGraphBuilder::new("回滚 panic");
+        let step = builder.step("步骤");
+        let failing = builder.add(
+            step,
+            "失败",
+            (),
+            task_fn(|_: (), ctx| async move {
+                ctx.on_rollback(|_ctx| async { panic!("回滚失败") });
+                Err::<(), _>(anyhow::anyhow!("节点失败"))
+            }),
+        );
+        let sink = builder.add(
+            step,
+            "结束",
+            failing,
+            task_fn(|_value: Arc<()>, _ctx| async move { Ok(()) }),
+        );
+
+        let graph = builder.build(sink).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(5), collect(graph))
+            .await
+            .expect("回滚 panic 不应让任务图挂死");
+        let error = result.0.unwrap_err();
+        assert!(format!("{error:#}").contains("节点失败"), "{error:#}");
     }
 }
