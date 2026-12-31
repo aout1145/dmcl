@@ -60,6 +60,8 @@ pub struct ModpackOrigin {
     pub version_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
 }
 
 /// 统一的整合包模型：所有格式解析与文件解析完成后都得到这个结构。

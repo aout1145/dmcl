@@ -174,6 +174,7 @@ pub(crate) enum GeneralCmd {
         generation: u64,
         result: Result<(), String>,
     },
+    ModpackIcon(Option<gdk::Texture>),
 }
 
 pub(crate) struct GeneralPage {
@@ -201,6 +202,7 @@ pub(crate) struct GeneralPage {
     auto_icon_generation: u64,
     reported_dirty: bool,
     modpack: Option<ModpackMetadata>,
+    modpack_icon: Option<gdk::Texture>,
     modpack_update: ModpackUpdateState,
     pending_modpack: Option<PendingModpackUpgrade>,
     modpack_generation: u64,
@@ -329,6 +331,7 @@ impl GeneralPage {
         match message {
             GeneralMsg::Started => {
                 self.refresh_auto_icon(sender);
+                self.load_modpack_icon(sender);
                 self.start_modpack_update_check(sender);
             }
             GeneralMsg::RenameRequested => self.show_rename_dialog(sender),
@@ -513,6 +516,9 @@ impl GeneralPage {
             }
             GeneralCmd::ModpackUpdated { generation, result } => {
                 self.on_modpack_updated(generation, result);
+            }
+            GeneralCmd::ModpackIcon(texture) => {
+                self.modpack_icon = texture;
             }
         }
     }

@@ -166,6 +166,50 @@ impl GeneralPage {
             && matches!(self.modpack_update, ModpackUpdateState::Local)
     }
 
+    pub(super) fn modpack_texture(&self) -> Option<&relm4::gtk::gdk::Texture> {
+        self.modpack_icon.as_ref().or(self.texture.as_ref())
+    }
+
+    pub(super) fn load_modpack_icon(&mut self, sender: &ComponentSender<Self>) {
+        let Some(metadata) = self.modpack.clone() else {
+            return;
+        };
+        let Some(origin) = metadata.origin.clone() else {
+            return;
+        };
+        let source = self.config.read().download_source();
+        let providers = self.modpack_providers();
+        sender.oneshot_command(async move {
+            let icon_url = match origin
+                .icon_url
+                .as_deref()
+                .filter(|url| !url.trim().is_empty())
+            {
+                Some(url) => Some(url.to_string()),
+                None => {
+                    let project = dmcl_content::ProjectRef::new(
+                        provider_id(metadata.source),
+                        origin.project_id,
+                    );
+                    providers
+                        .projects(std::slice::from_ref(&project))
+                        .await
+                        .ok()
+                        .and_then(|mut projects| projects.remove(&project))
+                        .and_then(|summary| summary.icon_url)
+                }
+            };
+            let texture = match icon_url {
+                Some(url) => {
+                    let cache = crate::widgets::online_icon::icon_cache();
+                    crate::widgets::online_icon::load_icon(&source, &cache, &url).await
+                }
+                None => None,
+            };
+            GeneralCmd::ModpackIcon(texture)
+        });
+    }
+
     pub(super) fn open_modpack_page(&self) {
         let Some(url) = self
             .modpack
@@ -481,6 +525,7 @@ impl GeneralPage {
             project_id: old_origin.project_id,
             version_id: version.id,
             page_url: old_origin.page_url,
+            icon_url: old_origin.icon_url,
         });
         self.start_update_task(metadata, Arc::new(pack), Some(dir), sender);
     }

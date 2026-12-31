@@ -74,7 +74,7 @@ CurseForge 按名称搜索），拿不到时为 `None`，界面回退加载器�
 安装成功后写入 `<root>/versions/<name>/.dmcl/modpack.json`（`MODPACK_METADATA_FORMAT = 1`）：
 来源格式、名称 / 版本 / 作者、Minecraft 版本、加载器与文件列表（相对路径、大小、哈希、
 CurseForge 项目 / 文件 id），以及可选的在线来源 `ModpackOrigin`（项目 id、版本 id、项目页
-链接；本地导入没有，旧元数据缺省按无来源读取）。`is_modpack_instance(root, name)` 只判断
+链接与项目图标地址；本地导入没有，旧元数据缺省按无来源读取）。`is_modpack_instance(root, name)` 只判断
 该文件是否存在；`dmcl-config` 据此把整合包实例的 `launch.version_isolation` 强制为 `true`。
 
 ### 升级已有实例

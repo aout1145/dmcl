@@ -86,16 +86,18 @@ impl ModpackBrowsePage {
                 return;
             }
         };
+        let icon_url = summary.icon_url;
         let origin = ModpackOrigin {
             project_id: summary.project.id,
             version_id: version.id,
             page_url: (!summary.page_url.trim().is_empty()).then_some(summary.page_url),
+            icon_url: icon_url.clone(),
         };
         self.download_generation = self.download_generation.wrapping_add(1);
         let generation = self.download_generation;
         self.downloading = true;
         self.pending_temp_dir = Some(prepared.dir);
-        self.pending_icon_url = summary.icon_url;
+        self.pending_icon_url = icon_url;
         self.pending_origin = Some(origin);
         let handle = self.shell.run_in_dialog(prepared.task_name, prepared.graph);
         sender.command(move |out, _| async move {

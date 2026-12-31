@@ -449,6 +449,7 @@ mod tests {
                 project_id: "project".to_string(),
                 version_id: "version-2".to_string(),
                 page_url: Some("https://example.com/pack".to_string()),
+                icon_url: Some("https://example.com/icon.png".to_string()),
             }),
             skipped_files: 0,
         }
@@ -554,6 +555,7 @@ mod tests {
             project_id: "project".to_string(),
             version_id: "version-1".to_string(),
             page_url: Some("https://example.com/pack".to_string()),
+            icon_url: Some("https://example.com/icon.png".to_string()),
         }));
         update_modpack_task(
             options(root.clone()),

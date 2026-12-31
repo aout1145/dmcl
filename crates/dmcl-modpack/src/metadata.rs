@@ -172,6 +172,7 @@ mod tests {
                 project_id: "project".to_string(),
                 version_id: "version".to_string(),
                 page_url: Some("https://example.com/modpack".to_string()),
+                icon_url: Some("https://example.com/icon.png".to_string()),
             }),
         };
         write_metadata(&root, "pack", &metadata).await.unwrap();

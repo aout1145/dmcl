@@ -153,7 +153,7 @@ impl Component for GeneralPage {
                                 set_content_fit: gtk::ContentFit::Contain,
                                 set_can_shrink: true,
                                 #[watch]
-                                set_paintable: model.texture.as_ref(),
+                                set_paintable: model.modpack_texture(),
                             },
                         },
                     },
@@ -380,6 +380,7 @@ impl Component for GeneralPage {
                 Some(metadata) if metadata.origin.is_some() => ModpackUpdateState::Checking,
                 _ => ModpackUpdateState::Local,
             },
+            modpack_icon: None,
             modpack,
             pending_modpack: None,
             modpack_generation: 0,
