@@ -5,6 +5,7 @@
 
 pub(crate) mod account;
 pub(crate) mod install;
+pub(crate) mod install_modpack;
 pub(crate) mod java;
 pub(crate) mod launch;
 pub(crate) mod list;

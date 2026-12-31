@@ -219,6 +219,16 @@ pub enum Commands {
         java: Option<PathBuf>,
     },
 
+    /// 安装本地整合包（Modrinth .mrpack 或 CurseForge 整合包 zip）
+    InstallModpack {
+        /// 整合包文件路径
+        #[arg(value_name = "file")]
+        file: PathBuf,
+        /// 本地版本名；省略时取整合包名称或自动取名
+        #[arg(long, value_name = "name")]
+        name: Option<String>,
+    },
+
     /// 安装游戏
     Install {
         /// Minecraft 版本号
@@ -463,6 +473,10 @@ pub async fn dispatch(command: Commands, config: &mut Config, root_path: &Path) 
                 root_path,
             )
             .await
+        }
+
+        Commands::InstallModpack { file, name } => {
+            commands::install_modpack::run(&file, name.as_deref(), config, root_path).await
         }
 
         Commands::Install {

@@ -51,8 +51,11 @@ pub(crate) enum PatchSupport {
     Unsupported(String),
 }
 
-/// 读取实例的 patch 历史；读不到或不是 Dacite 安装的实例时返回原因。
+/// 读取实例的 patch 历史；整合包实例、读不到或不是 Dacite 安装的实例时返回原因。
 pub(crate) fn read_patch_support(root: &Path, name: &str) -> PatchSupport {
+    if dmcl_modpack::is_modpack_instance(root, name) {
+        return PatchSupport::Unsupported("整合包实例不支持调整加载器".to_string());
+    }
     match read_patch_state(root, name) {
         Ok(state) => PatchSupport::Supported(Box::new(state)),
         Err(err) => PatchSupport::Unsupported(format!("{err:#}")),

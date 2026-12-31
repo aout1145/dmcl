@@ -15,7 +15,7 @@ use dmcl_mcpatch::{
     PatchDependencyView, PatchRequirement, VersionJsonPatch, build_version,
     check_and_order_patches, patch_history_path,
 };
-use dmcl_task::{Task, TaskContext, TaskGraph, TaskGraphBuilder, task_fn};
+use dmcl_task::{Handle, StepId, Task, TaskContext, TaskGraph, TaskGraphBuilder, task_fn};
 use sanitize_filename::{OptionsForCheck, is_sanitized_with_options};
 
 use crate::io::write_json_pair_with_rollback;
@@ -451,8 +451,8 @@ fn download_natives_step(
     })
 }
 
-/// `完成` 节点的输入：原版版本、加载器 patch、内置补丁产出的可选 patch，以及四个文件
-/// 下载屏障。
+/// `完成` 节点的输入：原版版本、加载器 patch、内置补丁产出的可选 patch、四个文件
+/// 下载屏障，以及调用方追加的自定义任务屏障。
 type FinishInput = (
     Arc<ResolvedVersion>,
     Vec<Arc<VersionJsonPatch>>,
@@ -461,6 +461,7 @@ type FinishInput = (
     Arc<()>,
     Arc<()>,
     Arc<()>,
+    Vec<Arc<()>>,
 );
 
 /// 收尾：把所有加载器 patch 应用到原版版本 JSON，并写出版本 JSON 与补丁历史。
@@ -476,6 +477,7 @@ fn finish_step() -> impl Task<FinishInput, InstallOutcome> + 'static {
             _assets,
             _libraries,
             _natives,
+            _extra_tasks,
         ): FinishInput,
               ctx: TaskContext| {
             async move {
@@ -564,6 +566,61 @@ fn validate_install_spec_step(
     })
 }
 
+/// 安装图构造期的受限视图，供调用方在标准安装步骤之外追加自定义步骤 / Task。
+///
+/// 自定义任务与标准步骤处于同一张图、同一把实例锁下；它们只能写
+/// `versions/<version_name>/` 内，失败或取消会随整张图回滚删除该目录。
+pub struct InstallGraph<'a> {
+    builder: &'a mut TaskGraphBuilder,
+    options: &'a Arc<InstallOptions>,
+    downloads: &'a Arc<DownloadContext>,
+    created: &'a Handle<VersionRef>,
+    validated: &'a Handle<ResolvedVersion>,
+}
+
+impl InstallGraph<'_> {
+    /// 声明一个只用于显示的步骤。
+    pub fn step(&mut self, name: impl Into<String>) -> StepId {
+        self.builder.step(name)
+    }
+
+    /// 添加静态任务节点；语义与 [`TaskGraphBuilder::add`] 相同。
+    pub fn add<D, T, O>(
+        &mut self,
+        step: StepId,
+        name: impl Into<String>,
+        deps: D,
+        task: T,
+    ) -> Handle<O>
+    where
+        D: dmcl_task::Deps,
+        T: Task<D::Output, O> + 'static,
+        O: Send + Sync + 'static,
+    {
+        self.builder.add(step, name, deps, task)
+    }
+
+    /// 版本目录创建完成的句柄，任务可依赖它写入版本目录。
+    pub fn created(&self) -> &Handle<VersionRef> {
+        self.created
+    }
+
+    /// 原版元数据与补丁依赖校验通过的句柄。
+    pub fn validated(&self) -> &Handle<ResolvedVersion> {
+        self.validated
+    }
+
+    /// 整张安装图共享的下载上下文，用于复用连接池、并发预算与全局进度。
+    pub fn downloads(&self) -> &Arc<DownloadContext> {
+        self.downloads
+    }
+
+    /// 安装参数。
+    pub fn options(&self) -> &Arc<InstallOptions> {
+        self.options
+    }
+}
+
 /// 完整的安装任务图：获取版本元数据 → 下载游戏文件 / 安装加载器 → 完成。
 ///
 /// 显示上分为 `获取版本元数据`、`下载游戏文件`、每个加载器一个 `安装 X`，最后是
@@ -578,160 +635,200 @@ fn validate_install_spec_step(
 /// 时直接报错（不会碰已有版本），只有占用成功后才会登记回滚动作，之后任何一步失败或被
 /// 取消，都会删掉本次新建的版本目录，不留下半装的版本。
 pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGraph<InstallOutcome> {
-    // 加载器请求的先后顺序由调用方决定；取得原版版本 JSON 后统一校验依赖与冲突，
-    // 写盘前再按依赖顺序应用 patch。
-    let mut builder = TaskGraphBuilder::new(format!("安装 {}", spec.version_name));
-    let downloads = options.game.download_context(builder.progress());
+    InstallTask::new(options, spec).build()
+}
 
-    let metadata_step = builder.step("获取版本元数据");
-    let download_step = builder.step("下载游戏文件");
+/// 与 [`install_task`] 相同，并允许在构图阶段追加一个自定义步骤 / Task。
+///
+/// 回调返回的 `Handle<()>` 会并入「完成」节点的依赖，所以自定义任务未结束或失败时安装
+/// 不会成功；失败 / 取消仍按版本级回滚清理。需要多个扩展时用 [`InstallTask::extend`]。
+pub fn install_task_with<F>(
+    options: Arc<InstallOptions>,
+    spec: InstallSpec,
+    extend: F,
+) -> TaskGraph<InstallOutcome>
+where
+    F: FnOnce(&mut InstallGraph<'_>) -> Handle<()>,
+{
+    let mut task = InstallTask::new(options, spec);
+    task.extend(extend);
+    task.build()
+}
 
-    let locked = builder.add(
-        metadata_step,
-        "锁定实例",
-        (),
-        lock_instance_task(VersionRef::new(
-            options.root_path.clone(),
-            spec.version_name.clone(),
-        )),
-    );
-    let created = builder.add(
-        metadata_step,
-        "创建版本目录",
-        locked,
-        create_version_dir(options.root_path.clone(), spec.version_name.clone()),
-    );
-    let resolved = builder.add(
-        metadata_step,
-        "获取版本 json",
-        created.clone(),
-        vanilla_metadata_step(options.clone(), spec.version_id.clone()),
-    );
-    let patch_scope = InstallPatchScope {
-        mc_version: spec.version_id.clone(),
-        loaders: spec.loaders.clone(),
-        builtins: spec.builtin_patches.clone(),
-    };
-    let validated = builder.add(
-        metadata_step,
-        "检查补丁依赖",
-        resolved,
-        validate_install_spec_step(patch_scope.clone()),
-    );
-    let client_jar = builder.add(
-        download_step,
-        "下载版本 jar",
-        validated.clone(),
-        download_client_jar_step(options.clone(), downloads.clone()),
-    );
-    let assets = builder.add(
-        download_step,
-        "下载资源",
-        validated.clone(),
-        download_assets_step(options.clone(), downloads.clone()),
-    );
-    let libraries = builder.add(
-        download_step,
-        "下载原版依赖库",
-        validated.clone(),
-        download_libraries_step(options.clone(), downloads.clone()),
-    );
-    let natives = builder.add(
-        download_step,
-        "下载 natives",
-        validated.clone(),
-        download_natives_step(options.clone(), downloads.clone()),
-    );
+/// 安装图构造器：先建好标准安装步骤，再按需追加自定义步骤 / Task，最后 [`Self::build`]。
+///
+/// 每次 [`Self::extend`] 接收一个 `FnOnce` 并返回一个 `Handle<()>`，该句柄自动成为
+/// 「完成」节点的依赖，同时返回给调用方以便后续扩展依赖前一个扩展。
+pub struct InstallTask {
+    builder: TaskGraphBuilder,
+    options: Arc<InstallOptions>,
+    downloads: Arc<DownloadContext>,
+    created: Handle<VersionRef>,
+    validated: Handle<ResolvedVersion>,
+    patches: Vec<Handle<VersionJsonPatch>>,
+    builtin_patches: Vec<Handle<Option<VersionJsonPatch>>>,
+    client_jar: Handle<()>,
+    assets: Handle<()>,
+    libraries: Handle<()>,
+    natives: Handle<()>,
+    extra: Vec<Handle<()>>,
+}
 
-    let has_forge = spec
-        .loaders
-        .iter()
-        .any(|request| request.kind == LoaderKind::Forge);
-    let mut patches = Vec::new();
-    for request in &spec.loaders {
-        let step = builder.step(format!("安装 {}", request.kind.display_name()));
-        let kind = request.kind;
-        let loader_version = request.version.clone();
-        let version_name = spec.version_name.clone();
-        let mc_version = spec.version_id.clone();
+impl InstallTask {
+    /// 按安装计划构造标准安装图（获取版本元数据 → 下载游戏文件 / 安装加载器）。
+    pub fn new(options: Arc<InstallOptions>, spec: InstallSpec) -> Self {
+        let mut builder = TaskGraphBuilder::new(format!("安装 {}", spec.version_name));
+        let downloads = options.game.download_context(builder.progress());
 
-        let patch = match kind {
-            LoaderKind::Fabric => add_fabric_install(
-                &mut builder,
-                step,
-                options.clone(),
-                downloads.clone(),
-                validated.clone(),
-                mc_version,
-                loader_version,
-            ),
-            LoaderKind::OptiFine => add_optifine_install(
-                &mut builder,
-                step,
-                options.clone(),
-                downloads.clone(),
-                validated.clone(),
-                mc_version,
-                loader_version,
-                has_forge,
-            ),
-            LoaderKind::Forge => add_forge_install(
-                &mut builder,
-                step,
-                options.clone(),
-                downloads.clone(),
-                created.clone(),
-                libraries.clone(),
-                client_jar.clone(),
-                validated.clone(),
-                version_name,
-                mc_version,
-                loader_version,
-            ),
-            LoaderKind::NeoForge => add_neoforge_install(
-                &mut builder,
-                step,
-                options.clone(),
-                downloads.clone(),
-                created.clone(),
-                libraries.clone(),
-                client_jar.clone(),
-                validated.clone(),
-                version_name,
-                mc_version,
-                loader_version,
-            ),
+        let metadata_step = builder.step("获取版本元数据");
+        let download_step = builder.step("下载游戏文件");
+
+        let locked = builder.add(
+            metadata_step,
+            "锁定实例",
+            (),
+            lock_instance_task(VersionRef::new(
+                options.root_path.clone(),
+                spec.version_name.clone(),
+            )),
+        );
+        let created = builder.add(
+            metadata_step,
+            "创建版本目录",
+            locked,
+            create_version_dir(options.root_path.clone(), spec.version_name.clone()),
+        );
+        let resolved = builder.add(
+            metadata_step,
+            "获取版本 json",
+            created.clone(),
+            vanilla_metadata_step(options.clone(), spec.version_id.clone()),
+        );
+        let patch_scope = InstallPatchScope {
+            mc_version: spec.version_id.clone(),
+            loaders: spec.loaders.clone(),
+            builtins: spec.builtin_patches.clone(),
         };
-        patches.push(patch);
-    }
-
-    let mut builtin_patches = Vec::new();
-    for request in &spec.builtin_patches {
-        let builtin = request.patch;
-        let step = builder.step(format!("安装 {}", builtin.name));
-        let task = crate::patch::builtin_task(
-            builtin,
-            BuiltinPatchContext {
-                options: options.clone(),
-                downloads: downloads.clone(),
-            },
-            request.optional,
-            patch_scope.clone(),
+        let validated = builder.add(
+            metadata_step,
+            "检查补丁依赖",
+            resolved,
+            validate_install_spec_step(patch_scope.clone()),
         );
-        let patch = builder.add(
-            step,
-            format!("安装 {}", builtin.name),
+        let client_jar = builder.add(
+            download_step,
+            "下载版本 jar",
             validated.clone(),
-            task,
+            download_client_jar_step(options.clone(), downloads.clone()),
         );
-        builtin_patches.push(patch);
-    }
+        let assets = builder.add(
+            download_step,
+            "下载资源",
+            validated.clone(),
+            download_assets_step(options.clone(), downloads.clone()),
+        );
+        let libraries = builder.add(
+            download_step,
+            "下载原版依赖库",
+            validated.clone(),
+            download_libraries_step(options.clone(), downloads.clone()),
+        );
+        let natives = builder.add(
+            download_step,
+            "下载 natives",
+            validated.clone(),
+            download_natives_step(options.clone(), downloads.clone()),
+        );
 
-    let finish = builder.step("完成");
-    let sink = builder.add(
-        finish,
-        "写入版本 JSON 与补丁历史",
-        (
+        let has_forge = spec
+            .loaders
+            .iter()
+            .any(|request| request.kind == LoaderKind::Forge);
+        let mut patches = Vec::new();
+        for request in &spec.loaders {
+            let step = builder.step(format!("安装 {}", request.kind.display_name()));
+            let kind = request.kind;
+            let loader_version = request.version.clone();
+            let version_name = spec.version_name.clone();
+            let mc_version = spec.version_id.clone();
+
+            let patch = match kind {
+                LoaderKind::Fabric => add_fabric_install(
+                    &mut builder,
+                    step,
+                    options.clone(),
+                    downloads.clone(),
+                    validated.clone(),
+                    mc_version,
+                    loader_version,
+                ),
+                LoaderKind::OptiFine => add_optifine_install(
+                    &mut builder,
+                    step,
+                    options.clone(),
+                    downloads.clone(),
+                    validated.clone(),
+                    mc_version,
+                    loader_version,
+                    has_forge,
+                ),
+                LoaderKind::Forge => add_forge_install(
+                    &mut builder,
+                    step,
+                    options.clone(),
+                    downloads.clone(),
+                    created.clone(),
+                    libraries.clone(),
+                    client_jar.clone(),
+                    validated.clone(),
+                    version_name,
+                    mc_version,
+                    loader_version,
+                ),
+                LoaderKind::NeoForge => add_neoforge_install(
+                    &mut builder,
+                    step,
+                    options.clone(),
+                    downloads.clone(),
+                    created.clone(),
+                    libraries.clone(),
+                    client_jar.clone(),
+                    validated.clone(),
+                    version_name,
+                    mc_version,
+                    loader_version,
+                ),
+            };
+            patches.push(patch);
+        }
+
+        let mut builtin_patches = Vec::new();
+        for request in &spec.builtin_patches {
+            let builtin = request.patch;
+            let step = builder.step(format!("安装 {}", builtin.name));
+            let task = crate::patch::builtin_task(
+                builtin,
+                BuiltinPatchContext {
+                    options: options.clone(),
+                    downloads: downloads.clone(),
+                },
+                request.optional,
+                patch_scope.clone(),
+            );
+            let patch = builder.add(
+                step,
+                format!("安装 {}", builtin.name),
+                validated.clone(),
+                task,
+            );
+            builtin_patches.push(patch);
+        }
+
+        Self {
+            builder,
+            options,
+            downloads,
+            created,
             validated,
             patches,
             builtin_patches,
@@ -739,10 +836,52 @@ pub fn install_task(options: Arc<InstallOptions>, spec: InstallSpec) -> TaskGrap
             assets,
             libraries,
             natives,
-        ),
-        finish_step(),
-    );
-    builder.build(sink).expect("安装图的最终节点由构造保证")
+            extra: Vec::new(),
+        }
+    }
+
+    /// 追加一个自定义扩展；扩展返回的句柄自动并入「完成」节点依赖。
+    ///
+    /// 扩展声明的步骤排在「完成」之前；自定义任务只能写 `versions/<version_name>/` 内。
+    pub fn extend<F>(&mut self, extend: F) -> Handle<()>
+    where
+        F: FnOnce(&mut InstallGraph<'_>) -> Handle<()>,
+    {
+        let handle = {
+            let mut graph = InstallGraph {
+                builder: &mut self.builder,
+                options: &self.options,
+                downloads: &self.downloads,
+                created: &self.created,
+                validated: &self.validated,
+            };
+            extend(&mut graph)
+        };
+        self.extra.push(handle.clone());
+        handle
+    }
+
+    /// 添加「完成」节点并产出可运行的安装任务图。
+    pub fn build(self) -> TaskGraph<InstallOutcome> {
+        let mut builder = self.builder;
+        let finish = builder.step("完成");
+        let sink = builder.add(
+            finish,
+            "写入版本 JSON 与补丁历史",
+            (
+                self.validated,
+                self.patches,
+                self.builtin_patches,
+                self.client_jar,
+                self.assets,
+                self.libraries,
+                self.natives,
+                self.extra,
+            ),
+            finish_step(),
+        );
+        builder.build(sink).expect("安装图的最终节点由构造保证")
+    }
 }
 
 #[cfg(test)]
@@ -959,6 +1098,44 @@ mod tests {
         assert!(format!("{err:#}").contains("已存在"), "{err:#}");
         assert!(dir.exists(), "已存在的版本目录不能被回滚误删");
         let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[test]
+    fn install_task_extensions_add_steps_before_finish_and_join_them() {
+        let options = options("/tmp/.minecraft");
+        let mut task = InstallTask::new(options, InstallSpec::new("1.20.1", "1.20.1"));
+        let first = task.extend(|graph| {
+            let step = graph.step("自定义步骤一");
+            let created = graph.created().clone();
+            graph.add(
+                step,
+                "第一步",
+                created,
+                task_fn(|_: Arc<VersionRef>, _ctx| async move { Ok(()) }),
+            )
+        });
+        let _second = task.extend(move |graph| {
+            let step = graph.step("自定义步骤二");
+            graph.add(
+                step,
+                "第二步",
+                first,
+                task_fn(|_: Arc<()>, _ctx| async move { Ok(()) }),
+            )
+        });
+
+        let graph = task.build();
+        let names: Vec<_> = graph.steps().iter().map(|step| step.name.clone()).collect();
+        let finish = names.iter().position(|name| name == "完成").unwrap();
+        let first_step = names
+            .iter()
+            .position(|name| name == "自定义步骤一")
+            .unwrap();
+        let second_step = names
+            .iter()
+            .position(|name| name == "自定义步骤二")
+            .unwrap();
+        assert!(first_step < finish && second_step < finish, "{names:?}");
     }
 
     #[test]

@@ -16,7 +16,7 @@
 //! `page-detached` 清理。
 
 mod message;
-mod post_install;
+pub(crate) mod post_install;
 mod versions;
 
 use std::path::PathBuf;

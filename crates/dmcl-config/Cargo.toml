@@ -17,6 +17,7 @@ dmcl-java.workspace = true
 dmcl-launch.workspace = true
 dmcl-mcmeta.workspace = true
 dmcl-mirror.workspace = true
+dmcl-modpack.workspace = true
 
 anyhow.workspace = true
 async-trait.workspace = true

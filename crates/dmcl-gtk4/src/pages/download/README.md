@@ -4,6 +4,7 @@
 整体架构见 [gtk4/README.md](../../../README.md)。
 
 - `custom/`：「自定义」新建实例页：用户选 MC 版本与可选的加载器，填名称后跑安装任务。
+- `modpack/`：本地整合包安装页：选择 `.mrpack` / CurseForge zip，解析后填名称并安装。
 - `content/`：通用内容下载页：在线搜索项目、查看版本，经统一内容更改确认后提交任务，见
   [content/README.md](content/README.md)。
 - `common/`：两个页面与实例设置页共用的下载域组件。
@@ -18,6 +19,7 @@ download/
 │   ├── loader_select.rs      加载器行集合：取数、显示范围与冲突
 │   └── version_select.rs     版本下拉：条目类型、过滤、组件与工厂行
 ├── custom/                   见 custom/README.md
+├── modpack/                  见 modpack/README.md
 └── content/                  见 content/README.md
 ```
 

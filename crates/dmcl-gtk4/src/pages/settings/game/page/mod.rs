@@ -76,6 +76,8 @@ pub(crate) struct GameOptionsInit {
     pub allow_inherit: bool,
     /// 实例版本需要的 Java 大版本；只有实例页用来显示「自动选择」的实际结果。
     pub required_java_major: Option<u32>,
+    /// 整合包实例强制开启版本隔离，设置项不可修改。
+    pub forced_version_isolation: bool,
 }
 
 /// 游戏设置表单收到的消息。
@@ -158,6 +160,7 @@ pub(crate) struct GameOptionsPage {
     flush: Option<glib::SourceId>,
     /// 每秒刷新自动分配内存值的计时器；只在页面可见时运行。
     memory_timer: Option<glib::SourceId>,
+    forced_version_isolation: bool,
 
     version_isolation: Controller<VersionIsolationGroup>,
     window: Controller<WindowGroup>,
@@ -294,6 +297,7 @@ impl Component for GameOptionsPage {
             cache,
             allow_inherit,
             required_java_major,
+            forced_version_isolation,
         } = init;
         config.subscribe(sender.input_sender(), |_| GameOptionsMsg::Reload);
         let state = target.load();
@@ -314,7 +318,7 @@ impl Component for GameOptionsPage {
 
         let input = sender.input_sender();
         let version_isolation = VersionIsolationGroup::builder()
-            .launch(version_isolation_sync(&form))
+            .launch(version_isolation_sync(&form, forced_version_isolation))
             .forward(input, |out| match out {
                 VersionIsolationOut::Inherit => {
                     GameOptionsMsg::Inherit(GameOptionGroup::VersionIsolation)
@@ -434,6 +438,7 @@ impl Component for GameOptionsPage {
             visible: false,
             flush: None,
             memory_timer: None,
+            forced_version_isolation,
             version_isolation,
             window,
             quick_play,
@@ -470,7 +475,12 @@ impl Component for GameOptionsPage {
                     self.sync_memory();
                 }
             }
-            GameOptionsMsg::Inherit(group) => self.on_inherit(group, sender),
+            GameOptionsMsg::Inherit(group) => {
+                if group == GameOptionGroup::VersionIsolation && self.forced_version_isolation {
+                    return;
+                }
+                self.on_inherit(group, sender);
+            }
             GameOptionsMsg::RequiredJavaMajor(required) => {
                 self.java.set_required_major(required);
                 self.sync_java();
@@ -544,6 +554,9 @@ impl Component for GameOptionsPage {
                 self.sync_jvm_compatibility();
             }
             GameOptionsMsg::VersionIsolationSelected(enabled) => {
+                if self.forced_version_isolation {
+                    return;
+                }
                 let changed = self.form.select_version_isolation(enabled);
                 self.changed(changed, sender);
                 self.sync_version_isolation();

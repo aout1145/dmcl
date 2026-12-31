@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -17,7 +18,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::{
     Category, Identifier, LatestChannelPicker, Provider, ProviderOptions, SearchPage, SearchQuery,
-    VersionFilter, dedup, encode_component,
+    VersionFilter, dedup, encode_component, fetch_bytes_if_present,
 };
 use crate::model::{
     Channel, ContentType, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef, ProjectSummary,
@@ -33,6 +34,10 @@ const MAX_PAGE_SIZE: u32 = 50;
 const MAX_INDEX: u32 = 10_000;
 /// 一次指纹反查最多带多少个指纹。
 const MAX_FINGERPRINTS: usize = 1000;
+/// CurseForge 整合包项目的类别 id。
+const MODPACK_CLASS_ID: u32 = 4471;
+/// CurseForge 批量文件接口单次最多的文件 id 数。
+const MAX_FILE_IDS: usize = 1000;
 /// 文件哈希里的 SHA1。
 const HASH_SHA1: u8 = 1;
 /// 平台排序项：id 与中文展示名；第一项是默认排序。
@@ -218,7 +223,11 @@ impl Provider for CurseForge {
         Ok(dedup(versions))
     }
 
-    async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<VersionSummary>> {
+    async fn version_summaries(
+        &self,
+        project: &str,
+        filter: &VersionFilter,
+    ) -> Result<Vec<VersionSummary>> {
         let limit = filter.limit.max(1) as usize;
         let mut out = Vec::new();
         let mut index = 0u32;
@@ -309,6 +318,91 @@ impl Provider for CurseForge {
             bail!("版本 {version_id} 不属于项目 {project}");
         }
         Ok(version)
+    }
+
+    async fn versions(
+        self: Arc<Self>,
+        requests: &[(String, String)],
+    ) -> Result<Vec<ProjectVersion>> {
+        if requests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut file_ids: Vec<u64> = requests
+            .iter()
+            .filter_map(|(_, version_id)| version_id.parse().ok())
+            .collect();
+        file_ids.sort_unstable();
+        file_ids.dedup();
+        let mut found = HashMap::new();
+        for chunk in file_ids.chunks(MAX_FILE_IDS) {
+            let files: Envelope<Vec<WireFile>> = self
+                .post(&format!("{BASE}/mods/files"), &json!({ "fileIds": chunk }))
+                .await?;
+            for file in &files.data {
+                let version = to_version(file)?;
+                found.insert(version.id.clone(), version);
+            }
+        }
+        let mut out = Vec::with_capacity(requests.len());
+        let mut missing = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for (project_id, version_id) in requests {
+            match found.get(version_id) {
+                Some(version) if version.project.id == *project_id => {
+                    if seen.insert((project_id.as_str(), version_id.as_str())) {
+                        out.push(version.clone());
+                    }
+                }
+                _ => missing.push(format!("{project_id}/{version_id}")),
+            }
+        }
+        if !missing.is_empty() {
+            bail!(
+                "CurseForge 文件不存在或不属于对应项目：{}",
+                missing.join("、")
+            );
+        }
+        Ok(out)
+    }
+
+    fn download_headers(&self) -> Vec<(String, String)> {
+        vec![("x-api-key".to_string(), self.api_key.clone())]
+    }
+
+    async fn modpack_icon(&self, _archive: &Path, name: &str) -> Result<Option<Vec<u8>>> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(None);
+        }
+        let params = [
+            format!("gameId={GAME_ID}"),
+            format!("classId={MODPACK_CLASS_ID}"),
+            format!("searchFilter={}", encode_component(name)),
+            "index=0".to_string(),
+            "pageSize=10".to_string(),
+            "sortField=2".to_string(),
+            "sortOrder=desc".to_string(),
+        ];
+        let page: Page<WireMod> = self
+            .get(&format!("{BASE}/mods/search?{}", params.join("&")))
+            .await?;
+        let Some(project) = page
+            .data
+            .iter()
+            .find(|project| project.name.trim().eq_ignore_ascii_case(name))
+        else {
+            return Ok(None);
+        };
+        let Some(icon_url) = project
+            .logo
+            .as_ref()
+            .and_then(|logo| logo.thumbnail_url.as_deref())
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        else {
+            return Ok(None);
+        };
+        fetch_bytes_if_present(&self.source, icon_url).await
     }
 
     fn version_page_url(
@@ -1083,6 +1177,20 @@ mod tests {
         )
         .unwrap();
         assert!(fingerprint_match(found.data.exact_matches.first().unwrap()).is_none());
+    }
+
+    #[test]
+    fn download_headers_carry_the_api_key() {
+        let source = dmcl_mirror::Source::new(
+            dmcl_mirror::FetchOptions::default(),
+            dmcl_mirror::MirrorSet::new(Vec::new()),
+            dmcl_mirror::MirrorPolicy::OfficialOnly,
+        );
+        let provider = CurseForge::new(source, "secret");
+        assert_eq!(
+            provider.download_headers(),
+            vec![("x-api-key".to_string(), "secret".to_string())]
+        );
     }
 
     #[test]

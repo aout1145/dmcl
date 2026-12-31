@@ -1,6 +1,6 @@
 //! 「创建实例」模态对话框。
 //!
-//! 目前只有「自定义」一种创建方式；以后新增整合包 / 导入等入口时继续往列表里加行。
+//! 提供「自定义」与「整合包」两种创建方式。
 
 use relm4::adw;
 use relm4::adw::prelude::*;
@@ -11,6 +11,7 @@ use relm4::prelude::*;
 #[derive(Debug)]
 pub(crate) enum CreateInstanceOut {
     CreateCustom,
+    CreateModpack,
     Closed,
 }
 
@@ -18,6 +19,7 @@ pub(crate) enum CreateInstanceOut {
 #[derive(Debug)]
 pub(crate) enum CreateInstanceMsg {
     CreateCustom,
+    CreateModpack,
     Closed,
 }
 
@@ -57,6 +59,14 @@ impl SimpleComponent for CreateInstanceDialog {
                                 sender.input(CreateInstanceMsg::CreateCustom);
                             },
                         },
+                        add = &adw::ActionRow {
+                            set_title: "整合包",
+                            set_subtitle: "从本地 Modrinth / CurseForge 整合包文件创建实例",
+                            set_activatable: true,
+                            connect_activated[sender] => move |_| {
+                                sender.input(CreateInstanceMsg::CreateModpack);
+                            },
+                        },
                     },
                 },
             },
@@ -83,6 +93,10 @@ impl SimpleComponent for CreateInstanceDialog {
         match message {
             CreateInstanceMsg::CreateCustom => {
                 let _ = sender.output(CreateInstanceOut::CreateCustom);
+                self.dialog.close();
+            }
+            CreateInstanceMsg::CreateModpack => {
+                let _ = sender.output(CreateInstanceOut::CreateModpack);
                 self.dialog.close();
             }
             CreateInstanceMsg::Closed => {

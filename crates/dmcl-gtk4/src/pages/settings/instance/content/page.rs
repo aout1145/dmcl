@@ -105,6 +105,7 @@ impl Component for ContentPage {
             } else {
                 Some(true)
             },
+            is_modpack: dmcl_modpack::is_modpack_instance(&root_path, &name),
         };
 
         let (source, providers) = {

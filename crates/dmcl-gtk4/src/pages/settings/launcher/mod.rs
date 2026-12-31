@@ -285,6 +285,7 @@ impl SimpleComponent for PreferencesPage {
                 cache: Rc::clone(&probe_cache),
                 allow_inherit: false,
                 required_java_major: None,
+                forced_version_isolation: false,
             })
             .detach();
         let appearance = AppearancePage::builder().launch(shell.clone()).detach();

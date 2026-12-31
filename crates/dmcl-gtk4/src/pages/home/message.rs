@@ -23,6 +23,11 @@ pub(crate) struct InstanceEntry {
 pub(crate) enum HomeOut {
     /// 打开「新建实例」页；`categories` 是当前主页已有分类的拷贝，用于输入建议。
     CreateCustom { categories: Vec<String> },
+    /// 打开「安装整合包」页；`path` 是已选好的整合包文件。
+    CreateModpack {
+        categories: Vec<String>,
+        path: PathBuf,
+    },
     /// 打开某个实例的设置页；`categories` 是当前主页已有分类的拷贝，用于分类输入建议。
     Manage {
         name: String,
@@ -51,6 +56,10 @@ pub(crate) enum HomeMsg {
     CreateInstance,
     /// 创建实例对话框选择了「自定义」。
     CreateCustom,
+    /// 创建实例对话框选择了「整合包」：打开文件向导。
+    CreateModpack,
+    /// 文件向导选好了整合包文件。
+    ModpackPicked(PathBuf),
     /// 创建实例对话框关闭了。
     CreateDialogClosed,
     /// 用户在实例配置警告框里点了「继续启动」。

@@ -284,6 +284,7 @@ impl Component for InstancePage {
             root_path.clone(),
             name.clone(),
         ));
+        let forced_version_isolation = dmcl_modpack::is_modpack_instance(&root_path, &name);
         let game = GameOptionsPage::builder()
             .launch(GameOptionsInit {
                 target: target.clone(),
@@ -291,6 +292,7 @@ impl Component for InstancePage {
                 cache,
                 allow_inherit: true,
                 required_java_major: None,
+                forced_version_isolation,
             })
             .detach();
         game.widget().set_vexpand(true);

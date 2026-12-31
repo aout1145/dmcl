@@ -98,7 +98,11 @@ impl CurrentState {
             .flatten()
             .map(|version| version.project.clone())
             .collect();
-        let summaries = context.providers.projects(&projects).await;
+        let summaries = context
+            .providers
+            .projects(&projects)
+            .await
+            .context("获取项目摘要失败")?;
 
         let mut state = Self::default();
         for (path, sha1) in contents {

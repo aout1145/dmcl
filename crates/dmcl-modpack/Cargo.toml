@@ -1,0 +1,28 @@
+[package]
+name = "dmcl-modpack"
+description = "Local Modrinth and CurseForge modpack import, metadata and installation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+dmcl-content.workspace = true
+dmcl-download.workspace = true
+dmcl-game.workspace = true
+dmcl-install.workspace = true
+dmcl-mcmeta.workspace = true
+dmcl-task.workspace = true
+
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+dmcl-mirror.workspace = true
+
+[lints]
+workspace = true

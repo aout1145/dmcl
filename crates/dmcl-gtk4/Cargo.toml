@@ -26,6 +26,7 @@ gtk4 = [
     "dep:dmcl-download",
     "dep:dmcl-game",
     "dep:dmcl-install",
+    "dep:dmcl-modpack",
     "dep:dmcl-java",
     "dep:dmcl-launch",
     "dep:dmcl-mcpatch",
@@ -56,6 +57,7 @@ dmcl-crash-analysis = { workspace = true, optional = true }
 dmcl-download = { workspace = true, optional = true }
 dmcl-game = { workspace = true, optional = true }
 dmcl-install = { workspace = true, optional = true }
+dmcl-modpack = { workspace = true, optional = true }
 dmcl-java = { workspace = true, optional = true }
 dmcl-launch = { workspace = true, optional = true }
 dmcl-mcpatch = { workspace = true, optional = true }

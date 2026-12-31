@@ -300,6 +300,11 @@ impl Component for HomePage {
                 let categories = self.category_names();
                 let _ = sender.output(HomeOut::CreateCustom { categories });
             }
+            HomeMsg::CreateModpack => self.pick_modpack(&sender),
+            HomeMsg::ModpackPicked(path) => {
+                let categories = self.category_names();
+                let _ = sender.output(HomeOut::CreateModpack { categories, path });
+            }
             HomeMsg::CreateDialogClosed => self.create_dialog = None,
             HomeMsg::LaunchConfirmed {
                 name,

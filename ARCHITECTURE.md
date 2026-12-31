@@ -6,13 +6,13 @@
 
 ## 概览
 
-一个 cargo workspace，按职责拆成十九个 crate：**文件摘要与有界缓存**（`dmcl-cache`）、**通用任务**
+一个 cargo workspace，按职责拆成二十个 crate：**文件摘要与有界缓存**（`dmcl-cache`）、**通用任务**
 （`dmcl-task`）、**镜像与取数**（`dmcl-mirror`）、**Minecraft 元数据**（`dmcl-mcmeta`）、
 **版本 patch**（`dmcl-mcpatch`）、**下载**（`dmcl-download`）、**版本文件物化**
 （`dmcl-game`）、**Java 运行时**（`dmcl-java`）、**安装**（`dmcl-install`）、
 **账户**（`dmcl-account`）、**启动**（`dmcl-launch`）、**崩溃分析**
-（`dmcl-crash-analysis`）、**内容管理**（`dmcl-content`）、**文件监听**
-（`dmcl-watch`），以及**配置**（`dmcl-config`）、**命令行前端**（`dmcl-cli`）、
+（`dmcl-crash-analysis`）、**内容管理**（`dmcl-content`）、**整合包**（`dmcl-modpack`）、
+**文件监听**（`dmcl-watch`），以及**配置**（`dmcl-config`）、**命令行前端**（`dmcl-cli`）、
 **GTK4 前端**（`dmcl-gtk4`）与**应用入口**（`dmcl`）。
 
 ```text
@@ -33,6 +33,7 @@ dmcl-rs/
     ├── dmcl-launch/           # Java 选择、命令行生成、启动
     ├── dmcl-crash-analysis/   # 从游戏日志分析异常退出的可能原因
     ├── dmcl-content/          # 内容扫描、在线提供方、已装识别、依赖解析与升级检查
+    ├── dmcl-modpack/          # 本地 Modrinth / CurseForge 整合包解析、元数据与安装
     ├── dmcl-watch/            # 文件监听封装：文件目标转父目录监听、防抖与目录对齐
     ├── dmcl-config/           # 配置文档、恢复与到各业务 crate Options 的转换
     ├── dmcl-cli/              # 命令行前端：命令定义、本地化与分发
@@ -63,11 +64,14 @@ dmcl-install ───► dmcl-game / dmcl-java / dmcl-mcmeta / dmcl-mcpatch / d
 dmcl-launch ────► dmcl-account / dmcl-game / dmcl-java / dmcl-mcmeta / dmcl-mcpatch / dmcl-task
 dmcl-crash-analysis ──► 无业务 crate 依赖
 dmcl-content ─────────► dmcl-mirror / dmcl-cache
+dmcl-modpack ─────────► dmcl-content / dmcl-download / dmcl-game / dmcl-install
+                        / dmcl-mcmeta / dmcl-task
 
 dmcl-config ─────► dmcl-cache / dmcl-account / dmcl-download / dmcl-game / dmcl-install
-                  / dmcl-java / dmcl-launch / dmcl-mcmeta / dmcl-mirror
-dmcl-cli ────────► dmcl-config / dmcl-account / dmcl-game / dmcl-install / dmcl-java
-                  / dmcl-launch / dmcl-mcmeta / dmcl-mirror / dmcl-task
+                  / dmcl-java / dmcl-launch / dmcl-mcmeta / dmcl-mirror / dmcl-modpack
+dmcl-cli ────────► dmcl-config / dmcl-account / dmcl-content / dmcl-game / dmcl-install
+                  / dmcl-java / dmcl-launch / dmcl-mcmeta / dmcl-mirror / dmcl-modpack
+                  / dmcl-task
 dmcl-gtk4 ───────► dmcl-config + 各业务 crate（整个 crate 由 gtk4 feature 门控）
 dmcl ───────────► dmcl-config / dmcl-cli / dmcl-task；开启 gtk4 feature 时依赖 dmcl-gtk4
 ```
@@ -88,6 +92,9 @@ dmcl ───────────► dmcl-config / dmcl-cli / dmcl-task；�
 - `dmcl-account` 负责账户快照、离线账户与微软登录，不认识启动链、任务系统或配置文件；
 - `dmcl-crash-analysis` 只做日志文本分析，不读文件、不认识启动链，调用方把日志拼好传进来；
 - `dmcl-content` 负责本地内容扫描、在线内容提供方、已装内容识别、依赖解析与升级检查；内容目录和提供方由调用方传入，不读配置、不写盘；文件摘要复用 `dmcl-cache`，HTTP 响应复用 `dmcl-mirror` 的进程级缓存；
+- `dmcl-modpack` 负责本地 Modrinth / CurseForge 整合包的清单解析、路径与加载器校验、覆盖层
+  提取、整合包元数据与接入安装图的安装任务；通过 `dmcl-install` 的构图扩展接口追加自定义
+  步骤，依赖 `dmcl-content` 批量查询 CurseForge 文件与项目；
 - `dmcl-watch` 负责跨平台文件监听：把文件目标转换为父目录监听、缺失路径退回最近存在的祖先目录、目录变化后自动对齐监听集合、防抖并过滤事件；不依赖任何业务 crate 或 GUI；
 - `dmcl-install` 与 `dmcl-launch` 是**平级能力**：都通过 `dmcl-game` 使用同一套规划 /
   完整性 / natives，通过 `dmcl-java` 使用同一套 Java 解析；`dmcl-launch` **不依赖**
@@ -125,6 +132,7 @@ dmcl ───────────► dmcl-config / dmcl-cli / dmcl-task；�
 | `dmcl-launch`   | `LaunchChainOptions`（账户登录源、`VersionRef`、`JavaResolver`、JVM 兼容性、文件完整性、内存偏好）、`GameLaunchOptions`、`ProcessOptions`、`GameFilesOptions` |
 | `dmcl-crash-analysis` | 日志文本、`Exit`（退出码 / 信号）                                                 |
 | `dmcl-content`  | 内容目录、`Providers`、`ProviderId` / `ProjectRef`、`ChangeContext` / `UpgradeContext`、已选版本与可选依赖、实例游戏版本与加载器（升级检查） |
+| `dmcl-modpack`  | 整合包文件路径、`Providers`、`InstallOptions` 与 `InstallSpec` |
 | `dmcl-watch`    | 监听目标与 `WatchSpec`（关注的文件 / 目录、事件过滤、静默期）                         |
 | `dmcl-cli`      | `Config` / `LaunchConfig`、根目录与命令参数                                           |
 | `dmcl-gtk4`     | `LoadedConfig`、`Gtk4Renderer`、唤醒回调注册；通过 `dmcl-config` 读写配置              |
@@ -153,6 +161,7 @@ dmcl ───────────► dmcl-config / dmcl-cli / dmcl-task；�
 | `dmcl-launch` | Java 选择、命令行生成、启动与监控 | [crates/dmcl-launch/README.md](crates/dmcl-launch/README.md) |
 | `dmcl-crash-analysis` | 从游戏日志判断崩溃原因，给出结论与建议 | [crates/dmcl-crash-analysis/README.md](crates/dmcl-crash-analysis/README.md) |
 | `dmcl-content` | 本地内容扫描、在线提供方、已装识别、依赖解析与升级检查 | [crates/dmcl-content/README.md](crates/dmcl-content/README.md) |
+| `dmcl-modpack` | 本地整合包解析、覆盖层提取、元数据与安装 | [crates/dmcl-modpack/README.md](crates/dmcl-modpack/README.md) |
 | `dmcl-watch` | 跨平台文件监听：文件目标转父目录监听、防抖与目录集合对齐 | [crates/dmcl-watch/README.md](crates/dmcl-watch/README.md) |
 | `dmcl-config` | 配置文档、恢复与到各业务 Options 的转换 | [crates/dmcl-config/README.md](crates/dmcl-config/README.md) |
 | `dmcl-cli` | 命令行前端：命令定义、本地化与分发 | [crates/dmcl-cli/README.md](crates/dmcl-cli/README.md) |

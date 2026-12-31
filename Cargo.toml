@@ -12,6 +12,7 @@
 #   dmcl-launch    java selection, command line generation, game monitor
 #   dmcl-crash-analysis  crash cause analysis from game logs (no MC knowledge)
 #   dmcl-content   content scan, providers, dependency resolution, install plans
+#   dmcl-modpack   local Modrinth / CurseForge modpack import, metadata and installation
 #   dmcl-watch     cross-platform filesystem watching wrapper
 #   dmcl-config    configuration documents, recovery and conversion to options
 #   dmcl-cli       command-line frontend
@@ -41,6 +42,7 @@ members = [
     "crates/dmcl-launch",
     "crates/dmcl-crash-analysis",
     "crates/dmcl-content",
+    "crates/dmcl-modpack",
     "crates/dmcl-watch",
 ]
 
@@ -74,6 +76,7 @@ dmcl-account = { path = "crates/dmcl-account", version = "0.0.3" }
 dmcl-launch = { path = "crates/dmcl-launch", version = "0.0.3" }
 dmcl-crash-analysis = { path = "crates/dmcl-crash-analysis", version = "0.0.3" }
 dmcl-content = { path = "crates/dmcl-content", version = "0.0.3" }
+dmcl-modpack = { path = "crates/dmcl-modpack", version = "0.0.3" }
 dmcl-watch = { path = "crates/dmcl-watch", version = "0.0.3" }
 dmcl-config = { path = "crates/dmcl-config", version = "0.0.3" }
 dmcl-cli = { path = "crates/dmcl-cli", version = "0.0.3" }

@@ -44,7 +44,11 @@ impl Provider for FakeProvider {
         Ok(Vec::new())
     }
 
-    async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<VersionSummary>> {
+    async fn version_summaries(
+        &self,
+        project: &str,
+        filter: &VersionFilter,
+    ) -> Result<Vec<VersionSummary>> {
         let mut versions: Vec<VersionSummary> = self
             .versions
             .iter()

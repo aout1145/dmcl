@@ -3,11 +3,11 @@
 //! 只暴露统一的 [`Provider`] 语义；分页、facet 语法、版本级依赖的归一都在这里完成。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use dmcl_mirror::{RequestOptions, Source};
+use dmcl_mirror::{HttpStatusError, RequestOptions, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use time::OffsetDateTime;
@@ -15,7 +15,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::{
     Category, Identifier, LatestChannelPicker, Provider, ProviderOptions, SearchPage, SearchQuery,
-    VersionFilter, dedup, encode_component, json_array, non_empty_version,
+    VersionFilter, dedup, encode_component, fetch_bytes_if_present, json_array, non_empty_version,
 };
 use crate::model::{
     Channel, ContentType, IdentifiedVersion, LoaderTag, PackageFile, ProjectRef, ProjectSummary,
@@ -25,6 +25,8 @@ use crate::model::{
 const BASE: &str = "https://api.modrinth.com/v2";
 /// Modrinth 单页最多返回 100 条。
 const MAX_LIMIT: u32 = 100;
+/// 批量版本查询单次最多的版本 id 数，避免 URL 过长。
+const MAX_VERSION_IDS: usize = 100;
 /// 平台排序项：id 与中文展示名；第一项是默认排序。
 const SORTS: [(&str, &str); 4] = [
     ("relevance", "相关度"),
@@ -108,20 +110,30 @@ impl Modrinth {
             .collect())
     }
 
+    /// 用 `/v2/versions?ids=` 批量查询版本原始数据；按批分块避免 URL 过长。
+    async fn fetch_versions_by_ids(&self, ids: &[String]) -> Result<Vec<WireVersion>> {
+        let mut out = Vec::new();
+        for chunk in ids.chunks(MAX_VERSION_IDS) {
+            let url = format!(
+                "{BASE}/versions?ids={}",
+                encode_component(&json_array(chunk))
+            );
+            let versions: Vec<WireVersion> = self
+                .source
+                .fetch_json_with(&url, &RequestOptions::default())
+                .await?;
+            out.extend(versions);
+        }
+        Ok(out)
+    }
+
     /// 用 `/v2/versions?ids=` 批量补出只有版本 id 的依赖所属项目。
     async fn versions_by_id(&self, ids: &BTreeSet<String>) -> Result<BTreeMap<String, String>> {
         if ids.is_empty() {
             return Ok(BTreeMap::new());
         }
         let ids: Vec<_> = ids.iter().cloned().collect();
-        let url = format!(
-            "{BASE}/versions?ids={}",
-            encode_component(&json_array(&ids))
-        );
-        let versions: Vec<WireVersion> = self
-            .source
-            .fetch_json_with(&url, &RequestOptions::default())
-            .await?;
+        let versions = self.fetch_versions_by_ids(&ids).await?;
         Ok(versions
             .iter()
             .map(|version| (version.id.clone(), version.project_id.clone()))
@@ -323,7 +335,11 @@ impl Provider for Modrinth {
         Ok(dedup(project.game_versions))
     }
 
-    async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<VersionSummary>> {
+    async fn version_summaries(
+        &self,
+        project: &str,
+        filter: &VersionFilter,
+    ) -> Result<Vec<VersionSummary>> {
         let versions = self.fetch_versions(project, filter).await?;
         let limit = filter.limit.max(1) as usize;
         let mut out = Vec::with_capacity(versions.len().min(limit));
@@ -384,6 +400,56 @@ impl Provider for Modrinth {
             .await
             .with_context(|| format!("{project} 没有版本 {version_id}"))?;
         self.convert_version(&version).await
+    }
+
+    async fn modpack_icon(&self, archive: &Path, _name: &str) -> Result<Option<Vec<u8>>> {
+        let path = archive.to_path_buf();
+        let sha1 = tokio::task::spawn_blocking(move || crate::local::cached_sha1(&path))
+            .await
+            .context("计算整合包摘要任务崩溃")?;
+        if sha1.is_empty() {
+            return Ok(None);
+        }
+        let url = format!("{BASE}/version_file/{sha1}?algorithm=sha1");
+        let version: WireVersion = match self
+            .source
+            .fetch_json_with(&url, &RequestOptions::default())
+            .await
+        {
+            Ok(version) => version,
+            Err(err)
+                if err
+                    .downcast_ref::<HttpStatusError>()
+                    .is_some_and(|error| error.status.as_u16() == 404) =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(err),
+        };
+        let project_url = format!("{BASE}/project/{}", encode_component(&version.project_id));
+        let project: WireProject = self
+            .source
+            .fetch_json_with(&project_url, &RequestOptions::default())
+            .await?;
+        if project.project_type != "modpack" {
+            return Ok(None);
+        }
+        let Some(icon_url) = project
+            .icon_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        else {
+            return Ok(None);
+        };
+        if let Some(png_url) = icon_url
+            .strip_suffix("_96.webp")
+            .map(|base| format!("{base}.png"))
+            && let Some(bytes) = fetch_bytes_if_present(&self.source, &png_url).await?
+        {
+            return Ok(Some(bytes));
+        }
+        fetch_bytes_if_present(&self.source, icon_url).await
     }
 
     fn version_page_url(

@@ -6,10 +6,10 @@ mod curseforge;
 mod modrinth;
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use dmcl_mirror::Source;
 use tokio::task::JoinSet;
@@ -86,7 +86,7 @@ impl From<Loader> for LoaderTag {
 
 /// 单个平台的查询接口；只在 crate 内部使用。
 #[async_trait]
-pub(crate) trait Provider: Send + Sync {
+pub(crate) trait Provider: Send + Sync + 'static {
     async fn search(&self, query: &SearchQuery) -> Result<SearchPage>;
     async fn projects(&self, ids: &[String]) -> Result<Vec<ProjectSummary>>;
     /// 按平台项目 slug 查项目摘要；平台不支持或不存在时返回 `None`。
@@ -102,7 +102,11 @@ pub(crate) trait Provider: Send + Sync {
     /// 项目支持的 Minecraft 游戏版本列表，用于详情页先展示折叠分组、展开时再取具体版本。
     async fn game_versions(&self, project: &str) -> Result<Vec<String>>;
     /// 版本摘要列表，用于展示和选择；不包含依赖关系。
-    async fn versions(&self, project: &str, filter: &VersionFilter) -> Result<Vec<VersionSummary>>;
+    async fn version_summaries(
+        &self,
+        project: &str,
+        filter: &VersionFilter,
+    ) -> Result<Vec<VersionSummary>>;
     /// 当前游戏版本与加载器下的最新兼容版本：先正式版，没有就回退测试版、内测版。
     ///
     /// 默认实现按渠道最多查询三次；平台实现可在一次请求内完成并覆盖。版本查询结果会
@@ -120,7 +124,7 @@ pub(crate) trait Provider: Send + Sync {
                 channel: Some(channel),
                 limit: 1,
             };
-            let listed = self.versions(project, &filter).await?;
+            let listed = self.version_summaries(project, &filter).await?;
             if let Some(picked) = listed.first() {
                 return Ok(Some(picked.clone()));
             }
@@ -129,6 +133,42 @@ pub(crate) trait Provider: Send + Sync {
     }
     /// 单个完整版本，包含依赖关系；依赖解析只能使用这个接口。
     async fn version(&self, project: &str, version_id: &str) -> Result<ProjectVersion>;
+    /// 按 (项目 id, 版本 / 文件 id) 批量取完整版本；作为 [`Self::version`] 的批量方法。
+    ///
+    /// 默认按 [`VERSION_BATCH_SIZE`] 分块并发调用 [`Self::version`]；平台有更高效的批量
+    /// 接口时可以覆盖。任一版本不存在或不属于对应项目时整体返回错误。
+    async fn versions(
+        self: Arc<Self>,
+        requests: &[(String, String)],
+    ) -> Result<Vec<ProjectVersion>> {
+        let mut out = Vec::with_capacity(requests.len());
+        for chunk in requests.chunks(VERSION_BATCH_SIZE) {
+            let mut joins = JoinSet::new();
+            for (project, version_id) in chunk {
+                let provider = Arc::clone(&self);
+                let project = project.clone();
+                let version_id = version_id.clone();
+                joins.spawn(async move { provider.version(&project, &version_id).await });
+            }
+            while let Some(joined) = joins.join_next().await {
+                match joined {
+                    Ok(result) => out.push(result?),
+                    Err(err) => {
+                        return Err(anyhow!("批量获取版本的后台任务异常终止：{err}"));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+    /// 按本地整合包归档识别平台项目并下载项目图标；无法识别或没有图标时返回 `None`。
+    async fn modpack_icon(&self, _archive: &Path, _name: &str) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    /// 下载该平台文件时需附加的请求头；平台不需要鉴权时为空。
+    fn download_headers(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
     /// 版本的文件详情页地址；项目页由 [`ProjectSummary::page_url`] 提供。
     fn version_page_url(
         &self,
@@ -241,13 +281,13 @@ impl Providers {
     }
 
     /// 项目的版本摘要列表。
-    pub async fn versions(
+    pub async fn version_summaries(
         &self,
         project: &ProjectRef,
         filter: &VersionFilter,
     ) -> Result<Vec<VersionSummary>> {
         self.provider(project.provider)?
-            .versions(&project.id, filter)
+            .version_summaries(&project.id, filter)
             .await
     }
 
@@ -270,6 +310,54 @@ impl Providers {
             .await
     }
 
+    /// 按 (项目, 版本 / 文件 id) 批量取完整版本；作为 [`Self::version`] 的批量方法。
+    ///
+    /// 返回以请求对为键的表；任一版本不存在或不属于对应项目时整体返回错误。
+    pub async fn versions(
+        &self,
+        requests: &[(ProjectRef, String)],
+    ) -> Result<HashMap<(ProjectRef, String), ProjectVersion>> {
+        if requests.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut by_provider: BTreeMap<ProviderId, Vec<(String, String)>> = BTreeMap::new();
+        for (project, version_id) in requests {
+            by_provider
+                .entry(project.provider)
+                .or_default()
+                .push((project.id.clone(), version_id.clone()));
+        }
+        let mut out = HashMap::new();
+        for (provider_id, batch) in by_provider {
+            let entry = self
+                .entries
+                .iter()
+                .find(|entry| entry.id == provider_id)
+                .cloned()
+                .ok_or_else(|| anyhow!("未注册内容源 {}", provider_id.display_name()))?;
+            let versions = entry.provider.versions(&batch).await?;
+            for version in versions {
+                out.insert((version.project.clone(), version.id.clone()), version);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 按本地整合包归档识别平台项目并下载项目图标；未注册该内容源或查询失败时返回错误。
+    pub async fn modpack_icon(
+        &self,
+        provider: ProviderId,
+        archive: &Path,
+        name: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        self.provider(provider)?.modpack_icon(archive, name).await
+    }
+
+    /// 下载指定内容源的文件时需附加的请求头；未注册该内容源时返回错误。
+    pub fn download_headers(&self, provider: ProviderId) -> Result<Vec<(String, String)>> {
+        Ok(self.provider(provider)?.download_headers())
+    }
+
     /// 版本的文件详情页地址。
     pub fn version_page_url(
         &self,
@@ -283,8 +371,14 @@ impl Providers {
             .version_page_url(project, version)
     }
 
-    /// 按提供方并发批量取项目摘要；单个源或单次请求失败时跳过该源。
-    pub async fn projects(&self, projects: &[ProjectRef]) -> HashMap<ProjectRef, ProjectSummary> {
+    /// 按提供方并发批量取项目摘要；有内容源未注册或请求失败时返回错误。
+    pub async fn projects(
+        &self,
+        projects: &[ProjectRef],
+    ) -> Result<HashMap<ProjectRef, ProjectSummary>> {
+        if projects.is_empty() {
+            return Ok(HashMap::new());
+        }
         let mut by_provider: BTreeMap<ProviderId, Vec<String>> = BTreeMap::new();
         for project in projects {
             by_provider
@@ -303,24 +397,38 @@ impl Providers {
                 .find(|entry| entry.id == provider_id)
                 .cloned()
             else {
-                continue;
+                bail!("未注册内容源 {}", provider_id.display_name());
             };
             let provider = Arc::clone(&entry.provider);
-            joins.spawn(async move { provider.projects(&ids).await });
+            joins.spawn(async move {
+                provider
+                    .projects(&ids)
+                    .await
+                    .map(|projects| (provider_id, projects))
+                    .with_context(|| format!("获取 {} 项目摘要失败", provider_id.display_name()))
+            });
         }
         let mut out = HashMap::new();
+        let mut failure = None;
         while let Some(joined) = joins.join_next().await {
             match joined {
-                Ok(Ok(projects)) => {
+                Ok(Ok((_, projects))) => {
                     for project in projects {
                         out.insert(project.project.clone(), project);
                     }
                 }
-                Ok(Err(_)) => {}
-                Err(err) => eprintln!("批量获取项目摘要的后台任务异常终止：{err}"),
+                Ok(Err(err)) => {
+                    failure.get_or_insert(err);
+                }
+                Err(err) => {
+                    failure.get_or_insert(anyhow!("批量获取项目摘要的任务异常终止：{err}"));
+                }
             }
         }
-        out
+        if let Some(err) = failure {
+            return Err(err);
+        }
+        Ok(out)
     }
 
     /// 只查询传入的内容源；按注册顺序合并每个路径的命中，单个源失败不影响其他源。
@@ -378,6 +486,19 @@ pub(crate) fn encode_component(value: &str) -> String {
         }
     }
     out
+}
+
+/// 默认批量版本查询每块并发调用 `version` 的请求数。
+const VERSION_BATCH_SIZE: usize = 8;
+
+/// 下载图标等二进制资源；404 返回 `None`，其余失败返回错误。
+async fn fetch_bytes_if_present(source: &Source, url: &str) -> Result<Option<Vec<u8>>> {
+    let response = source.client().get(url).send().await?;
+    if response.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    let response = response.error_for_status()?;
+    Ok(Some(response.bytes().await?.to_vec()))
 }
 
 /// 项目 id 列表编码成 JSON 数组，用于批量查询。
@@ -473,6 +594,21 @@ mod tests {
         }
     }
 
+    fn fake_version(provider: ProviderId, project: &str, id: &str) -> ProjectVersion {
+        VersionSummary {
+            project: ProjectRef::new(provider, project),
+            id: id.to_string(),
+            version: None,
+            display_name: id.to_string(),
+            channel: Channel::Release,
+            published: time::OffsetDateTime::UNIX_EPOCH,
+            game_versions: Vec::new(),
+            loaders: Vec::new(),
+            files: Vec::new(),
+        }
+        .with_relations(Vec::new())
+    }
+
     #[async_trait]
     impl Provider for Fake {
         async fn search(&self, _query: &SearchQuery) -> Result<SearchPage> {
@@ -503,7 +639,7 @@ mod tests {
             unimplemented!()
         }
 
-        async fn versions(
+        async fn version_summaries(
             &self,
             _project: &str,
             _filter: &VersionFilter,
@@ -511,8 +647,12 @@ mod tests {
             unimplemented!()
         }
 
-        async fn version(&self, _project: &str, _version_id: &str) -> Result<ProjectVersion> {
-            unimplemented!()
+        async fn version(&self, project: &str, version_id: &str) -> Result<ProjectVersion> {
+            if project == self.project {
+                Ok(fake_version(self.provider, project, version_id))
+            } else {
+                bail!("版本不存在：{project}/{version_id}")
+            }
         }
 
         fn version_page_url(
@@ -702,7 +842,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn projects_merges_sources_and_skips_failed_source() {
+    async fn projects_merges_sources() {
+        let providers = Providers::from_provider_entries(vec![
+            (
+                ProviderId::CurseForge,
+                Arc::new(Fake::new(ProviderId::CurseForge, "cf")),
+            ),
+            (
+                ProviderId::Modrinth,
+                Arc::new(Fake::new(ProviderId::Modrinth, "md")),
+            ),
+        ]);
+        let refs = vec![
+            ProjectRef::new(ProviderId::CurseForge, "7"),
+            ProjectRef::new(ProviderId::Modrinth, "md"),
+            ProjectRef::new(ProviderId::Modrinth, "other"),
+        ];
+        let found = providers.projects(&refs).await.unwrap();
+        assert_eq!(found[&refs[0]].project.id, "7");
+        assert_eq!(found[&refs[1]].project.id, "md");
+        assert_eq!(found[&refs[2]].project.id, "other");
+    }
+
+    #[tokio::test]
+    async fn projects_reports_failed_source() {
         let providers = Providers::from_provider_entries(vec![
             (
                 ProviderId::CurseForge,
@@ -719,11 +882,71 @@ mod tests {
         let refs = vec![
             ProjectRef::new(ProviderId::CurseForge, "7"),
             ProjectRef::new(ProviderId::Modrinth, "md"),
-            ProjectRef::new(ProviderId::Modrinth, "other"),
         ];
-        let found = providers.projects(&refs).await;
-        assert!(!found.contains_key(&refs[0]));
-        assert_eq!(found[&refs[1]].project.id, "md");
-        assert_eq!(found[&refs[2]].project.id, "other");
+        let err = providers.projects(&refs).await.unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains("CurseForge"), "{message}");
+        assert!(message.contains("摘要请求失败"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn projects_rejects_unregistered_source() {
+        let providers = Providers::from_provider_entries(vec![(
+            ProviderId::Modrinth,
+            Arc::new(Fake::new(ProviderId::Modrinth, "md")),
+        )]);
+        let refs = vec![ProjectRef::new(ProviderId::CurseForge, "7")];
+        let err = providers.projects(&refs).await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("未注册内容源 CurseForge"),
+            "{err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn versions_batches_by_project_and_version() {
+        let providers = Providers::from_provider_entries(vec![
+            (
+                ProviderId::Modrinth,
+                Arc::new(Fake::new(ProviderId::Modrinth, "md")),
+            ),
+            (
+                ProviderId::CurseForge,
+                Arc::new(Fake::new(ProviderId::CurseForge, "cf")),
+            ),
+        ]);
+        let requests = vec![
+            (
+                ProjectRef::new(ProviderId::Modrinth, "md"),
+                "v1".to_string(),
+            ),
+            (
+                ProjectRef::new(ProviderId::CurseForge, "cf"),
+                "v2".to_string(),
+            ),
+        ];
+        let found = providers.versions(&requests).await.unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[&requests[0]].id, "v1");
+        assert_eq!(found[&requests[0]].project, requests[0].0);
+        assert_eq!(found[&requests[1]].id, "v2");
+        assert_eq!(found[&requests[1]].project, requests[1].0);
+    }
+
+    #[tokio::test]
+    async fn versions_reports_missing_request() {
+        let providers = Providers::from_provider_entries(vec![(
+            ProviderId::Modrinth,
+            Arc::new(Fake::new(ProviderId::Modrinth, "md")),
+        )]);
+        let requests = vec![(
+            ProjectRef::new(ProviderId::Modrinth, "other"),
+            "v1".to_string(),
+        )];
+        let err = providers.versions(&requests).await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("版本不存在：other/v1"),
+            "{err:#}"
+        );
     }
 }

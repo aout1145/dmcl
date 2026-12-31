@@ -18,13 +18,13 @@ use crate::app::Shell;
 use crate::app::shell::TaskHandle;
 use crate::widgets::instance_icon::save_png;
 
-pub(super) struct PostInstallInit {
-    pub(super) handle: TaskHandle<InstallOutcome>,
-    pub(super) shell: Rc<Shell>,
-    pub(super) root_path: PathBuf,
-    pub(super) name: String,
-    pub(super) category: String,
-    pub(super) icon: Option<PathBuf>,
+pub(crate) struct PostInstallInit {
+    pub(crate) handle: TaskHandle<InstallOutcome>,
+    pub(crate) shell: Rc<Shell>,
+    pub(crate) root_path: PathBuf,
+    pub(crate) name: String,
+    pub(crate) category: String,
+    pub(crate) icon: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -149,7 +149,7 @@ impl Component for PostInstall {
 }
 
 /// 启动一个脱离安装页生命周期的收尾组件；输出流收到完成信号后自动结束其运行时。
-pub(super) fn spawn(init: PostInstallInit) {
+pub(crate) fn spawn(init: PostInstallInit) {
     let connector = PostInstall::builder().launch(init);
     let sender = connector.sender().clone();
     let stream = connector.into_stream();

@@ -13,3 +13,4 @@
 pub(crate) mod common;
 pub(crate) mod content;
 pub(crate) mod custom;
+pub(crate) mod modpack;

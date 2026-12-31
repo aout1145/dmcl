@@ -774,7 +774,7 @@ impl FactoryComponent for VersionSection {
                 let game_version = self.title.clone();
                 sender.oneshot_command(async move {
                     let result = providers
-                        .versions(
+                        .version_summaries(
                             &project,
                             &VersionFilter {
                                 game_version: Some(game_version),

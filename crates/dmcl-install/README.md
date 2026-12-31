@@ -15,7 +15,8 @@
 vanilla.rs    原版元数据落盘、launcher_profiles.json
 loader/       fabric / forge / neoforge / optifine / xforge（Forge 与 NeoForge 共用工具）
 patch/        内置补丁表 BuiltinPatch、依赖元数据 PatchMeta 与依赖校验、lwjgl2-ime-fix
-spec.rs       顶层任务图 install_task、InstallSpec / InstallOutcome / LoaderKind
+spec.rs       顶层任务图 install_task / install_task_with、InstallTask 构图扩展、
+              InstallSpec / InstallOutcome / LoaderKind
 support.rs    加载器对 MC 版本的支持范围与能否自动安装
 update.rs     调整已安装实例的补丁：update_patches_task / update_loaders_task /
               upgrade_builtin_patches_task
@@ -139,6 +140,16 @@ LWJGL 2.9.4-nightly 时则写对应的 `1.8.9` 与 `2.9.4-nightly-20150209`，�
 选中补丁条目。macOS 的 LWJGL 走另一条输入路径，模板里的 `rules` 会把条目挡在 macOS 外。
 
 内置补丁任务依次解析安装器清单、下载所需库并运行安装器，最后由安装器输出决定 patch。
+
+### 自定义安装步骤
+
+`install_task` 之外提供构图期扩展：`InstallTask::new(options, spec)` 先建好标准安装步骤，
+每次 `InstallTask::extend(|graph| -> Handle<()>)` 接收一个扩展闭包，返回的句柄自动并入
+「完成」节点依赖并交还调用方，便于后续扩展依赖前一个扩展；`install_task_with` 是追加单个
+扩展的便捷入口。`InstallGraph` 暴露 `step` / `add`、`created`（版本目录已创建）、
+`validated`（补丁依赖校验通过）、共享的 `downloads` 下载上下文与 `options`，让自定义任务
+复用同一张图、同一把实例锁、下载进度与失败回滚；扩展声明的步骤排在「完成」之前，自定义
+任务只能写 `versions/<version_name>/` 内。
 
 ### 加载器支持范围
 

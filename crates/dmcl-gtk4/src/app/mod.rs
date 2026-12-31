@@ -445,6 +445,10 @@ impl Component for AppModel {
             } => self.open_custom(&root_name, categories, &sender),
             AppMsg::Home {
                 root: root_name,
+                out: HomeOut::CreateModpack { categories, path },
+            } => self.open_modpack(&root_name, categories, path, &sender),
+            AppMsg::Home {
+                root: root_name,
                 out: HomeOut::Manage { name, categories },
             } => self.open_instance(&root_name, name, categories, &sender),
             AppMsg::Instance {

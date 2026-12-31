@@ -256,7 +256,7 @@ impl ChangeSession {
             .context
             .providers
             .projects(std::slice::from_ref(project))
-            .await;
+            .await?;
         let Some(summary) = fetched.get(project).cloned() else {
             bail!(
                 "无法获取依赖项目信息：{} ({:?})",
@@ -292,7 +292,7 @@ impl ChangeSession {
         if missing.is_empty() {
             return Ok(());
         }
-        let fetched = self.context.providers.projects(&missing).await;
+        let fetched = self.context.providers.projects(&missing).await?;
         for project in missing {
             let Some(summary) = fetched.get(&project).cloned() else {
                 bail!(

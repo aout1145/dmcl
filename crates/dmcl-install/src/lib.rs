@@ -119,8 +119,8 @@ pub use patch::{
     default_builtin_patches, is_reserved_patch_id,
 };
 pub use spec::{
-    BuiltinPatchRequest, InstallOutcome, InstallSpec, LoaderKind, LoaderRequest,
-    default_version_name, install_task, validate_version_name,
+    BuiltinPatchRequest, InstallGraph, InstallOutcome, InstallSpec, InstallTask, LoaderKind,
+    LoaderRequest, default_version_name, install_task, install_task_with, validate_version_name,
 };
 pub use support::LoaderAvailability;
 pub use update::{

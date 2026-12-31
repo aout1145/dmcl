@@ -74,7 +74,7 @@ fn check_loaders(loaders: &[(LoaderKind, Option<&str>)]) -> Result<()> {
 }
 
 /// 从版本清单取某个 Minecraft 版本的发布时间。
-async fn release_date(source: &Source, version_id: &str) -> Result<String> {
+pub(crate) async fn release_date(source: &Source, version_id: &str) -> Result<String> {
     let manifest = source.fetch_version_manifest().await?;
     manifest
         .find(version_id)
@@ -83,7 +83,7 @@ async fn release_date(source: &Source, version_id: &str) -> Result<String> {
 }
 
 /// 加载器组合里只要有一个当前不能自动安装，就把原因说清楚再退出。
-fn check_availability(
+pub(crate) fn check_availability(
     loaders: &[(LoaderKind, String)],
     version_id: &str,
     release_date: &str,

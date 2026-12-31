@@ -286,6 +286,13 @@ fn default_instance_document() -> Map<String, Value> {
     document
 }
 
+/// 整合包实例（存在 `.dmcl/modpack.json`）始终启用版本隔离，忽略全局配置与实例覆盖。
+fn force_modpack_isolation(launch: &mut LaunchConfig, root: &Path, version_name: &str) {
+    if dmcl_modpack::is_modpack_instance(root, version_name) {
+        launch.version_isolation = true;
+    }
+}
+
 fn instance_result(
     launch: LaunchConfig,
     path: PathBuf,
@@ -421,6 +428,12 @@ impl Config {
     /// 再写回修复后的配置；无法字段级修复的问题（JSON 语法错误、顶层不是对象、`format`
     /// 不兼容或读取失败）写回只含当前 `format` 的默认实例配置。备份失败时不覆盖原文件。
     pub async fn load_instance(&self, root: &Path, version_name: &str) -> LoadedInstanceConfig {
+        let mut loaded = self.load_instance_raw(root, version_name).await;
+        force_modpack_isolation(&mut loaded.launch, root, version_name);
+        loaded
+    }
+
+    async fn load_instance_raw(&self, root: &Path, version_name: &str) -> LoadedInstanceConfig {
         let reference = dmcl_game::VersionRef::new(root.to_path_buf(), version_name.to_string());
         let _lock = InstanceLock::acquire(&reference).await;
         let path = instance_config_path(root, version_name);
@@ -471,6 +484,12 @@ impl Config {
     ///
     /// 只在内存中解析和恢复，不备份、不写回；需要修复写回时走异步 [`Config::load_instance`]。
     pub fn load_instance_sync(&self, root: &Path, version_name: &str) -> LoadedInstanceConfig {
+        let mut loaded = self.load_instance_sync_raw(root, version_name);
+        force_modpack_isolation(&mut loaded.launch, root, version_name);
+        loaded
+    }
+
+    fn load_instance_sync_raw(&self, root: &Path, version_name: &str) -> LoadedInstanceConfig {
         let path = instance_config_path(root, version_name);
         match std::fs::read_to_string(&path) {
             Ok(text) => self.parse_instance(&text, path),

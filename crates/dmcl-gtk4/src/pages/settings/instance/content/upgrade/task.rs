@@ -176,7 +176,7 @@ pub(crate) fn check_upgrades_task(init: CheckUpgradesInit) -> Result<TaskGraph<U
                 let summaries = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Err(anyhow::Error::new(Cancelled)),
-                    summaries = providers.projects(&refs) => summaries,
+                    summaries = providers.projects(&refs) => summaries?,
                 };
                 Ok::<_, anyhow::Error>(summaries)
             }

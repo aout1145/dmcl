@@ -228,7 +228,10 @@ impl ScanRequest {
                 }
             }
         }
-        let summaries = providers.projects(&missing_projects).await;
+        let summaries = match providers.projects(&missing_projects).await {
+            Ok(summaries) => summaries,
+            Err(err) => return (generation, Err(format!("{err:#}"))),
+        };
 
         let mut entries = Vec::with_capacity(installed.len());
         let mut infos = Vec::with_capacity(installed.len());

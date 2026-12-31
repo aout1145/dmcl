@@ -134,6 +134,7 @@ impl GameOptionsPage {
             .sender()
             .send(VersionIsolationMsg::Sync(version_isolation_sync(
                 &self.form,
+                self.forced_version_isolation,
             )));
     }
 
@@ -271,13 +272,14 @@ impl GameOptionsPage {
     }
 }
 
-pub(super) fn version_isolation_sync(form: &FormState) -> VersionIsolationSync {
+pub(super) fn version_isolation_sync(form: &FormState, forced: bool) -> VersionIsolationSync {
     let group = GameOptionGroup::VersionIsolation;
     VersionIsolationSync {
         allow_inherit: form.allow_inherit,
         inherited: form.inherited(group),
         value: form.launch.version_isolation,
         global: form.global.version_isolation,
+        forced,
     }
 }
 

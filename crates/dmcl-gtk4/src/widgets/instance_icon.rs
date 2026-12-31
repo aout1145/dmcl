@@ -115,6 +115,8 @@ pub(crate) enum InstanceIcon {
     Asset(IconKind),
     /// 用户选择的本地图片（安装成功后转成 `logo.png`）。
     File(PathBuf),
+    /// 在线获取的整合包图标字节（安装时直接写入 `logo.png`）。
+    Bytes(Vec<u8>),
 }
 
 impl InstanceIcon {
@@ -122,6 +124,9 @@ impl InstanceIcon {
         match self {
             Self::Asset(kind) => kind.texture(),
             Self::File(path) => gdk::Texture::from_filename(path).ok(),
+            Self::Bytes(bytes) => {
+                gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes.clone())).ok()
+            }
         }
     }
 }

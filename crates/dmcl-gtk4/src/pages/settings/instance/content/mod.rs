@@ -64,6 +64,8 @@ struct ContentAccess {
     isolated: bool,
     /// 模组页为 `None` 表示正在检测，非模组页恒为 `Some(true)`。
     has_loader: Option<bool>,
+    /// 整合包实例不支持一键更新内容。
+    is_modpack: bool,
 }
 
 impl ContentAccess {
@@ -76,7 +78,7 @@ impl ContentAccess {
     }
 
     fn can_upgrade(self) -> bool {
-        self.isolated && self.loader_ready()
+        !self.is_modpack && self.isolated && self.loader_ready()
     }
 
     fn install_blocked_text(self) -> &'static str {
@@ -90,7 +92,9 @@ impl ContentAccess {
     }
 
     fn upgrade_blocked_text(self) -> &'static str {
-        if !self.isolated {
+        if self.is_modpack {
+            "整合包实例不支持一键更新内容"
+        } else if !self.isolated {
             "版本隔离未开启，无法检查更新"
         } else if self.kind == ContentType::Mod && self.has_loader.is_none() {
             "正在检测模组加载器，请稍候"
@@ -452,6 +456,7 @@ mod tests {
             kind,
             isolated,
             has_loader,
+            is_modpack: false,
         }
     }
 
@@ -497,5 +502,18 @@ mod tests {
             assert!(no_loader.can_install());
             assert!(no_loader.can_upgrade());
         }
+    }
+
+    #[test]
+    fn modpack_cannot_upgrade_content() {
+        let modpack = ContentAccess {
+            kind: ContentType::Mod,
+            isolated: true,
+            has_loader: Some(true),
+            is_modpack: true,
+        };
+        assert!(modpack.can_install());
+        assert!(!modpack.can_upgrade());
+        assert!(modpack.upgrade_blocked_text().contains("整合包"));
     }
 }

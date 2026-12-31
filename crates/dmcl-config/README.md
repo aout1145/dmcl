@@ -69,6 +69,8 @@ stderr、GUI 弹窗提示。备份失败时不覆盖原文件。警告只记录 
 配置：缺省继承，可空字段写 `null` 表示覆盖为 `None`，合法值直接覆盖；坏字段和失效的
 账户 / Java 选择都回退全局值并告警。`instance.category` 记录分类。
 
+整合包实例（存在 `versions/<version_name>/.dmcl/modpack.json`）在加载实例配置后始终强制
+`launch.version_isolation = true`，忽略全局配置与实例覆盖；实例配置缺失或损坏时也同样生效。
 异步读取实例配置（CLI / GUI 启动、实例设置页初始化）时先取得该实例的
 `dmcl_game::InstanceLock`。发现恢复需要时先备份原文件，再写回字段级修复结果（移除坏字段、
 未知字段与未知段，补齐 `format`）；JSON 语法错误、顶层不是对象、`format` 不兼容或读取

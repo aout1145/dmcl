@@ -51,8 +51,12 @@ src/
   最近更新 / 最新发布，CurseForge 提供热门（默认）/ 精选 / 最近更新 / 名称 / 下载量。
 - CurseForge 需要 API key：编译时读取 `DMCL_CURSEFORGE_API_KEY` 作为内置值，调用方也可以
   传入自定义 key；`effective_api_key` 统一处理配置值优先与内置值回退。API 请求和文件下载
-  （`x-api-key`）共用同一个 key，下载请求头由调用方附加到下载项。识别用 Murmur2 指纹
+  （`x-api-key`）共用同一个 key；下载请求头通过 `Providers::download_headers(provider)`
+  查询，由调用方附加到下载项。识别用 Murmur2 指纹
   （去掉空白字节、seed 1，按 u32 的小写十六进制与平台交换）。
+- `Providers::modpack_icon(provider, archive, name)` 为本地整合包识别并下载平台项目图标：
+  Modrinth 用归档 SHA1 查 `/version_file` 再取项目图标；CurseForge 按整合包名称搜索
+  `classId=4471` 的项目并取 Logo。无法识别或没有图标时返回 `None`，由调用方回退。
 - 各平台在自己的实现里维护加载器 id 到展示名的映射（统一小写，未知 id 回退原文）；
   本地 `Loader` 枚举到 `LoaderTag` 的转换由 `provider/mod.rs` 的 `From<Loader>` 完成，
   查询筛选仍传字符串 id。
@@ -96,6 +100,10 @@ src/
   结果；响应缓存按 LRU 淘汰，同时限制 512 条与 16 MiB 总字节预算。`latest_version` 拿到列表
   里选中的版本后，会把对应详情响应通过 `Source::remember_json` 写回本地 5 分钟有效的合成
   缓存条目，随后的 `version` 调用不再请求一次。
+- `Providers::versions(&[(project, version_id)])` 是 `Providers::version` 的批量方法，按
+  (项目, 版本 / 文件 id) 批量取完整版本（含依赖），返回以请求对为键的表；任一版本不存在
+  或不属于对应项目时整体返回错误。默认按批并发调用 `version`，CurseForge 覆盖为批量文件
+  接口并分批请求；供整合包解析一次查询大量 CurseForge 文件信息。
 - 项目摘要带平台类别 (`Category`) 和支持的加载器 (`LoaderTag`)，都同时携带 id 与展示名：
   Modrinth 从搜索命中的 `categories` 按已知类别表拆出类别与加载器 id，类别映射为中文展示名，
   未知标签按加载器 id 原样保留；项目详情直接读 `loaders`。CurseForge 的类别保留数字类别 id
@@ -103,7 +111,7 @@ src/
   生成小写加载器 id。
 - `Providers::game_versions(&project)` 返回项目支持的 Minecraft 游戏版本列表：Modrinth 读项目
   详情的 `game_versions`，CurseForge 读 `latestFilesIndexes` 里的 `gameVersion`。版本列表
-  只用于展示和选择，`Providers::versions(&project, filter)` 返回不含依赖关系的
+  只用于展示和选择，`Providers::version_summaries(&project, filter)` 返回不含依赖关系的
   `VersionSummary`；点击安装某个版本时用 `Providers::version(&project, version_id)` 取包含
   依赖的完整 `ProjectVersion`（由摘要和 `relations` 组成）。`Providers::latest_version`
   在当前游戏版本与加载器下先取最新正式版，没有就回退测试版、内测版；平台实现在一次请求内
@@ -113,10 +121,12 @@ src/
   可读标题，Modrinth 取版本的 `name`，CurseForge 取文件的 `displayName`，缺失时才回退文件名。
   `VersionSummary::is_compatible` 判断游戏版本与加载器兼容性，`VersionSummary::label` 给出
   版本展示回退规则，`IdentifiedVersion::matches` 优先按平台版本 id、其次按可选版本号判断
-  是否已是最新。依赖关系映射成
+  是否已是最新。`Providers::projects` 按提供方并发批量取项目摘要，有内容源未注册或请求
+  失败时返回错误。依赖关系映射成
   `Relation { project, version, kind }`：`Required` / `Optional` / `Incompatible` /
   `Bundled` 原样保留，具体怎么用由调用方决定；依赖解析只自动处理 `Required` 并跳过
-  `Bundled`。Modrinth 的版本级依赖在解析单个版本时用 `/v2/versions?ids=` 批量补出项目 id。
+  `Bundled`。Modrinth 的版本级依赖在解析单个版本时用 `/v2/versions?ids=` 批量补出项目 id；
+  Modrinth 关系补全的批量查询按批分块避免 URL 过长。
 - **统一内容更改由 `change` 负责**：`ChangeSession::open` 传入内容目录、实例游戏版本与
   加载器、根项目（摘要 + 版本摘要），扫描 `CurrentState`（按非空 slug 跨平台聚合已装文件，
   摘要与其他平台识别复用 `Providers` 缓存），建立 `DesiredGraph` 并解析依赖。图节点由 Arena

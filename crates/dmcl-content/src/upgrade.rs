@@ -133,6 +133,7 @@ async fn inspect_candidate(
             .providers
             .projects(std::slice::from_ref(&project))
             .await
+            .with_context(|| format!("获取项目 {} 的信息失败", project.id))?
             .remove(&project)
             .ok_or_else(|| anyhow!("无法获取项目信息"))?,
     };
@@ -206,7 +207,7 @@ mod tests {
             Ok(Vec::new())
         }
 
-        async fn versions(
+        async fn version_summaries(
             &self,
             project: &str,
             filter: &VersionFilter,

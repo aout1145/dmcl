@@ -346,7 +346,7 @@ impl Component for VersionBrowser {
                     let generation = self.generation;
                     sender.oneshot_command(async move {
                         let result = providers
-                            .versions(
+                            .version_summaries(
                                 &project,
                                 &VersionFilter {
                                     game_version,
@@ -385,7 +385,7 @@ impl Component for VersionBrowser {
                 let generation = self.generation;
                 sender.oneshot_command(async move {
                     let result = providers
-                        .versions(
+                        .version_summaries(
                             &project,
                             &VersionFilter {
                                 game_version: Some(game_version),

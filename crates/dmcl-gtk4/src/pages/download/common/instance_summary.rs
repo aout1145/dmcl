@@ -16,6 +16,7 @@ use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::gtk::gdk;
+use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use dmcl_install::validate_version_name;
@@ -101,6 +102,9 @@ impl InstanceSummary {
         self.custom_image = match &icon {
             InstanceIcon::File(path) => gdk::Texture::from_filename(path).ok(),
             InstanceIcon::Asset(kind) => kind.texture(),
+            InstanceIcon::Bytes(bytes) => {
+                gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes.clone())).ok()
+            }
         };
         self.icon = icon;
     }
@@ -346,7 +350,7 @@ impl SimpleComponent for InstanceSummary {
                 // 只有用户选过自定义图片才写 `logo.png`；自动图标不落盘。
                 let icon = match &self.icon {
                     InstanceIcon::File(path) if self.icon_user_modified => Some(path.clone()),
-                    InstanceIcon::Asset(_) | InstanceIcon::File(_) => None,
+                    InstanceIcon::Asset(_) | InstanceIcon::File(_) | InstanceIcon::Bytes(_) => None,
                 };
                 let _ = sender.output(SummaryOut::Install {
                     name: self.name.clone(),

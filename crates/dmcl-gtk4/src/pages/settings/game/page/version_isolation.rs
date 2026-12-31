@@ -16,6 +16,8 @@ pub(super) struct VersionIsolationSync {
     pub inherited: bool,
     pub value: bool,
     pub global: bool,
+    /// 整合包实例强制开启版本隔离，相关选项不可修改。
+    pub forced: bool,
 }
 
 #[derive(Debug)]
@@ -34,6 +36,7 @@ pub(super) struct VersionIsolationGroup {
     inherited: bool,
     value: bool,
     global: bool,
+    forced: bool,
 }
 
 impl VersionIsolationGroup {
@@ -43,11 +46,16 @@ impl VersionIsolationGroup {
             inherited: sync.inherited,
             value: sync.value,
             global: sync.global,
+            forced: sync.forced,
         }
     }
 
     fn subtitle(&self) -> String {
-        group_subtitle(self.inherited, isolation_label(self.value))
+        if self.forced {
+            "始终开启（整合包实例）".to_string()
+        } else {
+            group_subtitle(self.inherited, isolation_label(self.value))
+        }
     }
 
     fn selected(&self, value: bool) -> bool {
@@ -74,7 +82,7 @@ impl SimpleComponent for VersionIsolationGroup {
                 set_use_markup: false,
                 set_activatable: true,
                 #[watch]
-                set_visible: model.allow_inherit,
+                set_visible: model.allow_inherit && !model.forced,
                 #[watch]
                 set_subtitle: &isolation_label(model.global),
                 add_suffix = &gtk::Image {
@@ -91,10 +99,26 @@ impl SimpleComponent for VersionIsolationGroup {
             },
 
             add_row = &adw::ActionRow {
+                set_title: "始终开启",
+                set_subtitle: "整合包实例固定使用独立的游戏目录",
+                set_use_markup: false,
+                set_activatable: false,
+                #[watch]
+                set_visible: model.forced,
+                add_suffix = &gtk::Image {
+                    set_icon_name: Some("object-select-symbolic"),
+                    add_css_class: "accent",
+                    set_valign: gtk::Align::Center,
+                },
+            },
+
+            add_row = &adw::ActionRow {
                 set_title: "开启",
                 set_subtitle: "每个版本使用独立的游戏目录",
                 set_use_markup: false,
                 set_activatable: true,
+                #[watch]
+                set_visible: !model.forced,
                 add_suffix = &gtk::Image {
                     set_icon_name: Some("object-select-symbolic"),
                     add_css_class: "accent",
@@ -113,6 +137,8 @@ impl SimpleComponent for VersionIsolationGroup {
                 set_subtitle: "共用 Minecraft 根目录",
                 set_use_markup: false,
                 set_activatable: true,
+                #[watch]
+                set_visible: !model.forced,
                 add_suffix = &gtk::Image {
                     set_icon_name: Some("object-select-symbolic"),
                     add_css_class: "accent",

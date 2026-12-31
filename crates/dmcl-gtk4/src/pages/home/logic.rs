@@ -8,6 +8,7 @@ use dmcl_game::VersionRef;
 use dmcl_launch::GameSession;
 use relm4::prelude::*;
 
+use crate::pages::download::modpack::choose_modpack_file;
 use crate::widgets::instance_icon::InstanceIcon;
 use dmcl_config::{LaunchConfig, LoadedInstanceConfig};
 
@@ -488,6 +489,14 @@ impl HomePage {
         !matches!(self.action_state(), Some(InstanceState::Stopping))
     }
 
+    /// 选择「整合包」后直接弹文件向导，选好文件再打开新实例页。
+    pub(super) fn pick_modpack(&mut self, sender: &ComponentSender<Self>) {
+        let input = sender.input_sender().clone();
+        choose_modpack_file(move |path| {
+            let _ = input.send(HomeMsg::ModpackPicked(path));
+        });
+    }
+
     pub(super) fn open_create_dialog(&mut self, sender: &ComponentSender<Self>) {
         if self.create_dialog.is_some() {
             return;
@@ -497,6 +506,7 @@ impl HomePage {
                 .launch(())
                 .forward(sender.input_sender(), |out| match out {
                     CreateInstanceOut::CreateCustom => HomeMsg::CreateCustom,
+                    CreateInstanceOut::CreateModpack => HomeMsg::CreateModpack,
                     CreateInstanceOut::Closed => HomeMsg::CreateDialogClosed,
                 });
         self.create_dialog = Some(dialog);

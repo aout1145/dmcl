@@ -1206,6 +1206,37 @@ async fn instance_section_and_launch_partial_overrides_apply_without_rewrite() {
 }
 
 #[tokio::test]
+async fn modpack_instances_force_version_isolation() {
+    let (dir, root) = temp_instance_root("modpack-isolation");
+    let mut config = Config::default();
+    config.launch.version_isolation = false;
+    let path = instance_config_path(&root, "pack");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        json!({"format": 2, "launch": {"version_isolation": false}}).to_string(),
+    )
+    .unwrap();
+    let metadata = dmcl_modpack::metadata_path(&root, "pack");
+    std::fs::write(&metadata, "{}").unwrap();
+
+    let loaded = config.load_instance(&root, "pack").await;
+    assert!(loaded.error.is_none(), "{:?}", loaded.error);
+    assert!(loaded.launch.version_isolation);
+    let sync = config.load_instance_sync(&root, "pack");
+    assert!(sync.launch.version_isolation);
+
+    // 实例配置缺失时也按整合包强制开启。
+    let other_meta = dmcl_modpack::metadata_path(&root, "other");
+    std::fs::create_dir_all(other_meta.parent().unwrap()).unwrap();
+    std::fs::write(&other_meta, "{}").unwrap();
+    let loaded = config.load_instance(&root, "other").await;
+    assert!(loaded.launch.version_isolation);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
 async fn malformed_instance_metadata_is_repaired_with_backup() {
     let (dir, root) = temp_instance_root("instance-metadata-bad");
     let mut config = Config::default();
