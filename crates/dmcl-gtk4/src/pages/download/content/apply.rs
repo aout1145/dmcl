@@ -221,7 +221,9 @@ pub(crate) fn download_plan_task(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dmcl_content::{Channel, LoaderTag, PackageFile, ProjectRef, VersionSummary};
+    use dmcl_content::{
+        Channel, LoaderTag, PackageFile, ProjectRef, ProjectVersion, VersionSummary,
+    };
     use time::OffsetDateTime;
 
     fn version(
