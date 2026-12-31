@@ -11,7 +11,6 @@ use super::page_host::PageSlot;
 use super::{AppModel, AppMsg, ContentTab, HomeSlot, InstanceTab};
 use crate::pages::download::content::{
     ContentDownloadArgs, ContentDownloadPage, ContentMsg as ContentDownloadMsg,
-    DownloadMsg as ContentDownloadSubMsg,
 };
 use crate::pages::download::custom::CustomPage;
 use crate::pages::download::modpack::ModpackPage;
@@ -173,9 +172,7 @@ impl AppModel {
                     };
                     self.page_host.send::<ContentDownloadPage>(
                         &entry.tab,
-                        ContentDownloadMsg::Download(ContentDownloadSubMsg::SetInstance {
-                            name: new.clone(),
-                        }),
+                        ContentDownloadMsg::SetInstance { name: new.clone() },
                     );
                     let new_content_key = (root_name.to_string(), new.clone(), kind);
                     let previous = self.content_tabs.insert(new_content_key, entry);
@@ -217,9 +214,9 @@ impl AppModel {
                 if let Some(tab) = self.content_tabs.get(&key).map(|entry| entry.tab.clone()) {
                     self.page_host.send::<ContentDownloadPage>(
                         &tab,
-                        ContentDownloadMsg::Download(ContentDownloadSubMsg::SetInstance {
+                        ContentDownloadMsg::SetInstance {
                             name: reference.name,
-                        }),
+                        },
                     );
                     self.page_host.view.set_selected_page(&tab);
                 } else {

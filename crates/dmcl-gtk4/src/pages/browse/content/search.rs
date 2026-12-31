@@ -1,4 +1,4 @@
-//! 内容下载页的检索侧：筛选控件、在线搜索结果、详情入口与列表展示。
+//! 内容浏览组件的检索侧：筛选控件、在线搜索结果、详情入口与列表展示。
 
 use std::sync::Arc;
 
@@ -12,8 +12,7 @@ use dmcl_content::{
 use dmcl_mcmeta::source::McMetaSource;
 
 use super::detail::{DetailDialog, DetailInit};
-use super::download::DownloadMsg;
-use super::{ContentCmd, ContentDownloadPage, ContentMsg};
+use super::{ContentBrowser, ContentBrowserCmd, ContentBrowserMsg};
 use crate::widgets::content_list::{ContentListEntry, ContentListItem, ContentListMsg};
 
 /// 搜索每页条数。
@@ -69,7 +68,7 @@ pub(crate) enum SearchCmd {
     },
 }
 
-impl ContentDownloadPage {
+impl ContentBrowser {
     pub(super) fn handle_search(&mut self, message: SearchMsg, sender: ComponentSender<Self>) {
         match message {
             SearchMsg::Search => self.start_search(&sender),
@@ -129,16 +128,14 @@ impl ContentDownloadPage {
                 window: self.window.clone(),
                 summary,
                 providers: Arc::clone(&self.providers),
-                install_dir: self.install_dir.clone(),
+                scan: self.installed_context.clone(),
                 source: self.source.clone(),
                 icons: Arc::clone(&self.icons),
                 game_version: self.game_version.clone(),
                 loader,
                 kind: self.kind,
             })
-            .forward(sender.input_sender(), |out| {
-                ContentMsg::Download(DownloadMsg::DetailOut(out))
-            });
+            .forward(sender.input_sender(), ContentBrowserMsg::Detail);
         self.detail_dialog = Some(controller);
     }
 
@@ -465,7 +462,7 @@ impl ContentDownloadPage {
                 .options(provider_id, kind)
                 .await
                 .map_err(|err| format!("{err:#}"));
-            ContentCmd::Search(SearchCmd::ProviderOptions {
+            ContentBrowserCmd::Search(SearchCmd::ProviderOptions {
                 generation,
                 provider: provider_id,
                 result,
@@ -487,7 +484,7 @@ impl ContentDownloadPage {
                         .collect()
                 })
                 .map_err(|err| format!("{err:#}"));
-            ContentCmd::Search(SearchCmd::GameVersions(result))
+            ContentBrowserCmd::Search(SearchCmd::GameVersions(result))
         });
     }
 
@@ -533,7 +530,7 @@ impl ContentDownloadPage {
                 .search(provider_id, &query)
                 .await
                 .map_err(|err| format!("{err:#}"));
-            ContentCmd::Search(SearchCmd::SearchPage {
+            ContentBrowserCmd::Search(SearchCmd::SearchPage {
                 generation,
                 result,
                 append: false,
@@ -555,7 +552,7 @@ impl ContentDownloadPage {
                 .search(provider_id, &query)
                 .await
                 .map_err(|err| format!("{err:#}"));
-            ContentCmd::Search(SearchCmd::SearchPage {
+            ContentBrowserCmd::Search(SearchCmd::SearchPage {
                 generation,
                 result,
                 append: true,

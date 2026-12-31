@@ -1,7 +1,6 @@
 //! 项目详情对话框：项目信息、推荐下载项与按游戏版本分组的下载列表。
 
 use std::cell::Cell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -28,7 +27,8 @@ pub(crate) struct DetailInit {
     pub(crate) window: gtk::Window,
     pub(crate) summary: ProjectSummary,
     pub(crate) providers: Arc<Providers>,
-    pub(crate) install_dir: PathBuf,
+    /// 实例内容扫描上下文；`None` 时不显示已安装标记。
+    pub(crate) scan: Option<ChangeContext>,
     pub(crate) source: Source,
     pub(crate) icons: crate::widgets::online_icon::IconCache,
     pub(crate) game_version: Option<String>,
@@ -69,7 +69,7 @@ pub(crate) struct DetailDialog {
     provider_label: &'static str,
     icon: Controller<RemoteIcon>,
     browser: Controller<VersionBrowser>,
-    scan_context: ChangeContext,
+    scan_context: Option<ChangeContext>,
     installed_generation: u64,
     installed_applied: bool,
     installed_refreshing: bool,
@@ -205,7 +205,7 @@ impl Component for DetailDialog {
             window,
             summary,
             providers,
-            install_dir,
+            scan,
             source,
             icons,
             game_version,
@@ -213,14 +213,13 @@ impl Component for DetailDialog {
             kind,
         } = init;
 
-        let scan_context = ChangeContext {
-            providers: (*providers).clone(),
-            kind,
-            install_dir,
-            game_version: game_version.clone(),
-            loader: loader.clone(),
+        let initial_context = scan.clone();
+        let installed_files = if scan.is_some() {
+            None
+        } else {
+            Some(Vec::new())
         };
-        let initial_context = scan_context.clone();
+        let scan_context = scan;
         let slug = summary.slug.clone();
         let recommendations_enabled =
             super::allows_recommendations(kind, game_version.as_deref(), loader.as_deref());
@@ -232,7 +231,7 @@ impl Component for DetailDialog {
                 loader,
                 recommendations_enabled,
                 restricted: false,
-                installed_files: None,
+                installed_files,
             })
             .forward(sender.input_sender(), DetailMsg::Chosen);
         let provider_label = summary.project.provider.display_name();
@@ -279,13 +278,15 @@ impl Component for DetailDialog {
             });
         });
         root.present(Some(&window));
-        sender.oneshot_command(async move {
-            let result = scan_installed_files(&initial_context, &slug).await;
-            DetailCmd::InstalledLoaded {
-                generation: 1,
-                result,
-            }
-        });
+        if let Some(context) = initial_context {
+            sender.oneshot_command(async move {
+                let result = scan_installed_files(&context, &slug).await;
+                DetailCmd::InstalledLoaded {
+                    generation: 1,
+                    result,
+                }
+            });
+        }
 
         ComponentParts { model, widgets }
     }
@@ -304,10 +305,12 @@ impl Component for DetailDialog {
             // 空消息只用来触发下一次 view 刷新，让 post_view 重新测量分类文字。
             DetailMsg::FitCategories => {}
             DetailMsg::ContentDirChanged => {
+                let Some(context) = self.scan_context.clone() else {
+                    return;
+                };
                 self.installed_generation = self.installed_generation.wrapping_add(1);
                 self.installed_refreshing = true;
                 let generation = self.installed_generation;
-                let context = self.scan_context.clone();
                 let slug = self.summary.slug.clone();
                 sender.oneshot_command(async move {
                     let result = scan_installed_files(&context, &slug).await;
@@ -558,6 +561,8 @@ pub(super) fn is_downloadable(version: &VersionSummary) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use dmcl_content::{ProjectRef, ProviderId};
 

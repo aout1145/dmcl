@@ -470,6 +470,8 @@ dmcl-gtk4/
 │   │   │   ├── mod.rs / logic.rs / relogin.rs / message.rs / state.rs / watch.rs
 │   │   │   ├── crash_report/    # 崩溃日志对话框与纯逻辑
 │   │   │   └── category_section.rs / instance_card.rs / create_instance.rs / ...
+│   │   ├── browse/              # 在线内容浏览域
+│   │   │   └── content/         # 可复用内容浏览组件：检索 / 详情 / 版本选择
 │   │   ├── settings/            # 首选项与实例设置
 │   │   │   ├── common/          # 共用 Java 选择行、缓存、展示文案
 │   │   │   ├── game/            # 可复用游戏设置表单（纯状态 + 子组件）
@@ -478,7 +480,7 @@ dmcl-gtk4/
 │   │   └── download/            # 新建实例页、内容下载页与公共组件
 │   │       ├── common/          # InstanceSummary / VersionSelect / LoaderSelector
 │   │       ├── custom/          # 「自定义」新建实例页与 PostInstall
-│   │       └── content/         # 通用内容下载页、详情与下载任务
+│   │       └── content/         # 通用内容下载页：浏览组件 + 安装流程
 │   └── widgets/                 # 跨页面复用的部件与逻辑
 │       ├── account_avatar.rs    # 账户头像：默认皮肤、微软皮肤拉取与共享有界缓存
 │       ├── account_login.rs     # 微软设备代码登录窗口与流程（账户页 / 启动重试共用）
@@ -507,7 +509,8 @@ dmcl-gtk4/
 | 首选项公共组件 | `ChoiceRow`、Java 选项列表、探测缓存与展示文案 | [pages/settings/common/README.md](src/pages/settings/common/README.md) |
 | 下载域与公共组件 | 数据流、`InstanceSummary`、`VersionSelect`、`LoaderSelector` | [pages/download/README.md](src/pages/download/README.md) |
 | 新建实例页 | `CustomPage` 的装配、联动与安装 | [pages/download/custom/README.md](src/pages/download/custom/README.md) |
-| 内容下载页 | `ContentDownloadPage`：在线检索、项目详情与下载任务 | [pages/download/content/README.md](src/pages/download/content/README.md) |
+| 内容浏览组件 | `ContentBrowser`：检索、项目详情、版本选择与已安装标记 | [pages/browse/content/README.md](src/pages/browse/content/README.md) |
+| 内容下载页 | `ContentDownloadPage`：浏览组件、内容更改确认与下载任务 | [pages/download/content/README.md](src/pages/download/content/README.md) |
 | 内容更改对话框 | `ChangeDialog`、差异行与依赖开关、`VersionChooser` | [widgets/content_change/README.md](src/widgets/content_change/README.md) |
 
 ## 消息与边界

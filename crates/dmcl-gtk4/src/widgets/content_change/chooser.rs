@@ -11,7 +11,7 @@ use dmcl_content::{
 };
 
 use crate::dialog_content;
-use crate::pages::download::content::versions::{
+use crate::pages::browse::content::versions::{
     VersionBrowser, VersionBrowserInit, VersionBrowserMsg, installed_matches_version,
 };
 

@@ -6,8 +6,8 @@ use relm4::prelude::*;
 
 use super::{AppModel, AppMsg, config_store, config_warning, header, renderer, tasks, toast};
 use crate::ActivateRegistrar;
+use crate::pages::browse::content::CSS as CONTENT_DOWNLOAD_CSS;
 use crate::pages::download::common;
-use crate::pages::download::content::CSS as CONTENT_DOWNLOAD_CSS;
 use crate::pages::settings::{APPEARANCE_CSS, apply_accent, apply_font_scale, apply_theme};
 use crate::widgets::content_change::CSS as CONTENT_CHANGE_CSS;
 use crate::widgets::content_list::CSS as CONTENT_LIST_CSS;
