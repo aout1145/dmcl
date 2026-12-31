@@ -100,8 +100,7 @@ impl SimpleComponent for SingleTaskDialog {
     view! {
         adw::Dialog {
             set_title: model.name.as_str(),
-            set_content_width: 480,
-            set_content_height: 360,
+            set_follows_content_size: true,
             connect_closed[input = sender.input_sender().clone()] => move |_| {
                 let _ = input.send(SingleTaskDialogMsg::Closed);
             },
@@ -116,8 +115,12 @@ impl SimpleComponent for SingleTaskDialog {
                     set_vexpand: true,
 
                     gtk::ScrolledWindow {
+                        // follows-content-size 会忽略 content_width，用最小宽度固定对话框宽度。
+                        set_size_request: (480, -1),
                         set_vexpand: true,
                         set_hscrollbar_policy: gtk::PolicyType::Never,
+                        set_propagate_natural_height: true,
+                        set_max_content_height: 480,
 
                         #[local_ref]
                         content_widget -> gtk::Box {},
