@@ -323,7 +323,7 @@ impl std::ops::Deref for ProjectVersion {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageFile {
     pub filename: String,
-    /// 作者禁止第三方分发时为空。
+    /// 平台没有可用下载地址时为 `None`；CurseForge 会回退到 CDN 地址。
     pub url: Option<String>,
     /// 一个版本可以有多个文件，最多一个 PRIMARY。
     pub primary: bool,

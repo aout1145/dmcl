@@ -58,8 +58,9 @@ CurseForge 按名称搜索），拿不到时为 `None`，界面回退加载器�
   补 `<mc>-` 前缀。
 - 文件路径统一按跨平台安全规则校验：拒绝绝对路径、`..`、反斜杠、Windows 非法字符与保留
   设备名，禁止写入 `.dmcl/`；大小写不敏感查重，防止 Windows / macOS 冲突。
-- CurseForge 文件没有可用 `downloadUrl`（作者禁止第三方分发）或文件不存在时，解析阶段
-  直接报错并列出所有缺失的项目 / 文件 id，不创建实例目录。
+- CurseForge API 对禁止第三方分发的文件可能返回空 `downloadUrl`，此时按文件 id 与文件名
+  回退到 `https://edge.forgecdn.net/files/<id/1000>/<id%1000>/<文件名>`；文件不存在或仍无
+  可用下载地址时，解析阶段直接报错并列出所有缺失的项目 / 文件 id，不创建实例目录。
 - 覆盖层按 `overrides` → `client-overrides` 顺序提取（CurseForge 用清单里的 `overrides`
   目录名），后写覆盖先写；拒绝符号链接与越界路径。
 

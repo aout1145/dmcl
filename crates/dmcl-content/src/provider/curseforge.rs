@@ -936,7 +936,7 @@ fn to_summary(wire: &WireFile) -> Result<VersionSummary> {
         .map(|hash| hash.value.clone());
     let files = vec![PackageFile {
         filename: wire.file_name.clone(),
-        url: wire.download_url.clone(),
+        url: file_download_url(wire),
         primary: true,
         size: wire.file_length,
         sha1,
@@ -954,6 +954,24 @@ fn to_summary(wire: &WireFile) -> Result<VersionSummary> {
         loaders,
         files,
     })
+}
+
+/// CurseForge 文件下载地址：API 不给 `downloadUrl` 时按文件 id 与文件名回退到 CDN。
+fn file_download_url(wire: &WireFile) -> Option<String> {
+    if let Some(url) = wire
+        .download_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+    {
+        return Some(url.to_string());
+    }
+    Some(format!(
+        "https://edge.forgecdn.net/files/{}/{}/{}",
+        wire.id / 1000,
+        wire.id % 1000,
+        encode_component(&wire.file_name)
+    ))
 }
 
 fn to_version(wire: &WireFile) -> Result<ProjectVersion> {
@@ -1176,6 +1194,28 @@ mod tests {
         assert_eq!(version.relations[0].project.id, "9");
         assert_eq!(version.relations[0].kind, RelationKind::Required);
         assert_eq!(version.primary_file().unwrap().sha1.as_deref(), Some("aa"));
+    }
+
+    #[test]
+    fn files_without_download_url_fall_back_to_the_cdn() {
+        let mut wire = wire_file();
+        wire.id = 4_436_467;
+        wire.file_name = "SRParasites-1.12.2v1.9.11.jar".to_string();
+        wire.download_url = None;
+        let version = to_summary(&wire).unwrap();
+        assert_eq!(
+            version.primary_file().unwrap().url.as_deref(),
+            Some("https://edge.forgecdn.net/files/4436/467/SRParasites-1.12.2v1.9.11.jar")
+        );
+
+        wire.id = 42;
+        wire.file_name = "a b.jar".to_string();
+        wire.download_url = Some("  ".to_string());
+        let version = to_summary(&wire).unwrap();
+        assert_eq!(
+            version.primary_file().unwrap().url.as_deref(),
+            Some("https://edge.forgecdn.net/files/0/42/a%20b.jar")
+        );
     }
 
     #[test]
