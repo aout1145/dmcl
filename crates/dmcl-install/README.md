@@ -19,7 +19,7 @@ spec.rs       顶层任务图 install_task / install_task_with、InstallTask 构
               InstallSpec / InstallOutcome / LoaderKind
 support.rs    加载器对 MC 版本的支持范围与能否自动安装
 update.rs     调整已安装实例的补丁：update_patches_task / update_loaders_task /
-              upgrade_builtin_patches_task
+              update_loaders_task_with / upgrade_builtin_patches_task
 options.rs    InstallOptions
 archive.rs    读安装器 jar / zip 内的条目
 io.rs         原子写盘（同目录临时文件 + rename）
@@ -166,8 +166,10 @@ LWJGL 2.9.4-nightly 时则写对应的 `1.8.9` 与 `2.9.4-nightly-20150209`，�
 新增或版本变化时重新安装；其余 patch 原样应用，不再适用于当前版本的内置补丁直接移除。
 OptiFine 的 Forge 依赖变化时也会重新生成。`update_loaders_task` 是只调整加载器的变体：
 保留现有 patch 的顺序，只增删 / 更新加载器项，新加载器插入到最后一个加载器之后（没有加载器
-时放在最前）。更新任务先取得实例锁再读取历史并构图，保证与后台静默任务和启动链
-串行。
+时放在最前）。`update_loaders_task_with` 允许调用方通过 `UpdateGraph` 追加与加载器安装
+并行的自定义任务（共享实例锁、下载上下文与进度），追加句柄并入「完成」节点依赖，追加
+任务失败时不写回新的版本 JSON 与补丁历史。更新任务先取得实例锁再读取历史并构图，保证与
+后台静默任务和启动链串行。
 任务写版本 JSON 与 `.dmcl/patches.json`，库文件继续作为共享缓存保留；两个文件都通过临时文件
 加 `rename` 原子写入，第二个文件写入失败时会把第一个恢复成旧内容。
 

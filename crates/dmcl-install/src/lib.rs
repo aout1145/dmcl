@@ -124,7 +124,7 @@ pub use spec::{
 };
 pub use support::LoaderAvailability;
 pub use update::{
-    LoaderUpdate, PatchRequest, PatchUpdate, update_loaders_task, update_patches_task,
-    upgrade_builtin_patches_task,
+    LoaderUpdate, PatchRequest, PatchUpdate, UpdateGraph, update_loaders_task,
+    update_loaders_task_with, update_patches_task, upgrade_builtin_patches_task,
 };
 pub use vanilla::{LAUNCHER_PROFILES_JSON, download_vanilla, generate_launcher_profiles};

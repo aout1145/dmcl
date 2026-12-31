@@ -1,4 +1,4 @@
-//! 实例设置页的「实例」分类：图标、名称、分类、调整（加载器与补丁）与删除。
+//! 实例设置页的「实例」分类：图标、名称、分类、整合包、调整（加载器与补丁）与删除。
 //!
 //! 页面直接改实例目录里的文件：图标是 `logo.png`，分类在 `.dmcl/dmcl.json`，加载器与补丁
 //! 通过版本历史 `.dmcl/patches.json` 重建；补丁在模态对话框里编辑，关闭后连同加载器选择一起
@@ -6,6 +6,7 @@
 
 mod adjust;
 mod icon;
+mod modpack;
 mod page;
 mod rename;
 
@@ -14,9 +15,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dmcl_content::VersionSummary;
 use dmcl_game::{InstanceLock, VersionRef};
 use dmcl_install::{InstallOutcome, LoaderKind};
 use dmcl_mcmeta::layout::version_dir;
+use dmcl_modpack::{Modpack, ModpackMetadata};
 use dmcl_task::TaskGraph;
 use relm4::adw;
 use relm4::adw::prelude::*;
@@ -34,6 +37,7 @@ use dmcl_config::{clear_instance_category, read_instance_category_sync, write_in
 
 use self::adjust::AdjustSupport;
 use self::icon::IconMode;
+use self::modpack::{ModpackUpdateState, PendingModpackUpgrade};
 use self::rename::{RenameDialog, RenameDialogInit, RenameDialogOut};
 use super::files::{delete_instance, rename_instance};
 use super::patches::{PatchEditor, PatchesDialog};
@@ -67,6 +71,7 @@ enum Busy {
     Rename,
     Delete,
     Apply,
+    ModpackUpgrade,
 }
 
 /// 图标来源：自动按版本 / 加载器，或用户自定义 `logo.png`。
@@ -91,6 +96,11 @@ pub(crate) enum GeneralMsg {
     OpenPatches,
     PatchesDialogClosed(PatchEditor),
     ApplyAdjustments,
+    OpenModpackPage,
+    ModpackUpgradeRequested,
+    ModpackFilePicked(PathBuf),
+    ModpackUpgradeConfirmed,
+    ModpackUpgradeCancelled,
 }
 
 /// `TaskGraph` 没有 `Debug`；命令结果需要 `Debug`，用一层只打印类型的包装。
@@ -99,6 +109,14 @@ pub(crate) struct AdjustGraph(TaskGraph<InstallOutcome>);
 impl std::fmt::Debug for AdjustGraph {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("AdjustGraph")
+    }
+}
+
+pub(crate) struct ModpackGraph(pub(super) TaskGraph<InstallOutcome>);
+
+impl std::fmt::Debug for ModpackGraph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ModpackGraph")
     }
 }
 
@@ -129,6 +147,33 @@ pub(crate) enum GeneralCmd {
     AutoIconCleared(Result<(), String>),
     AdjustTaskBuilt(Result<AdjustGraph, String>),
     AdjustFinished(Result<(), String>),
+    ModpackChecked {
+        generation: u64,
+        result: Result<Option<VersionSummary>, String>,
+    },
+    ModpackLocalResolved {
+        generation: u64,
+        result: Result<Box<Modpack>, String>,
+    },
+    ModpackPrepared {
+        generation: u64,
+        version: VersionSummary,
+        dir: PathBuf,
+        pack: Box<Modpack>,
+    },
+    ModpackPrepareFailed {
+        generation: u64,
+        error: String,
+    },
+    ModpackTaskBuilt {
+        generation: u64,
+        dir: Option<PathBuf>,
+        result: Result<ModpackGraph, String>,
+    },
+    ModpackUpdated {
+        generation: u64,
+        result: Result<(), String>,
+    },
 }
 
 pub(crate) struct GeneralPage {
@@ -155,6 +200,10 @@ pub(crate) struct GeneralPage {
     busy: Option<Busy>,
     auto_icon_generation: u64,
     reported_dirty: bool,
+    modpack: Option<ModpackMetadata>,
+    modpack_update: ModpackUpdateState,
+    pending_modpack: Option<PendingModpackUpgrade>,
+    modpack_generation: u64,
 }
 
 impl GeneralPage {
@@ -278,7 +327,10 @@ impl GeneralPage {
 
     fn handle(&mut self, message: GeneralMsg, sender: &ComponentSender<Self>) {
         match message {
-            GeneralMsg::Started => self.refresh_auto_icon(sender),
+            GeneralMsg::Started => {
+                self.refresh_auto_icon(sender);
+                self.start_modpack_update_check(sender);
+            }
             GeneralMsg::RenameRequested => self.show_rename_dialog(sender),
             GeneralMsg::RenameDialog(out) => match out {
                 RenameDialogOut::Closed => self.rename_dialog = None,
@@ -334,6 +386,11 @@ impl GeneralPage {
             GeneralMsg::OpenPatches => self.open_patches_dialog(sender),
             GeneralMsg::PatchesDialogClosed(editor) => self.on_patches_dialog_closed(editor),
             GeneralMsg::ApplyAdjustments => self.apply_adjustments(sender),
+            GeneralMsg::OpenModpackPage => self.open_modpack_page(),
+            GeneralMsg::ModpackUpgradeRequested => self.request_modpack_upgrade(sender),
+            GeneralMsg::ModpackFilePicked(path) => self.pick_modpack_file_for_upgrade(path, sender),
+            GeneralMsg::ModpackUpgradeConfirmed => self.on_modpack_upgrade_confirmed(sender),
+            GeneralMsg::ModpackUpgradeCancelled => self.on_modpack_upgrade_cancelled(),
         }
     }
 
@@ -430,6 +487,33 @@ impl GeneralPage {
             GeneralCmd::AutoIconCleared(result) => self.on_auto_icon_cleared(result),
             GeneralCmd::AdjustTaskBuilt(result) => self.on_adjust_task_built(result, sender),
             GeneralCmd::AdjustFinished(result) => self.on_adjust_finished(result, sender),
+            GeneralCmd::ModpackChecked { generation, result } => {
+                self.on_modpack_checked(generation, result);
+            }
+            GeneralCmd::ModpackLocalResolved { generation, result } => {
+                self.on_modpack_local_resolved(generation, result, sender);
+            }
+            GeneralCmd::ModpackPrepared {
+                generation,
+                version,
+                dir,
+                pack,
+            } => {
+                self.on_modpack_prepared(generation, version, dir, pack, sender);
+            }
+            GeneralCmd::ModpackPrepareFailed { generation, error } => {
+                self.on_modpack_prepare_failed(generation, error);
+            }
+            GeneralCmd::ModpackTaskBuilt {
+                generation,
+                dir,
+                result,
+            } => {
+                self.on_modpack_task_built(generation, dir, result, sender);
+            }
+            GeneralCmd::ModpackUpdated { generation, result } => {
+                self.on_modpack_updated(generation, result);
+            }
         }
     }
 }

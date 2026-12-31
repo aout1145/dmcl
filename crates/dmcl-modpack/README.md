@@ -25,6 +25,7 @@ src/
   archive.rs        zip 清单读取与 overrides 安全提取
   metadata.rs       .dmcl/modpack.json 读写与 is_modpack_instance
   install.rs        install_modpack_task：把整合包接入安装图
+  update.rs         ensure_compatible / update_modpack_task：升级已有整合包实例
 ```
 
 ## 设计意图
@@ -71,8 +72,21 @@ CurseForge 按名称搜索），拿不到时为 `None`，界面回退加载器�
 
 安装成功后写入 `<root>/versions/<name>/.dmcl/modpack.json`（`MODPACK_METADATA_FORMAT = 1`）：
 来源格式、名称 / 版本 / 作者、Minecraft 版本、加载器与文件列表（相对路径、大小、哈希、
-CurseForge 项目 / 文件 id）。`is_modpack_instance(root, name)` 只判断该文件是否存在；
-`dmcl-config` 据此把整合包实例的 `launch.version_isolation` 强制为 `true`。
+CurseForge 项目 / 文件 id），以及可选的在线来源 `ModpackOrigin`（项目 id、版本 id、项目页
+链接；本地导入没有，旧元数据缺省按无来源读取）。`is_modpack_instance(root, name)` 只判断
+该文件是否存在；`dmcl-config` 据此把整合包实例的 `launch.version_isolation` 强制为 `true`。
+
+### 升级已有实例
+
+`ensure_compatible` 只要求 Minecraft 版本与加载器类型一致，加载器版本可以变化。
+`update_modpack_task` 复用 `dmcl_install::update_loaders_task_with` 的加载器更新图：按新
+整合包声明更新加载器（版本变化时重装加载器 patch，相同则复用，其余补丁保持原顺序），并
+与加载器安装并行执行整合包步骤——下载新清单文件覆盖同名文件、删除旧清单里有而新清单没有
+的文件、提取新覆盖层、写入新图标（有则写）与新元数据。元数据记录清单文件与覆盖层文件的
+SHA1；升级时旧清单中不再存在、但内容已被用户修改的文件保留，覆盖层同名文件只有在目标
+不存在或内容与上次记录一致时才覆盖，因此用户添加或修改的文件都会保留。升级前会备份
+将被覆盖或删除的文件，任务失败或被取消时按逆序回滚恢复；成功或回滚结束后删除临时备份。
+追加步骤失败时不会写回新版本 JSON 与补丁历史。
 
 `Modpack::install_spec` 构造基础 `InstallSpec`（Minecraft 版本与加载器），不追加默认内置
 补丁；`suggested_name` 在整合包名称不合法时回退到 Minecraft 版本加加载器的默认命名。

@@ -12,6 +12,7 @@ use relm4::prelude::*;
 
 use super::{
     AdjustSupport, GeneralCmd, GeneralInit, GeneralMsg, GeneralOut, GeneralPage, IconMode,
+    ModpackUpdateState,
 };
 use crate::app::config_store;
 use crate::pages::download::common::loader_select::LoaderSelector;
@@ -22,6 +23,7 @@ use crate::pages::settings::instance::patches::PatchEditor;
 use crate::widgets::category_picker::{CategoryPicker, CategoryPickerInit, CategoryPickerOut};
 use crate::widgets::instance_icon::{IconKind, choose_icon_file};
 use dmcl_config::read_instance_category_sync;
+use dmcl_modpack::read_metadata;
 #[relm4::component(pub(crate))]
 impl Component for GeneralPage {
     type Init = GeneralInit;
@@ -117,6 +119,93 @@ impl Component for GeneralPage {
                 category_widget -> adw::ExpanderRow {
                     #[watch]
                     set_sensitive: !model.is_busy(),
+                },
+            },
+
+            adw::PreferencesGroup {
+                set_title: "整合包",
+                set_description: Some("查看整合包来源与升级整合包。"),
+                #[watch]
+                set_visible: model.modpack_group_visible(),
+                #[watch]
+                set_sensitive: !model.is_busy(),
+
+                adw::ActionRow {
+                    set_use_markup: true,
+                    #[watch]
+                    set_title: &model.modpack_title_markup(),
+                    #[watch]
+                    set_subtitle: &model.modpack_version_subtitle(),
+                    #[watch]
+                    set_activatable: model.modpack_link_visible(),
+                    connect_activated => GeneralMsg::OpenModpackPage,
+
+                    add_prefix = &gtk::Box {
+                        set_size_request: (32, 32),
+                        set_halign: gtk::Align::Center,
+                        set_valign: gtk::Align::Center,
+
+                        adw::Clamp {
+                            set_maximum_size: 32,
+                            set_tightening_threshold: 32,
+
+                            gtk::Picture {
+                                set_content_fit: gtk::ContentFit::Contain,
+                                set_can_shrink: true,
+                                #[watch]
+                                set_paintable: model.texture.as_ref(),
+                            },
+                        },
+                    },
+
+                    add_suffix = &gtk::Image {
+                        set_icon_name: Some("adw-external-link-symbolic"),
+                        set_valign: gtk::Align::Center,
+                        add_css_class: "dim-label",
+                        #[watch]
+                        set_visible: model.modpack_link_visible(),
+                    },
+                },
+
+                adw::ActionRow {
+                    #[watch]
+                    set_title: model.modpack_update_title(),
+                    set_use_markup: false,
+                    #[watch]
+                    set_subtitle: &model.modpack_update_subtitle(),
+
+                    add_suffix = &adw::Spinner {
+                        set_valign: gtk::Align::Center,
+                        #[watch]
+                        set_visible: model.modpack_update_checking(),
+                    },
+                    add_suffix = &gtk::Button {
+                        add_css_class: "suggested-action",
+                        set_label: "升级",
+                        set_valign: gtk::Align::Center,
+                        #[watch]
+                        set_visible: model.modpack_update_available(),
+                        #[watch]
+                        set_sensitive: !model.is_busy(),
+                        connect_clicked => GeneralMsg::ModpackUpgradeRequested,
+                    },
+                    add_suffix = &gtk::Button {
+                        add_css_class: "flat",
+                        set_label: "重试",
+                        set_valign: gtk::Align::Center,
+                        #[watch]
+                        set_visible: model.modpack_update_failed(),
+                        connect_clicked => GeneralMsg::ModpackUpgradeRequested,
+                    },
+                    add_suffix = &gtk::Button {
+                        set_label: "选择文件…",
+                        set_valign: gtk::Align::Center,
+                        #[watch]
+                        set_visible: model.modpack_update_local_action(),
+                        #[watch]
+                        set_sensitive: !model.is_busy(),
+                        connect_clicked => GeneralMsg::ModpackUpgradeRequested,
+                    },
                 },
             },
 
@@ -218,6 +307,13 @@ impl Component for GeneralPage {
         } = init;
         let config = config_store::store().config();
         let category = read_instance_category_sync(&root_path, &name).unwrap_or_default();
+        let modpack = match read_metadata(&root_path, &name) {
+            Ok(metadata) => metadata,
+            Err(err) => {
+                eprintln!("无法读取整合包元数据：{err:#}");
+                None
+            }
+        };
         let patch_support = read_patch_support(&root_path, &name);
         let support = match &patch_support {
             PatchSupport::Supported(state) => loader_support(state),
@@ -280,6 +376,13 @@ impl Component for GeneralPage {
             busy: None,
             auto_icon_generation: 0,
             reported_dirty: false,
+            modpack_update: match &modpack {
+                Some(metadata) if metadata.origin.is_some() => ModpackUpdateState::Checking,
+                _ => ModpackUpdateState::Local,
+            },
+            modpack,
+            pending_modpack: None,
+            modpack_generation: 0,
         };
         model.apply_loader_support(support);
         model.sync_editor_loaders();

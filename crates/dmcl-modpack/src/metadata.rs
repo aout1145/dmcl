@@ -7,7 +7,7 @@ use dmcl_install::io::write_json_safe;
 use dmcl_mcmeta::layout::version_dir;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Modpack, ModpackFormat};
+use crate::model::{Modpack, ModpackFormat, ModpackOrigin};
 use crate::paths::forward_path;
 
 /// 当前整合包元数据格式版本。
@@ -38,6 +38,11 @@ pub struct ModpackMetadata {
     pub minecraft: String,
     pub loaders: Vec<MetadataLoader>,
     pub files: Vec<MetadataFile>,
+    /// 覆盖层写入的文件及内容摘要，用于升级时识别用户修改过的文件。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub override_files: Vec<MetadataFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ModpackOrigin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +66,7 @@ pub struct MetadataFile {
     pub file_id: Option<String>,
 }
 
-pub(crate) fn metadata_of(pack: &Modpack) -> ModpackMetadata {
+pub(crate) fn metadata_of(pack: &Modpack, override_files: Vec<MetadataFile>) -> ModpackMetadata {
     ModpackMetadata {
         format: MODPACK_METADATA_FORMAT,
         source: pack.format,
@@ -89,6 +94,8 @@ pub(crate) fn metadata_of(pack: &Modpack) -> ModpackMetadata {
                 file_id: file.file_id.clone(),
             })
             .collect(),
+        override_files,
+        origin: pack.origin.clone(),
     }
 }
 
@@ -160,6 +167,12 @@ mod tests {
                 project_id: None,
                 file_id: None,
             }],
+            override_files: Vec::new(),
+            origin: Some(ModpackOrigin {
+                project_id: "project".to_string(),
+                version_id: "version".to_string(),
+                page_url: Some("https://example.com/modpack".to_string()),
+            }),
         };
         write_metadata(&root, "pack", &metadata).await.unwrap();
         assert_eq!(
@@ -168,6 +181,10 @@ mod tests {
         );
 
         let path = metadata_path(&root, "pack");
+        let mut without_origin = serde_json::to_value(&metadata).unwrap();
+        without_origin.as_object_mut().unwrap().remove("origin");
+        std::fs::write(&path, without_origin.to_string()).unwrap();
+        assert_eq!(read_metadata(&root, "pack").unwrap().unwrap().origin, None);
         let mut value = serde_json::to_value(&metadata).unwrap();
         value["format"] = serde_json::json!(99);
         std::fs::write(&path, value.to_string()).unwrap();

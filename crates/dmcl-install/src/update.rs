@@ -9,9 +9,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
+use dmcl_download::DownloadContext;
 use dmcl_game::{InstanceLock, ResolvedVersion, VersionRef, hold_instance_lock_task};
 use dmcl_mcpatch::{PatchHistory, PatchVersion, VersionJsonPatch, read_patch_history_sync};
-use dmcl_task::{TaskGraph, TaskGraphBuilder, task_fn};
+use dmcl_task::{Handle, StepId, Task, TaskGraph, TaskGraphBuilder, task_fn};
 
 use crate::loader::fabric::add_fabric_install;
 use crate::loader::forge::add_forge_install;
@@ -56,6 +57,52 @@ pub struct LoaderUpdate {
     pub loaders: Vec<LoaderRequest>,
 }
 
+/// 已安装实例更新图的构造视图，供调用方追加与加载器 / 补丁更新并行的自定义任务。
+pub struct UpdateGraph<'a> {
+    builder: &'a mut TaskGraphBuilder,
+    options: &'a Arc<InstallOptions>,
+    downloads: &'a Arc<DownloadContext>,
+    start: Handle<()>,
+}
+
+impl UpdateGraph<'_> {
+    /// 声明一个只用于显示的步骤。
+    pub fn step(&mut self, name: impl Into<String>) -> StepId {
+        self.builder.step(name)
+    }
+
+    /// 添加静态任务节点；语义与 [`TaskGraphBuilder::add`] 相同。
+    pub fn add<D, T, O>(
+        &mut self,
+        step: StepId,
+        name: impl Into<String>,
+        deps: D,
+        task: T,
+    ) -> Handle<O>
+    where
+        D: dmcl_task::Deps,
+        T: Task<D::Output, O> + 'static,
+        O: Send + Sync + 'static,
+    {
+        self.builder.add(step, name, deps, task)
+    }
+
+    /// 实例锁已持有、版本历史已读取的句柄；追加任务依赖它即可与加载器 / 补丁安装并行。
+    pub fn start(&self) -> Handle<()> {
+        self.start.clone()
+    }
+
+    /// 安装参数。
+    pub fn options(&self) -> &Arc<InstallOptions> {
+        self.options
+    }
+
+    /// 整张更新图共享的下载上下文。
+    pub fn downloads(&self) -> &Arc<DownloadContext> {
+        self.downloads
+    }
+}
+
 /// 构图前已经确定好来源的一项。
 enum PlannedPatch {
     /// 直接使用已存的 patch。
@@ -86,13 +133,14 @@ pub async fn update_patches_task(
     let lock = InstanceLock::acquire(&reference).await;
     let history = read_history(&options.root_path, &update.version_name)?;
     let name = format!("调整 {}", update.version_name);
-    update_task(
+    update_task_with(
         options,
         update.version_name,
         &update.patches,
         &history,
         lock,
         name,
+        |graph| graph.start(),
     )
 }
 
@@ -101,18 +149,35 @@ pub async fn update_loaders_task(
     options: Arc<InstallOptions>,
     update: LoaderUpdate,
 ) -> Result<TaskGraph<InstallOutcome>> {
+    update_loaders_task_with(options, update, |graph| graph.start()).await
+}
+
+/// 与 [`update_loaders_task`] 相同，并允许追加与加载器安装并行的自定义任务。
+///
+/// 回调返回的句柄会并入「完成」节点的依赖：追加任务和加载器安装都成功后才写入版本 JSON
+/// 与补丁历史，任一失败时整张更新图失败，不写回新的加载器版本。追加任务与加载器安装共享
+/// 实例锁、下载上下文与进度。
+pub async fn update_loaders_task_with<F>(
+    options: Arc<InstallOptions>,
+    update: LoaderUpdate,
+    extend: F,
+) -> Result<TaskGraph<InstallOutcome>>
+where
+    F: FnOnce(&mut UpdateGraph<'_>) -> Handle<()>,
+{
     let reference = VersionRef::new(options.root_path.clone(), update.version_name.clone());
     let lock = InstanceLock::acquire(&reference).await;
     let name = format!("调整 {} 的加载器", update.version_name);
     let history = read_history(&options.root_path, &update.version_name)?;
     let requests = loader_patch_requests(&history, &update.loaders)?;
-    update_task(
+    update_task_with(
         options,
         update.version_name,
         &requests,
         &history,
         lock,
         name,
+        extend,
     )
 }
 
@@ -165,7 +230,16 @@ pub async fn upgrade_builtin_patches_task(
         return Ok(None);
     }
     let name = format!("调整 {version_name} 的补丁");
-    update_task(options, version_name, &requests, &history, lock, name).map(Some)
+    update_task_with(
+        options,
+        version_name,
+        &requests,
+        &history,
+        lock,
+        name,
+        |graph| graph.start(),
+    )
+    .map(Some)
 }
 
 fn patch_versions(patches: &[VersionJsonPatch]) -> Vec<PatchVersion<'_>> {
@@ -246,17 +320,21 @@ fn loader_patch_requests(
 }
 
 /// 更新任务「写入版本 JSON 与补丁历史」节点的输入。
-type UpdateFinishInput = (Arc<ResolvedVersion>, Vec<Arc<VersionJsonPatch>>);
+type UpdateFinishInput = (Arc<ResolvedVersion>, Vec<Arc<VersionJsonPatch>>, Arc<()>);
 
 /// 构图：读取原版快照、整理复用项并为需要安装的补丁创建任务。
-fn update_task(
+fn update_task_with<F>(
     options: Arc<InstallOptions>,
     version_name: String,
     requests: &[PatchRequest],
     history: &PatchHistory,
     lock: InstanceLock,
     task_name: String,
-) -> Result<TaskGraph<InstallOutcome>> {
+    extend: F,
+) -> Result<TaskGraph<InstallOutcome>>
+where
+    F: FnOnce(&mut UpdateGraph<'_>) -> Handle<()>,
+{
     let plan = plan_update(&options.root_path, &version_name, history, requests)?;
     let mut builder = TaskGraphBuilder::new(task_name);
     let mc_version = plan.mc_version.clone();
@@ -273,6 +351,12 @@ fn update_task(
             async move { Ok(base) }
         })
     });
+    let start = builder.add(
+        prepare,
+        "准备更新",
+        base.clone(),
+        task_fn(|_base: Arc<ResolvedVersion>, _ctx| async move { Ok::<(), anyhow::Error>(()) }),
+    );
     let prepared_patches: Arc<Vec<Option<VersionJsonPatch>>> = Arc::new(
         plan.patches
             .iter()
@@ -387,12 +471,21 @@ fn update_task(
         }
     }
 
+    let extra = {
+        let mut graph = UpdateGraph {
+            builder: &mut builder,
+            options: &options,
+            downloads: &downloads,
+            start: start.clone(),
+        };
+        extend(&mut graph)
+    };
     let finish = builder.step("完成");
     let sink = builder.add(
         finish,
         "写入版本 JSON 与补丁历史",
-        (base, generated),
-        task_fn(move |(base, generated): UpdateFinishInput, ctx| {
+        (base, generated, extra),
+        task_fn(move |(base, generated, _extra): UpdateFinishInput, ctx| {
             let prepared_patches = Arc::clone(&prepared_patches);
             async move {
                 let mut generated = generated.into_iter();

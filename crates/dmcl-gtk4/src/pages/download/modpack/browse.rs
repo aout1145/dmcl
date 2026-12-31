@@ -4,32 +4,28 @@
 //! 下载走单任务状态对话框（`Shell::run_in_dialog`）；下载完成后启动
 //! [`ModpackImportDialog`]，临时归档目录由导入对话框持有并在取消或安装任务结束后清理。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
-use dmcl_content::{ContentType, ProjectSummary, VersionSummary, effective_api_key};
-use dmcl_game::GameFilesOptions;
-use dmcl_mirror::Source;
-use dmcl_task::{TaskGraph, TaskGraphBuilder, task_fn};
+use dmcl_content::{ContentType, ProjectSummary, VersionSummary};
+use dmcl_modpack::ModpackOrigin;
 
 use super::dialog::{ModpackImportDialog, ModpackImportInit, ModpackImportOut};
+use super::prepare_modpack_download;
 use crate::app::page_host::{Page, PageInit, TabTitle};
 use crate::app::{ConfigRef, PageToast, Shell, config_store};
 use crate::pages::browse::content::{
     ContentBrowser, ContentBrowserInit, ContentBrowserMsg, ContentBrowserOut,
 };
-use crate::pages::download::content::{content_providers, download_item_for_version};
+use crate::pages::download::content::content_providers;
 use crate::widgets::online_icon::icon_cache;
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
 pub(crate) enum ModpackBrowseMsg {
@@ -61,6 +57,7 @@ pub(crate) struct ModpackBrowsePage {
     downloading: bool,
     pending_temp_dir: Option<PathBuf>,
     pending_icon_url: Option<String>,
+    pending_origin: Option<ModpackOrigin>,
 }
 
 impl Drop for ModpackBrowsePage {
@@ -71,64 +68,7 @@ impl Drop for ModpackBrowsePage {
     }
 }
 
-fn temp_modpack_dir() -> PathBuf {
-    let sequence = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("dacite-modpack-{}-{sequence}", std::process::id()))
-}
-
-fn safe_modpack_file_name(file_name: &str) -> String {
-    let name = Path::new(file_name)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && *name != "." && *name != "..");
-    match name {
-        Some(name) => name.to_string(),
-        None => "modpack.mrpack".to_string(),
-    }
-}
-
-fn download_modpack_task(
-    game: GameFilesOptions,
-    item: dmcl_download::DownloadItem,
-    task_name: String,
-) -> Result<TaskGraph<PathBuf>> {
-    let mut builder = TaskGraphBuilder::new(task_name);
-    let step = builder.step("下载整合包");
-    let downloads = game.download_context(builder.progress());
-    let save_to = item.save_to.clone();
-    let done = builder.add(
-        step,
-        "下载整合包文件",
-        (),
-        task_fn(move |_: (), ctx| {
-            let downloads = downloads.clone();
-            let item = item.clone();
-            let save_to = save_to.clone();
-            async move {
-                let handles = downloads.prepare(&ctx, ctx.step(), vec![item]).await?;
-                for handle in handles {
-                    handle.wait().await?;
-                }
-                Ok::<PathBuf, anyhow::Error>(save_to)
-            }
-        }),
-    );
-    builder
-        .build(done)
-        .map_err(|err| anyhow!("构造下载任务失败：{err}"))
-}
-
 impl ModpackBrowsePage {
-    fn download_setup(&self) -> (Source, GameFilesOptions, Option<String>) {
-        let config = self.config.read();
-        let source = config.download_source();
-        let game = config.game_files_options(source.clone());
-        let curseforge_api_key =
-            effective_api_key(config.download.curseforge_api_key()).map(str::to_owned);
-        (source, game, curseforge_api_key)
-    }
-
     fn start_download(
         &mut self,
         summary: ProjectSummary,
@@ -138,46 +78,26 @@ impl ModpackBrowsePage {
         if self.downloading || self.import_dialog.is_some() {
             return;
         }
-        let dir = temp_modpack_dir();
-        let file = match version.primary_file() {
-            Some(file) => file,
-            None => {
-                self.shell
-                    .page_toast(&self.page_toast, "该整合包版本没有可下载的文件");
-                return;
-            }
-        };
-        let save_to = dir.join(safe_modpack_file_name(&file.filename));
-        let (source, game, curseforge_api_key) = self.download_setup();
-        let item = match download_item_for_version(
-            &version,
-            &summary.name,
-            save_to,
-            &source,
-            curseforge_api_key.as_deref(),
-        ) {
-            Ok(item) => item,
+        let prepared = match prepare_modpack_download(&self.config, &summary.name, &version) {
+            Ok(prepared) => prepared,
             Err(err) => {
                 self.shell
                     .page_toast(&self.page_toast, &format!("无法下载整合包：{err:#}"));
                 return;
             }
         };
-        let task_name = format!("下载 {}", summary.name);
-        let graph = match download_modpack_task(game, item, task_name.clone()) {
-            Ok(graph) => graph,
-            Err(err) => {
-                self.shell
-                    .page_toast(&self.page_toast, &format!("无法下载整合包：{err:#}"));
-                return;
-            }
+        let origin = ModpackOrigin {
+            project_id: summary.project.id,
+            version_id: version.id,
+            page_url: (!summary.page_url.trim().is_empty()).then_some(summary.page_url),
         };
         self.download_generation = self.download_generation.wrapping_add(1);
         let generation = self.download_generation;
         self.downloading = true;
-        self.pending_temp_dir = Some(dir);
+        self.pending_temp_dir = Some(prepared.dir);
         self.pending_icon_url = summary.icon_url;
-        let handle = self.shell.run_in_dialog(task_name, graph);
+        self.pending_origin = Some(origin);
+        let handle = self.shell.run_in_dialog(prepared.task_name, prepared.graph);
         sender.command(move |out, _| async move {
             let result = handle.finished().await.map(|path| (*path).clone());
             let _ = out.send(ModpackBrowseCmd::Downloaded { generation, result });
@@ -196,6 +116,7 @@ impl ModpackBrowsePage {
         self.downloading = false;
         let dir = self.pending_temp_dir.take();
         let icon_url = self.pending_icon_url.take();
+        let origin = self.pending_origin.take();
         match result {
             Ok(path) => {
                 let controller = ModpackImportDialog::builder()
@@ -206,6 +127,7 @@ impl ModpackBrowsePage {
                         path,
                         cleanup_dir: dir,
                         icon_url,
+                        origin,
                     })
                     .forward(sender.input_sender(), ModpackBrowseMsg::Import);
                 self.import_dialog = Some(controller);
@@ -296,6 +218,7 @@ impl Component for ModpackBrowsePage {
             downloading: false,
             pending_temp_dir: None,
             pending_icon_url: None,
+            pending_origin: None,
         };
         let widgets = view_output!();
         ComponentParts { model, widgets }
@@ -335,16 +258,4 @@ impl Component for ModpackBrowsePage {
 
 impl Page for ModpackBrowsePage {
     type Args = (Rc<Shell>, adw::ApplicationWindow, PathBuf, Vec<String>);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::safe_modpack_file_name;
-
-    #[test]
-    fn downloaded_file_name_keeps_only_the_file_component() {
-        assert_eq!(safe_modpack_file_name("pack.mrpack"), "pack.mrpack");
-        assert_eq!(safe_modpack_file_name("../pack.zip"), "pack.zip");
-        assert_eq!(safe_modpack_file_name("  "), "modpack.mrpack");
-    }
 }

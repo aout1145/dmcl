@@ -35,15 +35,7 @@ pub fn install_modpack_task(
                 async move {
                     let items = download_items(&version.reference, &pack)?;
                     let handles = downloads.prepare(&ctx, ctx.step(), items).await?;
-                    let mut failure = None;
-                    for handle in handles {
-                        if let Err(err) = handle.wait().await {
-                            failure.get_or_insert(err);
-                        }
-                    }
-                    if let Some(err) = failure {
-                        return Err(err);
-                    }
+                    wait_downloads(handles).await?;
                     Ok(version.reference.clone())
                 }
             }),
@@ -61,8 +53,14 @@ pub fn install_modpack_task(
                     let roots = pack.overrides.roots.clone();
                     let dest = version.dir();
                     let override_dest = dest.clone();
-                    tokio::task::spawn_blocking(move || {
-                        archive::extract_overrides(&archive_path, &roots, &override_dest)
+                    let override_files = tokio::task::spawn_blocking(move || {
+                        archive::extract_overrides(
+                            &archive_path,
+                            &roots,
+                            &override_dest,
+                            None,
+                            None,
+                        )
                     })
                     .await
                     .context("提取整合包覆盖层任务崩溃")??;
@@ -71,7 +69,7 @@ pub fn install_modpack_task(
                             .await
                             .context("写入整合包图标失败")?;
                     }
-                    let metadata = metadata_of(&pack);
+                    let metadata = metadata_of(&pack, override_files);
                     write_metadata(&version.root, &version.name, &metadata).await
                 }
             }),
@@ -79,7 +77,20 @@ pub fn install_modpack_task(
     })
 }
 
-fn download_items(reference: &VersionRef, pack: &Modpack) -> Result<Vec<DownloadItem>> {
+pub(crate) async fn wait_downloads(handles: Vec<dmcl_task::DynamicHandle<()>>) -> Result<()> {
+    let mut failure = None;
+    for handle in handles {
+        if let Err(err) = handle.wait().await {
+            failure.get_or_insert(err);
+        }
+    }
+    match failure {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn download_items(reference: &VersionRef, pack: &Modpack) -> Result<Vec<DownloadItem>> {
     let dir = reference.dir();
     pack.files
         .iter()

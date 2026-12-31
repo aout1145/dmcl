@@ -15,7 +15,7 @@ use relm4::prelude::*;
 
 use dmcl_content::{Providers, effective_api_key};
 use dmcl_install::LoaderKind;
-use dmcl_modpack::{Modpack, resolve_local};
+use dmcl_modpack::{Modpack, ModpackOrigin, resolve_local};
 
 use crate::app::{ConfigRef, Shell, config_store};
 use crate::dialog_scroll_content;
@@ -36,6 +36,8 @@ pub(crate) struct ModpackImportInit {
     pub(crate) cleanup_dir: Option<PathBuf>,
     /// 在线整合包浏览页选中的项目图标地址；本地导入为 `None`。
     pub(crate) icon_url: Option<String>,
+    /// 在线整合包浏览页选中的平台项目与版本；本地导入为 `None`。
+    pub(crate) origin: Option<ModpackOrigin>,
 }
 
 /// 文件解析状态。
@@ -84,6 +86,7 @@ pub(crate) struct ModpackImportDialog {
     submitted: bool,
     cleanup_dir: Option<PathBuf>,
     icon_url: Option<String>,
+    origin: Option<ModpackOrigin>,
 }
 
 fn install_title(name: &str) -> String {
@@ -380,6 +383,7 @@ impl Component for ModpackImportDialog {
             path,
             cleanup_dir,
             icon_url,
+            origin,
         } = init;
         let config = config_store::store().config();
         let summary = InstanceSummary::builder()
@@ -412,6 +416,7 @@ impl Component for ModpackImportDialog {
             submitted: false,
             cleanup_dir,
             icon_url,
+            origin,
         };
         let widgets = view_output!();
         let parent = relm4::main_adw_application().active_window();
@@ -468,6 +473,7 @@ impl Component for ModpackImportDialog {
         }
         match result {
             Ok(mut pack) => {
+                pack.origin = self.origin.clone();
                 let icon = match icon {
                     Some(bytes) => {
                         pack.icon = Some(bytes.clone());

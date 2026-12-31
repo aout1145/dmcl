@@ -138,6 +138,7 @@ pub(crate) async fn resolve_manifest(
             roots: overrides_roots,
         },
         icon,
+        origin: None,
         skipped_files: manifest.skipped_files,
     })
 }

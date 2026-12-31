@@ -459,12 +459,7 @@ impl Component for ContentDetailDialog {
                                     #[watch]
                                     set_subtitle: &model.update_subtitle(),
                                     #[watch]
-                                    set_activatable: model.update_activatable(),
-                                    #[watch]
                                     set_sensitive: model.update_row_sensitive(),
-                                    connect_activated[sender] => move |_| {
-                                        sender.input(ContentDetailMsg::Upgrade);
-                                    },
                                     add_suffix = &adw::Spinner {
                                         set_valign: gtk::Align::Center,
                                         #[watch]

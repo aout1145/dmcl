@@ -53,6 +53,15 @@ pub struct Overrides {
     pub roots: Vec<String>,
 }
 
+/// 在线来源信息：平台项目、版本与项目页链接；本地导入没有这项信息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModpackOrigin {
+    pub project_id: String,
+    pub version_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_url: Option<String>,
+}
+
 /// 统一的整合包模型：所有格式解析与文件解析完成后都得到这个结构。
 #[derive(Debug, Clone)]
 pub struct Modpack {
@@ -66,6 +75,8 @@ pub struct Modpack {
     pub overrides: Overrides,
     /// 平台项目图标（图片字节）；无法识别或获取时为 `None`。
     pub icon: Option<Vec<u8>>,
+    /// 在线来源信息；由在线浏览导入的调用方填入，本地导入为 `None`。
+    pub origin: Option<ModpackOrigin>,
     /// 因 `env.client == "unsupported"` 跳过的文件数。
     pub skipped_files: usize,
 }
@@ -162,6 +173,7 @@ mod tests {
                 roots: Vec::new(),
             },
             icon: None,
+            origin: None,
             skipped_files: 0,
         }
     }

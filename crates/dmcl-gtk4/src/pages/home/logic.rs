@@ -512,6 +512,7 @@ impl HomePage {
                 path,
                 cleanup_dir: None,
                 icon_url: None,
+                origin: None,
             })
             .forward(sender.input_sender(), |out| match out {
                 ModpackImportOut::Submitted | ModpackImportOut::Closed => {
