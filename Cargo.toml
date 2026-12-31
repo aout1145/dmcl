@@ -53,7 +53,7 @@ redundant_clone = "warn"
 rc_mutex = "warn"
 
 [workspace.package]
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 rust-version = "1.96"
 license = "GPL-3.0-or-later"
@@ -61,26 +61,26 @@ authors = ["a_out_"]
 
 [workspace.dependencies]
 # workspace members
-dmcl-cache = { path = "crates/dmcl-cache", version = "0.0.3" }
-dmcl-task = { path = "crates/dmcl-task", version = "0.0.3" }
-dmcl-mcmeta = { path = "crates/dmcl-mcmeta", version = "0.0.3" }
-dmcl-mcpatch = { path = "crates/dmcl-mcpatch", version = "0.0.3" }
-dmcl-mirror = { path = "crates/dmcl-mirror", version = "0.0.3" }
-dmcl-download = { path = "crates/dmcl-download", version = "0.0.3" }
-dmcl-game = { path = "crates/dmcl-game", version = "0.0.3" }
-dmcl-install = { path = "crates/dmcl-install", version = "0.0.3" }
+dmcl-cache = { path = "crates/dmcl-cache", version = "0.0.4" }
+dmcl-task = { path = "crates/dmcl-task", version = "0.0.4" }
+dmcl-mcmeta = { path = "crates/dmcl-mcmeta", version = "0.0.4" }
+dmcl-mcpatch = { path = "crates/dmcl-mcpatch", version = "0.0.4" }
+dmcl-mirror = { path = "crates/dmcl-mirror", version = "0.0.4" }
+dmcl-download = { path = "crates/dmcl-download", version = "0.0.4" }
+dmcl-game = { path = "crates/dmcl-game", version = "0.0.4" }
+dmcl-install = { path = "crates/dmcl-install", version = "0.0.4" }
 # 版本不写死在这里：它是补丁资源的版本，由该 crate 自己管。
 dmcl-lwjgl2-ime-fix = { path = "crates/dmcl-lwjgl2-ime-fix" }
-dmcl-java = { path = "crates/dmcl-java", version = "0.0.3" }
-dmcl-account = { path = "crates/dmcl-account", version = "0.0.3" }
-dmcl-launch = { path = "crates/dmcl-launch", version = "0.0.3" }
-dmcl-crash-analysis = { path = "crates/dmcl-crash-analysis", version = "0.0.3" }
-dmcl-content = { path = "crates/dmcl-content", version = "0.0.3" }
-dmcl-modpack = { path = "crates/dmcl-modpack", version = "0.0.3" }
-dmcl-watch = { path = "crates/dmcl-watch", version = "0.0.3" }
-dmcl-config = { path = "crates/dmcl-config", version = "0.0.3" }
-dmcl-cli = { path = "crates/dmcl-cli", version = "0.0.3" }
-dmcl-gtk4 = { path = "crates/dmcl-gtk4", version = "0.0.3" }
+dmcl-java = { path = "crates/dmcl-java", version = "0.0.4" }
+dmcl-account = { path = "crates/dmcl-account", version = "0.0.4" }
+dmcl-launch = { path = "crates/dmcl-launch", version = "0.0.4" }
+dmcl-crash-analysis = { path = "crates/dmcl-crash-analysis", version = "0.0.4" }
+dmcl-content = { path = "crates/dmcl-content", version = "0.0.4" }
+dmcl-modpack = { path = "crates/dmcl-modpack", version = "0.0.4" }
+dmcl-watch = { path = "crates/dmcl-watch", version = "0.0.4" }
+dmcl-config = { path = "crates/dmcl-config", version = "0.0.4" }
+dmcl-cli = { path = "crates/dmcl-cli", version = "0.0.4" }
+dmcl-gtk4 = { path = "crates/dmcl-gtk4", version = "0.0.4" }
 
 # external
 tokio = { version = "1", features = ["full"] }
