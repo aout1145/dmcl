@@ -52,7 +52,7 @@ pub(crate) struct DirectoryPage {
     shell: Rc<Shell>,
     /// 页面级提示：只有首选项可见时才显示。
     page_toast: PageToast,
-    /// 每个根目录一行，末尾固定一行「添加目录」；由配置顺序决定先后。
+    /// 每个根目录一行；由配置顺序决定先后。
     roots: FactoryVecDeque<RootRow>,
     /// 当前打开的添加 / 编辑对话框；同一时间只允许一个。
     dialog: Option<Controller<RootDialog>>,
@@ -68,6 +68,16 @@ impl SimpleComponent for DirectoryPage {
         adw::PreferencesPage {
             #[local_ref]
             roots_group -> adw::PreferencesGroup {},
+
+            add = &adw::PreferencesGroup {
+                add = &adw::ButtonRow {
+                    set_title: "添加目录",
+                    set_start_icon_name: Some("list-add-symbolic"),
+                    connect_activated[sender] => move |_| {
+                        sender.input(DirectoryMsg::Add);
+                    },
+                },
+            },
         }
     }
 
@@ -85,7 +95,6 @@ impl SimpleComponent for DirectoryPage {
         let roots = FactoryVecDeque::builder().launch(group).forward(
             sender.input_sender(),
             |out| match out {
-                RootRowOut::Add => DirectoryMsg::Add,
                 RootRowOut::Edit(name) => DirectoryMsg::Edit(name),
                 RootRowOut::Remove(name) => DirectoryMsg::Remove(name),
                 RootRowOut::SetDefault(name) => DirectoryMsg::SetDefault(name),
@@ -158,7 +167,7 @@ impl SimpleComponent for DirectoryPage {
 }
 
 impl DirectoryPage {
-    /// 按共享配置重建行；配置顺序就是行的顺序，添加按钮始终留在最后。
+    /// 按共享配置重建行；配置顺序就是行的顺序。
     fn reload(&mut self) {
         let (roots, default) = {
             let config = self.config.read();
@@ -176,13 +185,12 @@ impl DirectoryPage {
         guard.clear();
         for (name, path) in roots {
             let is_default = name == default;
-            guard.push_back(RootRowInit::Root {
+            guard.push_back(RootRowInit {
                 name,
                 path,
                 is_default,
             });
         }
-        guard.push_back(RootRowInit::Add);
     }
 
     /// 打开添加 / 编辑对话框；同一时间只允许一个。
@@ -313,20 +321,16 @@ fn confirm_remove(name: &str, input: relm4::Sender<DirectoryMsg>) {
     dialog.present(parent.as_ref());
 }
 
-/// 一行根目录，或列表末尾固定的「添加目录」行。
-enum RootRowInit {
-    Root {
-        name: String,
-        path: PathBuf,
-        is_default: bool,
-    },
-    Add,
+/// 一行根目录的初始化参数。
+struct RootRowInit {
+    name: String,
+    path: PathBuf,
+    is_default: bool,
 }
 
 /// 根目录行发出的动作；直接带上名字，避免列表顺序变化后索引失效。
 #[derive(Debug)]
 pub(super) enum RootRowOut {
-    Add,
     Edit(String),
     Remove(String),
     SetDefault(String),
@@ -335,34 +339,22 @@ pub(super) enum RootRowOut {
 
 #[derive(Debug)]
 enum RootRowMsg {
-    Activated,
     Edit,
     Remove,
     SetDefault,
     Move(drag_list::DragMove),
 }
 
-/// 一个根目录行：名称、路径和是否默认；末尾的添加行复用同一个行组件。
+/// 一个根目录行：名称、路径和是否默认。
 struct RootRow {
-    name: Option<String>,
-    path: Option<PathBuf>,
+    name: String,
+    path: PathBuf,
     is_default: bool,
 }
 
 impl RootRow {
-    fn is_add(&self) -> bool {
-        self.name.is_none()
-    }
-
-    fn title(&self) -> &str {
-        self.name.as_deref().unwrap_or("添加目录")
-    }
-
     fn subtitle(&self) -> String {
-        self.path
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default()
+        self.path.display().to_string()
     }
 }
 
@@ -379,30 +371,16 @@ impl FactoryComponent for RootRow {
         adw::ActionRow {
             // 目录名和路径由用户输入，不能按 Pango 标记解析。
             set_use_markup: false,
-            #[watch]
-            set_title: self.title(),
+            set_title: &self.name,
             #[watch]
             set_subtitle: &self.subtitle(),
-            #[watch]
-            set_activatable: self.is_add(),
-
-            connect_activated[sender] => move |_| {
-                sender.input(RootRowMsg::Activated);
-            },
 
             #[name(drag_handle)]
             add_prefix = &gtk::Image {
-                #[watch]
-                set_icon_name: Some(if self.is_add() {
-                    "list-add-symbolic"
-                } else {
-                    "list-drag-handle-symbolic"
-                }),
+                set_icon_name: Some("list-drag-handle-symbolic"),
             },
 
             add_suffix = &gtk::Button {
-                #[watch]
-                set_visible: !self.is_add(),
                 #[watch]
                 set_icon_name: if self.is_default { "starred-symbolic" } else { "non-starred-symbolic" },
                 #[watch]
@@ -415,8 +393,6 @@ impl FactoryComponent for RootRow {
             },
 
             add_suffix = &gtk::Button {
-                #[watch]
-                set_visible: !self.is_add(),
                 set_icon_name: "document-edit-symbolic",
                 set_tooltip_text: Some("编辑"),
                 add_css_class: "flat",
@@ -427,8 +403,6 @@ impl FactoryComponent for RootRow {
             },
 
             add_suffix = &gtk::Button {
-                #[watch]
-                set_visible: !self.is_add(),
                 set_icon_name: "user-trash-symbolic",
                 set_tooltip_text: Some("删除"),
                 add_css_class: "flat",
@@ -442,21 +416,10 @@ impl FactoryComponent for RootRow {
     }
 
     fn init_model(init: Self::Init, _index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
-        match init {
-            RootRowInit::Root {
-                name,
-                path,
-                is_default,
-            } => Self {
-                name: Some(name),
-                path: Some(path),
-                is_default,
-            },
-            RootRowInit::Add => Self {
-                name: None,
-                path: None,
-                is_default: false,
-            },
+        Self {
+            name: init.name,
+            path: init.path,
+            is_default: init.is_default,
         }
     }
 
@@ -468,41 +431,28 @@ impl FactoryComponent for RootRow {
         sender: FactorySender<Self>,
     ) -> Self::Widgets {
         let widgets = view_output!();
-        if let Some(name) = &self.name {
-            let input = sender.input_sender().clone();
-            drag_list::attach(
-                root.upcast_ref(),
-                &widgets.drag_handle,
-                name.clone(),
-                move |mv| {
-                    let _ = input.send(RootRowMsg::Move(mv));
-                },
-            );
-        }
+        let input = sender.input_sender().clone();
+        drag_list::attach(
+            root.upcast_ref(),
+            &widgets.drag_handle,
+            self.name.clone(),
+            move |mv| {
+                let _ = input.send(RootRowMsg::Move(mv));
+            },
+        );
         widgets
     }
 
     fn update(&mut self, message: Self::Input, sender: FactorySender<Self>) {
         match message {
-            RootRowMsg::Activated => {
-                if self.is_add() {
-                    let _ = sender.output(RootRowOut::Add);
-                }
-            }
             RootRowMsg::Edit => {
-                if let Some(name) = &self.name {
-                    let _ = sender.output(RootRowOut::Edit(name.clone()));
-                }
+                let _ = sender.output(RootRowOut::Edit(self.name.clone()));
             }
             RootRowMsg::Remove => {
-                if let Some(name) = &self.name {
-                    let _ = sender.output(RootRowOut::Remove(name.clone()));
-                }
+                let _ = sender.output(RootRowOut::Remove(self.name.clone()));
             }
             RootRowMsg::SetDefault => {
-                if let Some(name) = &self.name {
-                    let _ = sender.output(RootRowOut::SetDefault(name.clone()));
-                }
+                let _ = sender.output(RootRowOut::SetDefault(self.name.clone()));
             }
             RootRowMsg::Move(mv) => {
                 let _ = sender.output(RootRowOut::Move(mv));

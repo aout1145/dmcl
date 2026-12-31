@@ -400,6 +400,14 @@ fn accounts_use_stable_record_ids_for_selection_and_update() {
             .is_err()
     );
     assert!(config.resolve_account_id("Alex").is_ok());
+    config.move_account(&microsoft_id, 0).unwrap();
+    assert_eq!(config.accounts[0].id(), microsoft_id);
+    assert_eq!(
+        config.launch.account.as_deref(),
+        Some(id.as_str()),
+        "拖动排序不改变默认账户"
+    );
+    assert!(config.move_account(&microsoft_id, 2).is_err());
     assert!(config.remove_account(&microsoft_id).is_ok());
     assert!(config.remove_account(&microsoft_id).is_err());
 }

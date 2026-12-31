@@ -389,6 +389,24 @@ impl Config {
         Ok(())
     }
 
+    /// 把账户移动到 `to`（移动后的下标）；默认账户与其他引用都按账户记录 id 保持。
+    pub fn move_account(&mut self, id: &str, to: usize) -> Result<()> {
+        let from = self
+            .accounts
+            .iter()
+            .position(|account| account.id() == id)
+            .ok_or_else(|| anyhow!("账户不存在：{id}"))?;
+        if to >= self.accounts.len() {
+            return Err(anyhow!("目标位置超出范围：{to}"));
+        }
+        if from == to {
+            return Ok(());
+        }
+        let account = self.accounts.remove(from);
+        self.accounts.insert(to, account);
+        Ok(())
+    }
+
     /// 删除账户；删掉的正好是默认账户时把 `launch.account` 清空。
     pub fn remove_account(&mut self, id: &str) -> Result<()> {
         let Some(index) = self.accounts.iter().position(|account| account.id() == id) else {

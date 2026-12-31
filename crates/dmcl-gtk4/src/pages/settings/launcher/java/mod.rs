@@ -135,17 +135,6 @@ impl Component for JavaPage {
 
                 add = &adw::ButtonRow {
                     #[watch]
-                    set_title: model.search_title(),
-                    #[watch]
-                    set_sensitive: model.can_search(),
-                    set_start_icon_name: Some("system-search-symbolic"),
-                    connect_activated[sender] => move |_| {
-                        sender.input(JavaMsg::Search);
-                    },
-                },
-
-                add = &adw::ButtonRow {
-                    #[watch]
                     set_visible: model.has_invalid(),
                     #[watch]
                     set_sensitive: model.can_remove_invalid(),
@@ -160,6 +149,17 @@ impl Component for JavaPage {
             },
 
             add = &adw::PreferencesGroup {
+                add = &adw::ButtonRow {
+                    #[watch]
+                    set_title: model.search_title(),
+                    #[watch]
+                    set_sensitive: model.can_search(),
+                    set_start_icon_name: Some("system-search-symbolic"),
+                    connect_activated[sender] => move |_| {
+                        sender.input(JavaMsg::Search);
+                    },
+                },
+
                 add = &adw::ButtonRow {
                     set_title: "手动添加 Java",
                     set_start_icon_name: Some("list-add-symbolic"),

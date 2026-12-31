@@ -12,7 +12,7 @@ use relm4::adw::prelude::*;
 use relm4::prelude::*;
 
 use crate::app::{ConfigRef, PageToast, Shell, config_store};
-use crate::pages::settings::common::account_username;
+use crate::pages::settings::common::{account_username, drag_list};
 use crate::widgets::account_login::{LoginMsg, LoginPurpose, MicrosoftLogin};
 use dmcl_config::{AccountConfig, Config, KeyringTokenStore};
 
@@ -38,6 +38,8 @@ pub(crate) enum AccountMsg {
     SetDefault(String),
     /// 强制刷新某个微软账户的会话与档案信息。
     RefreshAccount(String),
+    /// 拖动排序。
+    MoveAccount(drag_list::DragMove),
     /// 请求删除某个账户（先弹确认框）。
     Remove(String),
     /// 确认框里点了删除。
@@ -75,7 +77,7 @@ pub(crate) struct AccountPage {
     shell: Rc<Shell>,
     /// 页面级提示：只有首选项可见时才显示。
     page_toast: PageToast,
-    /// 每个账户一行，末尾固定一行添加账户操作行。
+    /// 每个账户一行；由配置顺序决定先后。
     accounts: FactoryVecDeque<AccountRow>,
     /// 微软设备代码登录窗口与后台任务。
     login: MicrosoftLogin,
@@ -96,6 +98,26 @@ impl Component for AccountPage {
         adw::PreferencesPage {
             #[local_ref]
             accounts_group -> adw::PreferencesGroup {},
+
+            add = &adw::PreferencesGroup {
+                add = &adw::ButtonRow {
+                    set_title: "添加离线账户",
+                    set_start_icon_name: Some("contact-new-symbolic"),
+                    connect_activated[sender] => move |_| {
+                        sender.input(AccountMsg::AddOffline);
+                    },
+                },
+
+                add = &adw::ButtonRow {
+                    set_title: "登录微软账户",
+                    set_start_icon_name: Some("web-browser-symbolic"),
+                    #[watch]
+                    set_sensitive: !model.login_active(),
+                    connect_activated[sender] => move |_| {
+                        sender.input(AccountMsg::LoginMicrosoft);
+                    },
+                },
+            },
         }
     }
 
@@ -114,11 +136,10 @@ impl Component for AccountPage {
         let accounts = FactoryVecDeque::builder().launch(group).forward(
             sender.input_sender(),
             |out| match out {
-                AccountRowOut::AddOffline => AccountMsg::AddOffline,
-                AccountRowOut::LoginMicrosoft => AccountMsg::LoginMicrosoft,
                 AccountRowOut::SetDefault(key) => AccountMsg::SetDefault(key),
                 AccountRowOut::Refresh(key) => AccountMsg::RefreshAccount(key),
                 AccountRowOut::Remove(key) => AccountMsg::Remove(key),
+                AccountRowOut::Move(mv) => AccountMsg::MoveAccount(mv),
             },
         );
 
@@ -149,6 +170,7 @@ impl Component for AccountPage {
             AccountMsg::DialogClosed => self.dialog = None,
             AccountMsg::LoginMicrosoft => self.start_microsoft_login(LoginPurpose::Add, &sender),
             AccountMsg::Login(message) => self.handle_login(*message, &sender),
+            AccountMsg::MoveAccount(mv) => self.move_account(mv),
             AccountMsg::SetDefault(key) => {
                 {
                     let config = self.config.read();
@@ -221,7 +243,7 @@ impl Component for AccountPage {
 }
 
 impl AccountPage {
-    /// 按共享配置重建行；操作行固定在最后。
+    /// 按共享配置重建行。
     fn reload(&mut self) {
         let (accounts, default): (Vec<AccountConfig>, Option<String>) = {
             let config = self.config.read();
@@ -234,7 +256,7 @@ impl AccountPage {
                 let uuid = account.id().to_string();
                 let is_default = default.as_deref() == Some(uuid.as_str());
                 let refreshing = self.refreshing.contains(&uuid);
-                AccountRowInit::Account {
+                AccountRowInit {
                     key: uuid,
                     account,
                     is_default,
@@ -242,14 +264,47 @@ impl AccountPage {
                 }
             })
             .collect();
-        let login_active = self.login.is_active();
 
         let mut guard = self.accounts.guard();
         guard.clear();
         for row in rows {
             guard.push_back(row);
         }
-        guard.push_back(AccountRowInit::Actions { login_active });
+    }
+
+    /// 按拖动落点把源账户放到目标账户前或后。
+    fn move_account(&mut self, mv: drag_list::DragMove) {
+        let drag_list::DragMove {
+            from,
+            target,
+            after,
+        } = mv;
+        if from == target {
+            return;
+        }
+
+        let (from_index, target_index) = {
+            let config = self.config.read();
+            let Some(from_index) = config.accounts.iter().position(|a| a.id() == from) else {
+                return;
+            };
+            let Some(target_index) = config.accounts.iter().position(|a| a.id() == target) else {
+                return;
+            };
+            (from_index, target_index)
+        };
+
+        let to = drag_list::moved_index(from_index, target_index, after);
+        if to == from_index {
+            return;
+        }
+
+        self.update_config(|config| config.move_account(&from, to));
+        self.reload();
+    }
+
+    fn login_active(&self) -> bool {
+        self.login.is_active()
     }
 
     fn open_offline_dialog(&mut self, sender: &ComponentSender<Self>) {
@@ -292,7 +347,6 @@ impl AccountPage {
         if self.login.is_active() {
             return;
         }
-        self.set_login_active(true);
         self.login.start(
             &self.shell,
             purpose,
@@ -308,16 +362,13 @@ impl AccountPage {
                 let Some((purpose, result)) = self.login.finish(generation, result) else {
                     return;
                 };
-                self.set_login_active(false);
                 match result {
                     Ok(login) => self.save_microsoft_login(login, purpose, sender),
                     Err(err) => self.toast(&format!("Microsoft 登录失败：{err}")),
                 }
             }
             LoginMsg::Closed { generation } => {
-                if self.login.closed(generation) {
-                    self.set_login_active(false);
-                }
+                self.login.closed(generation);
             }
         }
     }
@@ -452,22 +503,11 @@ impl AccountPage {
     fn set_row_refreshing(&mut self, key: &str, refreshing: bool) {
         let index = {
             let guard = self.accounts.guard();
-            guard.iter().position(|row| row.key() == Some(key))
+            guard.iter().position(|row| row.key() == key)
         };
         if let Some(index) = index {
             self.accounts
                 .send(index, AccountRowMsg::SetRefreshing(refreshing));
-        }
-    }
-
-    fn set_login_active(&mut self, active: bool) {
-        let index = {
-            let guard = self.accounts.guard();
-            guard.iter().position(AccountRow::is_actions)
-        };
-        if let Some(index) = index {
-            self.accounts
-                .send(index, AccountRowMsg::SetLoginActive(active));
         }
     }
 }
