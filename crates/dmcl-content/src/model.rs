@@ -20,27 +20,40 @@ impl ProviderId {
 }
 
 /// 内容类型。
+///
+/// 模组、资源包与光影是实例内容目录里的内容；整合包只用于在线浏览与选择，不是实例内容
+/// 目录类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ContentType {
     Mod,
     ResourcePack,
     ShaderPack,
+    Modpack,
 }
 
 impl ContentType {
     /// 游戏目录下的子目录名。
+    ///
+    /// 整合包不是实例内容类型，没有内容目录；对 `Modpack` 调用会 panic。
     pub fn dir(self) -> &'static str {
         match self {
             Self::Mod => "mods",
             Self::ResourcePack => "resourcepacks",
             Self::ShaderPack => "shaderpacks",
+            Self::Modpack => panic!("整合包不是实例内容类型，没有内容目录"),
         }
+    }
+
+    /// 是否按加载器筛选并参与兼容性判断：模组与整合包使用加载器，资源包与光影不使用。
+    pub fn uses_loader(self) -> bool {
+        matches!(self, Self::Mod | Self::Modpack)
     }
 
     /// 内容目录里某个顶层条目名是否可能是该类内容；本地扫描与目录监听共用。
     ///
     /// 模组只认 `.jar`（可带 `.disabled` 后缀），资源包与光影既可能是 zip 文件也可能是
-    /// 未打包目录，无法只按名字区分，因此只排除隐藏条目和下载临时文件。
+    /// 未打包目录，无法只按名字区分，因此只排除隐藏条目和下载临时文件。整合包不在实例
+    /// 内容目录里，对 `Modpack` 调用会 panic。
     pub fn matches_entry_name(self, name: &str) -> bool {
         match self {
             Self::Mod => {
@@ -53,6 +66,7 @@ impl ContentType {
             Self::ResourcePack | Self::ShaderPack => {
                 !name.starts_with('.') && !name.ends_with(".part") && !name.ends_with(".tmp")
             }
+            Self::Modpack => panic!("整合包不是实例内容类型，没有内容目录条目"),
         }
     }
 }

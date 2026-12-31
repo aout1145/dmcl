@@ -518,6 +518,7 @@ fn project_type(kind: ContentType) -> &'static str {
         ContentType::Mod => "mod",
         ContentType::ResourcePack => "resourcepack",
         ContentType::ShaderPack => "shader",
+        ContentType::Modpack => "modpack",
     }
 }
 
@@ -526,6 +527,7 @@ fn content_type(value: &str) -> Option<ContentType> {
         "mod" => Some(ContentType::Mod),
         "resourcepack" => Some(ContentType::ResourcePack),
         "shader" => Some(ContentType::ShaderPack),
+        "modpack" => Some(ContentType::Modpack),
         _ => None,
     }
 }
@@ -572,6 +574,15 @@ fn category_name(id: &str) -> Option<&'static str> {
         "transportation" => "交通",
         "utility" => "实用",
         "worldgen" => "世界生成",
+        // 整合包类别（冒险 / 战斗 / 魔法 / 优化 / 科技等与模组共用）
+        "challenging" => "挑战",
+        "exploration" => "探索",
+        "extra-large" => "超大型",
+        "hardcore" => "硬核",
+        "lightweight" => "轻量",
+        "multiplayer" => "多人",
+        "quests" => "任务",
+        "skyblock" => "空岛",
         // 资源包类别（分辨率保留原样）
         "128x" => "128x",
         "16x" => "16x",
@@ -1022,10 +1033,14 @@ mod tests {
             Some(ContentType::ResourcePack)
         );
         assert_eq!(content_type("shader"), Some(ContentType::ShaderPack));
-        assert_eq!(content_type("modpack"), None);
+        assert_eq!(content_type("modpack"), Some(ContentType::Modpack));
         assert_eq!(
             page_url(ContentType::Mod, "sodium"),
             "https://modrinth.com/mod/sodium"
+        );
+        assert_eq!(
+            page_url(ContentType::Modpack, "fabulously-optimized"),
+            "https://modrinth.com/modpack/fabulously-optimized"
         );
     }
 }

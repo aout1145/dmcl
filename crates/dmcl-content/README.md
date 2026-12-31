@@ -44,6 +44,9 @@ src/
   注册 Modrinth，并在有可用 CurseForge key 时注册 CurseForge；`Providers::ids()` 返回已注册
   来源（按注册顺序）。按 `ProviderId` 的查询方法在未注册时返回错误，`version_page_url`
   返回 `None`，`identify` 忽略未注册或不关注的来源。
+- 内容类型 `ContentType` 含模组、资源包、光影包与整合包；整合包只用于在线浏览与选择，不是
+  实例内容目录类型，本地内容扫描会拒绝它。Modrinth 用 `project_type=modpack`、CurseForge 用
+  `classId=4471` 检索整合包；模组与整合包按加载器筛选和判断兼容性。
 - 平台项目页链接、版本详情页链接（`Providers::version_page_url`）、内容类型映射、分页和
   排序都由实现自己处理。`Providers::options(provider, kind)` 一次返回 `ProviderOptions`
   （类别、加载器、排序项，各自带 id 与中文展示名）；排序项第一项是该平台的默认排序，
@@ -63,8 +66,10 @@ src/
 - 本地扫描通过 `LocalContent::scan(content_dir, kind)` 直接传入已解析好的内容目录（如
   `.../mods`）；游戏目录由调用方用 `ContentType::dir()` 拼接。`ContentType::matches_entry_name`
   统一判断内容目录里的顶层条目名是否可能是该类内容，`LocalContent::disabled()` 供界面标记
-  停用状态。本地解析只读展示字段（名字、版本、描述、图标、加载器），不解析依赖、冲突、
-  作者或许可证。本地元数据里的加载器用 `Loader` 枚举；在线模型的加载器用
+  停用状态。`ContentType::uses_loader()` 区分需要加载器筛选与兼容性判断的类型（模组、整合包）。
+  整合包没有内容目录，对 `ContentType::dir()` 与 `ContentType::matches_entry_name()` 调用会
+  panic。本地解析只读展示字段（名字、版本、描述、图标、加载器），不解析依赖、冲突、作者或
+  许可证。本地元数据里的加载器用 `Loader` 枚举；在线模型的加载器用
   `LoaderTag { id, name }`，id 保留平台原始值（如 `fabric` / `neoforge` 或未知新加载器），
   name 为友好展示名、未知 id 回退原文。类别同样用 `Category { id, name }`：Modrinth 与
   CurseForge 都在各自实现里把类别名映射成中文，未收录的类别回退为平台原文。

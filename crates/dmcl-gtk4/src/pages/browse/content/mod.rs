@@ -52,7 +52,7 @@ pub(crate) struct ContentBrowserInit {
     pub(crate) kind: ContentType,
     /// 初始检索条件；同时作为版本推荐与详情兼容性判断的默认值。
     pub(crate) game_version: Option<String>,
-    /// 初始加载器检索条件；只有模组检索使用。
+    /// 初始加载器检索条件；模组与整合包检索使用。
     pub(crate) loader: Option<dmcl_content::Loader>,
     pub(crate) source: Source,
     pub(crate) providers: Arc<Providers>,
@@ -127,16 +127,17 @@ pub(crate) fn content_icon_name(kind: ContentType) -> &'static str {
         ContentType::Mod => "application-x-addon-symbolic",
         ContentType::ResourcePack => "image-x-generic-symbolic",
         ContentType::ShaderPack => "applications-graphics-symbolic",
+        ContentType::Modpack => "package-x-generic-symbolic",
     }
 }
 
-/// 游戏版本或（模组）加载器选了「全部」时，没有可用的兼容条件，不展示推荐区。
+/// 游戏版本或（模组 / 整合包）加载器选了「全部」时，没有可用的兼容条件，不展示推荐区。
 pub(super) fn allows_recommendations(
     kind: ContentType,
     game_version: Option<&str>,
     loader: Option<&str>,
 ) -> bool {
-    game_version.is_some() && (kind != ContentType::Mod || loader.is_some())
+    game_version.is_some() && (!kind.uses_loader() || loader.is_some())
 }
 
 impl ContentBrowser {
@@ -277,7 +278,7 @@ impl Component for ContentBrowser {
                                     set_spacing: 10,
                                     set_hexpand: true,
                                     #[watch]
-                                    set_visible: model.kind == ContentType::Mod,
+                                    set_visible: model.kind.uses_loader(),
 
                                     gtk::Label {
                                         set_label: "加载器",
@@ -516,13 +517,13 @@ impl Component for ContentBrowser {
             game_version_options.push(Some(version.clone()));
         }
 
-        let default_loader_tag = if kind == ContentType::Mod {
+        let default_loader_tag = if kind.uses_loader() {
             loader.map(LoaderTag::from)
         } else {
             None
         };
         let loader = default_loader_tag.as_ref().map(|tag| tag.id.clone());
-        let loader_options = if kind == ContentType::Mod {
+        let loader_options = if kind.uses_loader() {
             let mut options = vec![None];
             if let Some(tag) = default_loader_tag {
                 options.push(Some(tag));

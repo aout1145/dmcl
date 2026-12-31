@@ -422,11 +422,13 @@ impl Provider for CurseForge {
 
     async fn options(&self, kind: ContentType) -> Result<ProviderOptions> {
         let categories = self.fetch_categories(kind).await?;
-        let loaders = if kind == ContentType::Mod {
-            ["forge", "fabric", "quilt", "neoforge", "liteloader"]
-                .into_iter()
-                .map(loader_tag)
-                .collect()
+        let loaders = if kind.uses_loader() {
+            let ids: &[&str] = if kind == ContentType::Modpack {
+                &["forge", "fabric", "quilt", "neoforge"]
+            } else {
+                &["forge", "fabric", "quilt", "neoforge", "liteloader"]
+            };
+            ids.iter().map(|id| loader_tag(id)).collect()
         } else {
             Vec::new()
         };
@@ -713,6 +715,21 @@ fn category_display_name(name: &str) -> Option<&'static str> {
         "decoration" => "装饰",
         "traditional" => "传统",
         "minimalistic" => "极简",
+        // 整合包类别（冒险与角色扮演 / 魔法 / 优化 / 空岛 / 科技等与模组共用）
+        "adventure" => "冒险",
+        "challenging" => "挑战",
+        "combat" => "战斗",
+        "exploration" => "探索",
+        "extra large" => "超大型",
+        "hardcore" => "硬核",
+        "kitchen sink" => "综合",
+        "lightweight" => "轻量",
+        "map based" => "地图",
+        "mini game" => "小游戏",
+        "multiplayer" => "多人",
+        "quests" => "任务",
+        "sci-fi" => "科幻",
+        "vanilla+" => "原版增强",
         _ => return None,
     })
 }
@@ -722,6 +739,7 @@ fn class_id(kind: ContentType) -> u32 {
         ContentType::Mod => 6,
         ContentType::ResourcePack => 12,
         ContentType::ShaderPack => 6552,
+        ContentType::Modpack => MODPACK_CLASS_ID,
     }
 }
 
@@ -730,6 +748,7 @@ fn content_type(class_id: u32) -> Option<ContentType> {
         6 => Some(ContentType::Mod),
         12 => Some(ContentType::ResourcePack),
         6552 => Some(ContentType::ShaderPack),
+        MODPACK_CLASS_ID => Some(ContentType::Modpack),
         _ => None,
     }
 }
@@ -744,6 +763,7 @@ fn page_url(kind: ContentType, slug: &str) -> String {
         ContentType::Mod => "mc-mods",
         ContentType::ResourcePack => "texture-packs",
         ContentType::ShaderPack => "shaders",
+        ContentType::Modpack => "modpacks",
     };
     format!("https://www.curseforge.com/minecraft/{section}/{slug}")
 }
@@ -1304,10 +1324,12 @@ mod tests {
             ContentType::Mod,
             ContentType::ResourcePack,
             ContentType::ShaderPack,
+            ContentType::Modpack,
         ] {
             assert_eq!(content_type(class_id(kind)), Some(kind));
         }
-        assert_eq!(content_type(4471), None);
+        assert_eq!(content_type(4471), Some(ContentType::Modpack));
+        assert_eq!(content_type(9999), None);
     }
     #[test]
     fn murmur2_matches_the_reference_implementation() {

@@ -36,6 +36,7 @@ impl LocalContent {
             ContentType::ResourcePack | ContentType::ShaderPack => {
                 packs::scan(content_dir, kind).await
             }
+            ContentType::Modpack => anyhow::bail!("整合包不是实例内容类型"),
         }
     }
 
@@ -87,6 +88,7 @@ pub(crate) async fn list_content_hashes(
             .await
             .context("计算内容文件摘要任务崩溃")
         }
+        ContentType::Modpack => anyhow::bail!("整合包不是实例内容类型"),
     }
 }
 

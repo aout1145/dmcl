@@ -118,7 +118,7 @@ impl ContentBrowser {
         let Some(summary) = self.results.get(index).cloned() else {
             return;
         };
-        let loader = if self.kind == ContentType::Mod {
+        let loader = if self.kind.uses_loader() {
             self.loader.clone()
         } else {
             None
@@ -151,7 +151,7 @@ impl ContentBrowser {
         self.categories = vec![None];
         self.sort_options = Vec::new();
         self.sort = String::new();
-        if self.kind == ContentType::Mod {
+        if self.kind.uses_loader() {
             let current = self.loader.as_ref().map(|id| {
                 self.loader_options
                     .iter()
@@ -228,7 +228,7 @@ impl ContentBrowser {
         {
             self.category = None;
         }
-        if self.kind == ContentType::Mod {
+        if self.kind.uses_loader() {
             let mut loaders: Vec<Option<LoaderTag>> = vec![None];
             for loader in options.loaders {
                 if !loaders
@@ -493,7 +493,7 @@ impl ContentBrowser {
             text: self.text.trim().to_string(),
             kind: self.kind,
             game_version: self.game_version.clone(),
-            loader: if self.kind == ContentType::Mod {
+            loader: if self.kind.uses_loader() {
                 self.loader.clone()
             } else {
                 None
@@ -615,7 +615,7 @@ pub(super) fn loader_label(loader: Option<&LoaderTag>) -> String {
 
 fn ordered_loaders(summary: &ProjectSummary, kind: ContentType) -> Vec<&LoaderTag> {
     let mainstream: &[&str] = match kind {
-        ContentType::Mod => &["fabric", "forge", "neoforge"],
+        ContentType::Mod | ContentType::Modpack => &["fabric", "forge", "neoforge"],
         ContentType::ShaderPack => &["iris", "optifine"],
         ContentType::ResourcePack => &[],
     };

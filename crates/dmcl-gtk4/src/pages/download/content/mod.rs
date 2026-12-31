@@ -98,6 +98,7 @@ pub(crate) fn content_install_label(kind: ContentType) -> &'static str {
         ContentType::Mod => "安装模组",
         ContentType::ResourcePack => "安装资源包",
         ContentType::ShaderPack => "安装光影包",
+        ContentType::Modpack => panic!("整合包不是实例内容类型，没有安装标签"),
     }
 }
 
@@ -117,6 +118,7 @@ pub(crate) fn content_kind_label(kind: ContentType) -> &'static str {
         ContentType::Mod => "模组",
         ContentType::ResourcePack => "资源包",
         ContentType::ShaderPack => "光影包",
+        ContentType::Modpack => panic!("整合包不是实例内容类型，没有内容标签"),
     }
 }
 
