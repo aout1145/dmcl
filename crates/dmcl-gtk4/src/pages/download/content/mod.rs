@@ -10,7 +10,9 @@ mod install;
 mod page;
 mod watch;
 
-pub(crate) use apply::{change_task_name, download_items_for_plan, download_plan_task};
+pub(crate) use apply::{
+    change_task_name, download_item_for_version, download_items_for_plan, download_plan_task,
+};
 pub(crate) use watch::event_changes_content;
 
 use std::path::PathBuf;

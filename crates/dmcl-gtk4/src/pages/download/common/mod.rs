@@ -4,6 +4,7 @@
 
 pub(crate) mod instance_summary;
 pub(crate) mod loader_select;
+pub(crate) mod post_install;
 pub(crate) mod version_select;
 
 /// 组件的公共样式：版本列表里的选中行高亮。

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
-use dmcl_content::{ApplyPlan, ChangeSession, ContentType, ProjectVersion, ProviderId};
+use dmcl_content::{ApplyPlan, ChangeSession, ContentType, ProviderId, VersionSummary};
 use dmcl_download::{Checksum, DownloadItem};
 use dmcl_game::{GameFilesOptions, InstanceLock, VersionRef, lock_instance_task};
 use dmcl_mirror::Source;
@@ -63,7 +63,7 @@ pub(crate) fn download_items_for_plan(
             .filter(|name| !name.trim().is_empty())
             .unwrap_or(node.slug.as_str());
         out.push(download_item_for_version(
-            &node.version,
+            &node.version.summary,
             name,
             save_to.clone(),
             source,
@@ -73,9 +73,9 @@ pub(crate) fn download_items_for_plan(
     Ok(out)
 }
 
-/// 把单个完整版本转成下载层条目，目标路径由调用方决定。
+/// 把单个版本转成下载层条目，目标路径由调用方决定。
 pub(crate) fn download_item_for_version(
-    version: &ProjectVersion,
+    version: &VersionSummary,
     project_name: &str,
     save_to: PathBuf,
     source: &Source,
@@ -94,12 +94,12 @@ pub(crate) fn download_item_for_version(
         .map(Checksum::sha512)
         .or_else(|| file.sha1.as_deref().map(Checksum::sha1));
     let size = (file.size > 0).then_some(file.size);
-    let version_label = version.summary.label(&file.filename);
+    let version_label = version.label(&file.filename);
     let mut download = DownloadItem::from_source(url, save_to, source)
         .with_checksum(checksum)
         .with_size(size)
         .named(format!("{project_name} {version_label}"));
-    if version.summary.project.provider == ProviderId::CurseForge
+    if version.project.provider == ProviderId::CurseForge
         && let Some(api_key) = curseforge_api_key
     {
         download = download.with_header("x-api-key", api_key)?;
@@ -268,7 +268,8 @@ mod tests {
         });
         let dir = std::env::temp_dir().join("content-download-test");
         let item =
-            download_item_for_version(&full, "Example", dir.join("a.jar"), &source, None).unwrap();
+            download_item_for_version(&full.summary, "Example", dir.join("a.jar"), &source, None)
+                .unwrap();
         assert_eq!(item.save_to, dir.join("a.jar"));
         assert!(item.checksum.is_some());
         assert!(item.headers.is_empty());
@@ -276,7 +277,7 @@ mod tests {
         let mut curseforge = full.clone();
         curseforge.summary.project = ProjectRef::new(ProviderId::CurseForge, "7");
         let item = download_item_for_version(
-            &curseforge,
+            &curseforge.summary,
             "Example",
             dir.join("a.jar"),
             &source,
@@ -285,8 +286,14 @@ mod tests {
         .unwrap();
         assert_eq!(item.headers.get("x-api-key").unwrap(), "secret-key");
         assert!(
-            download_item_for_version(&curseforge, "Example", dir.join("a.jar"), &source, None)
-                .is_ok()
+            download_item_for_version(
+                &curseforge.summary,
+                "Example",
+                dir.join("a.jar"),
+                &source,
+                None
+            )
+            .is_ok()
         );
     }
 }

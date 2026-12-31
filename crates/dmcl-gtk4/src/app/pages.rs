@@ -13,7 +13,7 @@ use crate::pages::download::content::{
     ContentDownloadArgs, ContentDownloadPage, ContentMsg as ContentDownloadMsg,
 };
 use crate::pages::download::custom::CustomPage;
-use crate::pages::download::modpack::ModpackPage;
+use crate::pages::download::modpack::ModpackBrowsePage;
 use crate::pages::home::{HomeMsg, HomePage};
 use crate::pages::settings::{InstanceOut, InstancePage};
 
@@ -69,12 +69,12 @@ impl AppModel {
         self.bind_tab(id, &page);
     }
 
-    /// 安装整合包页绑定到发出请求的主页 root，并带上主页已有分类与已选整合包文件。
-    pub(super) fn open_modpack(
+    /// 在线整合包浏览页绑定到发出请求的主页 root，并带上主页已有分类。
+    pub(super) fn open_modpack_browse(
         &mut self,
         root_name: &str,
         categories: Vec<String>,
-        path: PathBuf,
+        window: adw::ApplicationWindow,
         sender: &ComponentSender<Self>,
     ) {
         let root_path = match self.config.read().minecraft.root_path(root_name) {
@@ -89,7 +89,7 @@ impl AppModel {
         let shell = self.shell.clone();
         let page = self
             .page_host
-            .open_page::<ModpackPage>(tab, (shell, root_path, categories, path));
+            .open_page::<ModpackBrowsePage>(tab, (shell, window, root_path, categories));
         self.bind_tab(id, &page);
     }
 

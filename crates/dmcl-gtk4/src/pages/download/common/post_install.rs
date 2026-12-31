@@ -1,8 +1,8 @@
-//! 安装成功后的收尾工作：写实例分类与自定义图标。
+//! 安装成功后的收尾工作：写实例分类、自定义图标与清理临时归档。
 //!
-//! 安装页在点击「安装」后立即关闭，收尾工作必须脱离页面生命周期继续执行。这里用一个
-//! 独立组件承载 `CommandOutput`：启动后把 `ComponentStream` 交给主上下文的本地任务，
-//! 收尾组件输出完成信号后随输出流一起销毁，不依赖页面或手写 channel。
+//! 新建实例页与整合包导入对话框在提交安装后立即关闭，收尾工作必须脱离页面生命周期继续
+//! 执行。这里用一个独立组件承载 `CommandOutput`：启动后把 `ComponentStream` 交给主上下文
+//! 的本地任务，收尾组件输出完成信号后随输出流一起销毁，不依赖页面或手写 channel。
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -25,6 +25,8 @@ pub(crate) struct PostInstallInit {
     pub(crate) name: String,
     pub(crate) category: String,
     pub(crate) icon: Option<PathBuf>,
+    /// 在线下载的临时整合包目录；安装任务结束后清理。
+    pub(crate) cleanup_dir: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -50,6 +52,7 @@ struct PostInstall {
     name: String,
     category: String,
     icon: Option<PathBuf>,
+    cleanup_dir: Option<PathBuf>,
     handle: Option<TaskHandle<InstallOutcome>>,
 }
 
@@ -76,6 +79,7 @@ impl Component for PostInstall {
             name,
             category,
             icon,
+            cleanup_dir,
         } = init;
         let model = PostInstall {
             shell,
@@ -83,6 +87,7 @@ impl Component for PostInstall {
             name,
             category,
             icon,
+            cleanup_dir,
             handle: Some(handle),
         };
         let widgets = view_output!();
@@ -96,9 +101,14 @@ impl Component for PostInstall {
         let root_path = self.root_path.clone();
         let name = self.name.clone();
         let category = self.category.clone();
+        let cleanup_dir = self.cleanup_dir.take();
         sender.oneshot_command(async move {
+            let result = handle.finished().await;
+            if let Some(dir) = cleanup_dir {
+                let _ = tokio::fs::remove_dir_all(dir).await;
+            }
             // 安装是版本级原子的：失败 / 取消会回滚整个版本目录，分类和图标也不留下。
-            if handle.finished().await.is_err() {
+            if result.is_err() {
                 return PostInstallCmd::Aborted;
             }
             let category_error = if category.is_empty() {

@@ -10,7 +10,6 @@
 mod.rs          页面组件、状态、init / update 与安装流程
 message.rs      CustomMsg
 versions.rs     Minecraft 版本清单的取数器与 VersionItem 适配
-post_install.rs 安装成功后的分类 / 自定义图标收尾组件
 ```
 
 ## 装配
@@ -46,4 +45,4 @@ post_install.rs 安装成功后的分类 / 自定义图标收尾组件
   收尾由独立的 `PostInstall` 组件经 `CommandOutput` 完成，它通过输出流持有自己的运行时，
   因此能在安装页关闭后继续执行并自动结束。分类非空时写进该实例的 `dmcl.json`，自定义
   图片转成 `versions/<名称>/logo.png`；自动图标不落盘。失败 / 取消时安装链已回滚，分类和
-  图标都不写。
+  图标都不写。在线整合包导入传入的临时归档目录也在安装任务结束后由 `PostInstall` 清理。

@@ -142,7 +142,7 @@ pub(super) fn allows_recommendations(
 
 impl ContentBrowser {
     fn close_detail_dialog(&mut self) {
-        if let Some(dialog) = self.detail_dialog.take() {
+        if let Some(dialog) = &self.detail_dialog {
             dialog.widget().close();
         }
     }

@@ -28,6 +28,7 @@ use relm4::prelude::*;
 
 use crate::app::page_host::TabTitle;
 use crate::app::{ConfigRef, PageToast, Shell, config_store};
+use crate::pages::download::modpack::ModpackImportDialog;
 use crate::widgets::account_login::MicrosoftLogin;
 use crate::widgets::instance_icon::InstanceIcon;
 use dmcl_config::{ConfigError, LaunchConfig};
@@ -93,6 +94,8 @@ pub(crate) struct HomePage {
     relogin_generation: u64,
     /// 创建实例对话框；同一时间只允许一个。
     create_dialog: Option<Controller<CreateInstanceDialog>>,
+    /// 本地导入整合包对话框；同一时间只允许一个。
+    modpack_dialog: Option<Controller<ModpackImportDialog>>,
     /// 实例配置警告对话框；多个警告按队列依次展示。
     warning_dialog: Option<Controller<InstanceWarningDialog>>,
     pending_warnings: VecDeque<PendingWarning>,
@@ -266,6 +269,7 @@ impl Component for HomePage {
             pending_relogin: None,
             relogin_generation: 0,
             create_dialog: None,
+            modpack_dialog: None,
             warning_dialog: None,
             pending_warnings: VecDeque::new(),
             crash_dialog: None,
@@ -300,11 +304,13 @@ impl Component for HomePage {
                 let categories = self.category_names();
                 let _ = sender.output(HomeOut::CreateCustom { categories });
             }
-            HomeMsg::CreateModpack => self.pick_modpack(&sender),
-            HomeMsg::ModpackPicked(path) => {
+            HomeMsg::ImportModpack => self.pick_modpack(&sender),
+            HomeMsg::BrowseModpacks => {
                 let categories = self.category_names();
-                let _ = sender.output(HomeOut::CreateModpack { categories, path });
+                let _ = sender.output(HomeOut::BrowseModpacks { categories });
             }
+            HomeMsg::ModpackPicked(path) => self.open_modpack_dialog(path, &sender),
+            HomeMsg::ModpackDialogClosed => self.modpack_dialog = None,
             HomeMsg::CreateDialogClosed => self.create_dialog = None,
             HomeMsg::LaunchConfirmed {
                 name,

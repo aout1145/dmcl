@@ -87,8 +87,8 @@ impl Component for DetailDialog {
             set_title: "项目详情",
             set_content_width: 760,
             set_content_height: 720,
-            connect_closed[sender] => move |_| {
-                sender.input(DetailMsg::Closed);
+            connect_closed[input = sender.input_sender().clone()] => move |_| {
+                let _ = input.send(DetailMsg::Closed);
             },
 
             #[wrap(Some)]

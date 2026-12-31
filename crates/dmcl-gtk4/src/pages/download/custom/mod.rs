@@ -16,7 +16,6 @@
 //! `page-detached` 清理。
 
 mod message;
-pub(crate) mod post_install;
 mod versions;
 
 use std::path::PathBuf;
@@ -35,13 +34,13 @@ use crate::pages::download::common::instance_summary::{
     InstanceSummary, SummaryIn, SummaryInit, SummaryOut,
 };
 use crate::pages::download::common::loader_select::{LoaderMcContext, LoaderSelector};
+use crate::pages::download::common::post_install::{self, PostInstallInit};
 use crate::pages::download::common::version_select::{
     KindChip, SelectIn, SelectOut, VersionItem, VersionSelect, VersionSelectInit,
 };
 use crate::widgets::instance_icon::{IconKind, InstanceIcon};
 
 use message::CustomMsg;
-use post_install::PostInstallInit;
 use versions::mc_fetcher;
 
 pub(crate) struct CustomPage {
@@ -153,6 +152,7 @@ impl CustomPage {
             name,
             category: category.trim().to_string(),
             icon,
+            cleanup_dir: None,
         });
         // 单任务状态对话框已由 `run_in_dialog` 打开，下一轮 idle 再关页：关页只会移除标签，
         // 不影响对话框。关页会丢掉页面本体，所以先用克隆拿住 `TabTitle`，idle 里不再碰 `self`。

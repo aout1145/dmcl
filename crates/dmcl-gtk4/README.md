@@ -478,8 +478,9 @@ dmcl-gtk4/
 │   │   │   ├── instance/        # 单实例设置：实例信息 / 启动选项 / 调整 / 内容管理
 │   │   │   └── launcher/        # 首选项各分类：目录 / 账户 / Java / 外观 / 下载 / 启动器
 │   │   └── download/            # 新建实例页、内容下载页与公共组件
-│   │       ├── common/          # InstanceSummary / VersionSelect / LoaderSelector
-│   │       ├── custom/          # 「自定义」新建实例页与 PostInstall
+│   │       ├── common/          # InstanceSummary / VersionSelect / LoaderSelector / PostInstall
+│   │       ├── custom/          # 「自定义」新建实例页
+│   │       ├── modpack/         # 整合包导入对话框与在线整合包浏览页
 │   │       └── content/         # 通用内容下载页：浏览组件 + 安装流程
 │   └── widgets/                 # 跨页面复用的部件与逻辑
 │       ├── account_avatar.rs    # 账户头像：默认皮肤、微软皮肤拉取与共享有界缓存
@@ -509,6 +510,7 @@ dmcl-gtk4/
 | 首选项公共组件 | `ChoiceRow`、Java 选项列表、探测缓存与展示文案 | [pages/settings/common/README.md](src/pages/settings/common/README.md) |
 | 下载域与公共组件 | 数据流、`InstanceSummary`、`VersionSelect`、`LoaderSelector` | [pages/download/README.md](src/pages/download/README.md) |
 | 新建实例页 | `CustomPage` 的装配、联动与安装 | [pages/download/custom/README.md](src/pages/download/custom/README.md) |
+| 整合包导入与浏览 | 导入模态对话框、在线浏览页与临时归档清理 | [pages/download/modpack/README.md](src/pages/download/modpack/README.md) |
 | 内容浏览组件 | `ContentBrowser`：检索、项目详情、版本选择与已安装标记 | [pages/browse/content/README.md](src/pages/browse/content/README.md) |
 | 内容下载页 | `ContentDownloadPage`：浏览组件、内容更改确认与下载任务 | [pages/download/content/README.md](src/pages/download/content/README.md) |
 | 内容更改对话框 | `ChangeDialog`、差异行与依赖开关、`VersionChooser` | [widgets/content_change/README.md](src/widgets/content_change/README.md) |

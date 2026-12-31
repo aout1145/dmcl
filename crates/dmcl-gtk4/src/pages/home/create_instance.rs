@@ -1,6 +1,6 @@
 //! 「创建实例」模态对话框。
 //!
-//! 提供「自定义」与「整合包」两种创建方式。
+//! 提供「自定义」「导入」「整合包」三种创建方式。
 
 use relm4::adw;
 use relm4::adw::prelude::*;
@@ -11,7 +11,8 @@ use relm4::prelude::*;
 #[derive(Debug)]
 pub(crate) enum CreateInstanceOut {
     CreateCustom,
-    CreateModpack,
+    ImportModpack,
+    BrowseModpacks,
     Closed,
 }
 
@@ -19,7 +20,8 @@ pub(crate) enum CreateInstanceOut {
 #[derive(Debug)]
 pub(crate) enum CreateInstanceMsg {
     CreateCustom,
-    CreateModpack,
+    ImportModpack,
+    BrowseModpacks,
     Closed,
 }
 
@@ -61,10 +63,18 @@ impl SimpleComponent for CreateInstanceDialog {
                         },
                         add = &adw::ActionRow {
                             set_title: "整合包",
-                            set_subtitle: "从本地 Modrinth / CurseForge 整合包文件创建实例",
+                            set_subtitle: "安装 Modrinth/CurseForge 整合包",
                             set_activatable: true,
                             connect_activated[sender] => move |_| {
-                                sender.input(CreateInstanceMsg::CreateModpack);
+                                sender.input(CreateInstanceMsg::BrowseModpacks);
+                            },
+                        },
+                        add = &adw::ActionRow {
+                            set_title: "导入",
+                            set_subtitle: "从本地导入实例",
+                            set_activatable: true,
+                            connect_activated[sender] => move |_| {
+                                sender.input(CreateInstanceMsg::ImportModpack);
                             },
                         },
                     },
@@ -95,8 +105,12 @@ impl SimpleComponent for CreateInstanceDialog {
                 let _ = sender.output(CreateInstanceOut::CreateCustom);
                 self.dialog.close();
             }
-            CreateInstanceMsg::CreateModpack => {
-                let _ = sender.output(CreateInstanceOut::CreateModpack);
+            CreateInstanceMsg::ImportModpack => {
+                let _ = sender.output(CreateInstanceOut::ImportModpack);
+                self.dialog.close();
+            }
+            CreateInstanceMsg::BrowseModpacks => {
+                let _ = sender.output(CreateInstanceOut::BrowseModpacks);
                 self.dialog.close();
             }
             CreateInstanceMsg::Closed => {
