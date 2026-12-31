@@ -73,26 +73,28 @@ fn display_version(channel: &str, commit_time: Option<u64>) -> String {
 ///
 /// 不依赖 git 命令是否成功：git 不可用时仍直接从 `.git` 解析路径并登记依赖，
 /// 否则一次失败的构建会因没有 `rerun-if-changed` 而被 Cargo 一直缓存。
+/// 只登记实际存在的文件：Cargo 会把不存在的 `rerun-if-changed` 路径当作每次都
+/// 需要重跑，导致没有提交时也反复重新编译下游 crate。
 /// 返回是否找到了 git 仓库目录。
 fn track_git_head(root: &Path) -> bool {
     let Some((git_dir, common_dir)) = git_dirs(root) else {
         return false;
     };
     let head = git_dir.join("HEAD");
-    println!("cargo:rerun-if-changed={}", head.display());
-    println!(
-        "cargo:rerun-if-changed={}",
-        common_dir.join("packed-refs").display()
-    );
+    rerun_if_exists(&head);
+    rerun_if_exists(&common_dir.join("packed-refs"));
     if let Ok(text) = std::fs::read_to_string(&head)
         && let Some(reference) = text.trim().strip_prefix("ref:")
     {
-        println!(
-            "cargo:rerun-if-changed={}",
-            common_dir.join(reference.trim()).display()
-        );
+        rerun_if_exists(&common_dir.join(reference.trim()));
     }
     true
+}
+
+fn rerun_if_exists(path: &Path) {
+    if path.exists() {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
 }
 
 /// 定位 git 目录与公共目录（worktree 的引用和 packed-refs 在公共目录）。
