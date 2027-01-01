@@ -11,6 +11,7 @@ use crate::pages::download::common;
 use crate::pages::settings::{APPEARANCE_CSS, apply_accent, apply_font_scale, apply_theme};
 use crate::widgets::content_change::CSS as CONTENT_CHANGE_CSS;
 use crate::widgets::content_list::CSS as CONTENT_LIST_CSS;
+use crate::widgets::icon_picker::CSS as ICON_PICKER_CSS;
 use dmcl_config::{Config, Gtk4Renderer, LoadedConfig};
 
 /// 注册主菜单项对应的应用级 action 与快捷键。
@@ -75,6 +76,7 @@ pub(crate) fn run(
         APPEARANCE_CSS,
         CONTENT_LIST_CSS,
         CONTENT_CHANGE_CSS,
+        ICON_PICKER_CSS,
         crate::pages::home::CSS,
         crate::pages::settings::CSS,
         common::CSS,

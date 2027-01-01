@@ -16,7 +16,6 @@ use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::gtk::gdk;
-use relm4::gtk::glib;
 use relm4::prelude::*;
 
 use dmcl_install::validate_version_name;
@@ -24,7 +23,8 @@ use dmcl_mcmeta::layout::version_dir;
 
 use crate::PendingText;
 use crate::widgets::category_picker::{CategoryPicker, CategoryPickerInit, CategoryPickerOut};
-use crate::widgets::instance_icon::{IconKind, InstanceIcon, choose_icon_file};
+use crate::widgets::icon_picker::{IconPicker, IconPickerInit, IconPickerOut};
+use crate::widgets::instance_icon::{IconChoice, IconKind, InstanceIcon};
 
 /// 组件输入。
 #[derive(Debug)]
@@ -35,12 +35,10 @@ pub(crate) enum SummaryIn {
     SetAutoIcon(InstanceIcon),
     /// 除名称外的安装条件是否满足（如是否已选 Minecraft 版本）。
     SetReady(bool),
-    /// 用户选好了自定义图片。
-    PickCustomIcon(PathBuf),
-    /// 用户在图标菜单里选了「自动」。
-    PickAutoIcon,
-    /// 用户点了「自定义…」，发起文件选择。
-    EditIconFile,
+    /// 用户点击了实例图标，打开图标选择对话框。
+    OpenIconPicker,
+    /// 图标选择对话框的输出。
+    IconDialog(IconPickerOut),
     /// 名称输入框的文本变化。
     NameEdited(String),
     /// 分类选择器报告了新的分类（选择或编辑）。
@@ -52,11 +50,11 @@ pub(crate) enum SummaryIn {
 /// 组件输出。
 #[derive(Debug)]
 pub(crate) enum SummaryOut {
-    /// 点了安装，带当前实例名、分类与用户选的自定义图标。
+    /// 点了安装，带当前实例名、分类与用户选择的图标。
     Install {
         name: String,
         category: String,
-        icon: Option<PathBuf>,
+        icon: IconChoice,
     },
     /// 显示的名称变了（自动 / 用户编辑都会发），页面可用来同步标签标题。
     NameChanged(String),
@@ -87,26 +85,42 @@ pub(crate) struct InstanceSummary {
     _category_picker: Controller<CategoryPicker>,
     /// 当前分类（原始文本；写入时空值表示未分类）。
     category: String,
-    /// 当前图标 / 自动图标（用户点了「自动」时恢复成它）。
-    icon: InstanceIcon,
-    /// 用户选过自定义图片后，自动图标永不再应用。
-    icon_user_modified: bool,
+    /// 用户选定的图标来源；自动值由页面按版本类型与加载器推。
+    icon_choice: IconChoice,
     auto_icon: InstanceIcon,
-    /// 当前图标装载出来的纹理。
-    custom_image: Option<gdk::Texture>,
+    /// 当前图标选择装载出来的纹理。
+    icon_texture: Option<gdk::Texture>,
+    /// 本次会话里选过的自定义图片；切到其它图标后仍可在对话框里直接切回。
+    last_custom_icon: Option<PathBuf>,
+    icon_dialog: Option<Controller<IconPicker>>,
     install_enabled: bool,
 }
 
 impl InstanceSummary {
-    fn apply_icon(&mut self, icon: InstanceIcon) {
-        self.custom_image = match &icon {
-            InstanceIcon::File(path) => gdk::Texture::from_filename(path).ok(),
-            InstanceIcon::Asset(kind) => kind.texture(),
-            InstanceIcon::Bytes(bytes) => {
-                gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes.clone())).ok()
-            }
+    fn apply_icon(&mut self) {
+        self.icon_texture = match &self.icon_choice {
+            IconChoice::Auto => self.auto_icon.texture(),
+            IconChoice::Builtin(icon) => IconKind::from_stored(*icon).and_then(IconKind::texture),
+            IconChoice::Custom(path) => gdk::Texture::from_filename(path).ok(),
         };
-        self.icon = icon;
+    }
+
+    fn show_icon_picker(&mut self, sender: &ComponentSender<Self>) {
+        if self.icon_dialog.is_some() {
+            return;
+        }
+        let Some(window) = relm4::main_adw_application().active_window() else {
+            return;
+        };
+        let controller = IconPicker::builder()
+            .launch(IconPickerInit {
+                window,
+                current: self.icon_choice.clone(),
+                auto_texture: self.auto_icon.texture(),
+                existing_custom: self.last_custom_icon.clone(),
+            })
+            .forward(sender.input_sender(), SummaryIn::IconDialog);
+        self.icon_dialog = Some(controller);
     }
 
     /// 重新校验名称格式与目录冲突，更新提示和安装按钮可用性。
@@ -144,14 +158,16 @@ impl SimpleComponent for InstanceSummary {
                 set_orientation: gtk::Orientation::Horizontal,
                 set_spacing: 12,
 
-                // 图标按钮：点开菜单换图标。
-                gtk::MenuButton {
+                // 图标按钮：点击打开图标选择对话框。
+                gtk::Button {
                     add_css_class: "flat",
                     set_valign: gtk::Align::Start,
                     set_tooltip_text: Some("更换实例图标"),
+                    connect_clicked[sender] => move |_| {
+                        sender.input(SummaryIn::OpenIconPicker);
+                    },
 
-                    #[wrap(Some)]
-                    set_child = &gtk::Box {
+                    gtk::Box {
                         set_size_request: (64, 64),
                         set_halign: gtk::Align::Center,
                         set_valign: gtk::Align::Center,
@@ -164,31 +180,7 @@ impl SimpleComponent for InstanceSummary {
                                 set_content_fit: gtk::ContentFit::Contain,
                                 set_can_shrink: true,
                                 #[watch]
-                                set_paintable: model.custom_image.as_ref(),
-                            },
-                        },
-                    },
-
-                    #[wrap(Some)]
-                    set_popover = &gtk::Popover {
-                        set_autohide: true,
-
-                        #[wrap(Some)]
-                        set_child = &gtk::Box {
-                            set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 4,
-                            set_margin_all: 6,
-
-                            gtk::Button {
-                                add_css_class: "flat",
-                                set_label: "自动",
-                                connect_clicked[sender] => move |_| sender.input(SummaryIn::PickAutoIcon),
-                            },
-                            // 文件选择对话框要挂在应用的活动窗口上，逻辑在 update 里。
-                            gtk::Button {
-                                add_css_class: "flat",
-                                set_label: "自定义…",
-                                connect_clicked[sender] => move |_| sender.input(SummaryIn::EditIconFile),
+                                set_paintable: model.icon_texture.as_ref(),
                             },
                         },
                     },
@@ -280,10 +272,11 @@ impl SimpleComponent for InstanceSummary {
             ready: false,
             _category_picker: category_picker,
             category: String::new(),
-            icon: InstanceIcon::Asset(IconKind::Release),
-            icon_user_modified: false,
+            icon_choice: IconChoice::Auto,
             auto_icon: InstanceIcon::Asset(IconKind::Release),
-            custom_image: IconKind::Release.texture(),
+            icon_texture: IconKind::Release.texture(),
+            last_custom_icon: None,
+            icon_dialog: None,
             install_enabled: false,
         };
         let widgets = view_output!();
@@ -303,28 +296,25 @@ impl SimpleComponent for InstanceSummary {
             }
             SummaryIn::SetAutoIcon(icon) => {
                 self.auto_icon = icon;
-                if !self.icon_user_modified {
-                    self.apply_icon(self.auto_icon.clone());
+                if self.icon_choice == IconChoice::Auto {
+                    self.apply_icon();
                 }
             }
             SummaryIn::SetReady(ready) => {
                 self.ready = ready;
                 self.refresh_name_state();
             }
-            SummaryIn::PickCustomIcon(path) => {
-                self.icon_user_modified = true;
-                self.apply_icon(InstanceIcon::File(path));
-            }
-            SummaryIn::PickAutoIcon => {
-                self.icon_user_modified = false;
-                self.apply_icon(self.auto_icon.clone());
-            }
-            SummaryIn::EditIconFile => {
-                let input = sender.input_sender().clone();
-                choose_icon_file(move |path| {
-                    let _ = input.send(SummaryIn::PickCustomIcon(path));
-                });
-            }
+            SummaryIn::OpenIconPicker => self.show_icon_picker(&sender),
+            SummaryIn::IconDialog(out) => match out {
+                IconPickerOut::Closed => self.icon_dialog = None,
+                IconPickerOut::Picked(choice) => {
+                    if let IconChoice::Custom(path) = &choice {
+                        self.last_custom_icon = Some(path.clone());
+                    }
+                    self.icon_choice = choice;
+                    self.apply_icon();
+                }
+            },
             SummaryIn::NameEdited(text) => {
                 if text == self.name {
                     return;
@@ -347,15 +337,10 @@ impl SimpleComponent for InstanceSummary {
                 self.category = category;
             }
             SummaryIn::InstallClicked => {
-                // 只有用户选过自定义图片才写 `logo.png`；自动图标不落盘。
-                let icon = match &self.icon {
-                    InstanceIcon::File(path) if self.icon_user_modified => Some(path.clone()),
-                    InstanceIcon::Asset(_) | InstanceIcon::File(_) | InstanceIcon::Bytes(_) => None,
-                };
                 let _ = sender.output(SummaryOut::Install {
                     name: self.name.clone(),
                     category: self.category.clone(),
-                    icon,
+                    icon: self.icon_choice.clone(),
                 });
             }
         }

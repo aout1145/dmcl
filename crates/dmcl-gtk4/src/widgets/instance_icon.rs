@@ -10,6 +10,7 @@ use relm4::gtk::gdk::prelude::*;
 use relm4::gtk::prelude::*;
 use relm4::gtk::{self, gdk, gio, glib};
 
+use dmcl_config::InstanceIcon as StoredIcon;
 use dmcl_game::{DetectedLoaderKind, DetectedVersion, DetectedVersionKind};
 use dmcl_install::LoaderKind;
 
@@ -21,6 +22,28 @@ const NEOFORGE: &[u8] = include_bytes!("../../assets/icons/neoforge.png");
 const FABRIC: &[u8] = include_bytes!("../../assets/icons/fabric.png");
 const OPTIFINE: &[u8] = include_bytes!("../../assets/icons/optifine.png");
 const BROKEN: &[u8] = include_bytes!("../../assets/icons/broken.png");
+
+/// 对话框「内置图标」里可供用户选择的图标；不包含自动、自定义与识别失败的红石块。
+pub(crate) const BUILTIN_ICONS: [(StoredIcon, IconKind); 7] = [
+    (StoredIcon::Release, IconKind::Release),
+    (StoredIcon::Snapshot, IconKind::Snapshot),
+    (StoredIcon::Old, IconKind::Old),
+    (StoredIcon::Forge, IconKind::Forge),
+    (StoredIcon::NeoForge, IconKind::NeoForge),
+    (StoredIcon::Fabric, IconKind::Fabric),
+    (StoredIcon::OptiFine, IconKind::OptiFine),
+];
+
+/// 用户在图标选择对话框里明确选定的图标来源。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum IconChoice {
+    /// 按版本类型与加载器自动选择，不写图标文件或元数据。
+    Auto,
+    /// 显式选择的内置图标，记在实例配置 `instance.icon`。
+    Builtin(StoredIcon),
+    /// 用户选择的本地图片（安装成功后转成 `logo.png`）。
+    Custom(PathBuf),
+}
 
 /// 一个内置的实例图标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +75,32 @@ impl IconKind {
 
     pub(crate) fn texture(self) -> Option<gdk::Texture> {
         gdk::Texture::from_bytes(&glib::Bytes::from_static(self.bytes())).ok()
+    }
+
+    pub(crate) fn from_stored(icon: StoredIcon) -> Option<Self> {
+        Some(match icon {
+            StoredIcon::Release => Self::Release,
+            StoredIcon::Snapshot => Self::Snapshot,
+            StoredIcon::Old => Self::Old,
+            StoredIcon::Forge => Self::Forge,
+            StoredIcon::NeoForge => Self::NeoForge,
+            StoredIcon::Fabric => Self::Fabric,
+            StoredIcon::OptiFine => Self::OptiFine,
+            StoredIcon::Custom => return None,
+        })
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Release => "正式版",
+            Self::Snapshot => "快照版",
+            Self::Old => "远古版",
+            Self::Forge => "Forge",
+            Self::NeoForge => "NeoForge",
+            Self::Fabric => "Fabric",
+            Self::OptiFine => "OptiFine",
+            Self::Broken => "无法识别",
+        }
     }
 
     /// 安装页的自动图标：加载器优先于原版类型，Forge 又优先于其它加载器。

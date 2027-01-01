@@ -5,8 +5,7 @@ pub(super) mod instance;
 mod recovery;
 
 pub use instance::{
-    clear_instance_category, instance_config_path, read_instance_category,
-    read_instance_category_sync, write_instance_category, write_instance_launch,
+    instance_config_path, read_instance_metadata, update_instance_metadata, write_instance_launch,
 };
 
 use std::path::{Path, PathBuf};

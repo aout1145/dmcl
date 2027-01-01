@@ -17,6 +17,7 @@ model/
   java.rs         java.installations 数组、路径规范化和 Java 选择
   launch.rs       launch 段与实例类型化覆盖层 LaunchOverrides
   launcher.rs     启动器自身设置（更新渠道与启动检查开关）
+  instance.rs     实例元数据：分类与图标选择
   minecraft.rs    minecraft.roots 数组、默认标记与根目录操作
 io/
   mod.rs          全局配置加载、恢复写回与保存
@@ -67,7 +68,11 @@ stderr、GUI 弹窗提示。备份失败时不覆盖原文件。警告只记录 
 实例配置位于 `versions/<version_name>/.dmcl/dmcl.json`，带自己的 `format`（当前为 2，
 缺失时按当前版本恢复并产生警告）。`launch` 用类型化的 `LaunchOverrides` 逐字段覆盖全局
 配置：缺省继承，可空字段写 `null` 表示覆盖为 `None`，合法值直接覆盖；坏字段和失效的
-账户 / Java 选择都回退全局值并告警。`instance.category` 记录分类。
+账户 / Java 选择都回退全局值并告警。`instance.category` 记录分类，`instance.icon` 记录
+图标选择：`null` 自动、`"custom"` 使用 `logo.png`，其余为固定内置图标（`"release"`、
+`"snapshot"`、`"old"`、`"forge"`、`"neoforge"`、`"fabric"`、`"optifine"`）；旧实例缺少
+`instance.icon` 且存在 `logo.png` 时按 `"custom"` 处理。实例元数据统一通过
+`read_instance_metadata` / `update_instance_metadata` 读取与更新。
 
 整合包实例（存在 `versions/<version_name>/.dmcl/modpack.json`）在加载实例配置后始终强制
 `launch.version_isolation = true`，忽略全局配置与实例覆盖；实例配置缺失或损坏时也同样生效。

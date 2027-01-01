@@ -32,11 +32,14 @@ use crate::app::{ConfigRef, PageToast, Shell};
 use crate::pages::download::common::loader_select::LoaderSelector;
 use crate::pages::download::common::version_select::VersionItem;
 use crate::widgets::category_picker::{CategoryPicker, CategoryPickerMsg};
+use crate::widgets::icon_picker::{IconPicker, IconPickerMsg, IconPickerOut};
 use crate::widgets::instance_icon::IconKind;
-use dmcl_config::{clear_instance_category, read_instance_category_sync, write_instance_category};
+use dmcl_config::{
+    InstanceIcon as StoredIcon, InstanceMetadata, read_instance_metadata, update_instance_metadata,
+};
 
 use self::adjust::AdjustSupport;
-use self::icon::IconMode;
+use self::icon::{IconMode, icon_picker_init};
 use self::modpack::{ModpackUpdateState, PendingModpackUpgrade};
 use self::rename::{RenameDialog, RenameDialogInit, RenameDialogOut};
 use super::files::{delete_instance, rename_instance};
@@ -81,8 +84,8 @@ pub(crate) enum GeneralMsg {
     Started,
     RenameRequested,
     RenameDialog(RenameDialogOut),
-    PickAutoIcon,
-    IconPicked(PathBuf),
+    OpenIconDialog,
+    IconDialog(IconPickerOut),
     CategorySelected(String),
     CategoryEdited(String),
     FlushCategory,
@@ -122,25 +125,36 @@ impl std::fmt::Debug for ModpackGraph {
 
 #[derive(Debug)]
 pub(crate) enum GeneralCmd {
+    InitialLoaded {
+        generation: u64,
+        metadata: InstanceMetadata,
+        auto_icon: IconKind,
+        has_logo: bool,
+    },
     AutoIcon {
         generation: u64,
         kind: IconKind,
+    },
+    IconStateLoaded {
+        has_logo: bool,
+        builtin: Option<StoredIcon>,
     },
     CategoryWritten,
     CategoryWriteFailed {
         attempted: String,
         detail: String,
+        actual: String,
     },
     Deleted,
     DeleteFailed(String),
     Renamed {
         old: String,
         new: String,
-        category_error: Option<(String, String)>,
+        category_error: Option<(String, String, String)>,
     },
     RenameFailed {
         error: String,
-        category_error: Option<(String, String)>,
+        category_error: Option<(String, String, String)>,
     },
     IconSaved,
     IconSaveFailed(String),
@@ -192,6 +206,11 @@ pub(crate) struct GeneralPage {
     icon_mode: IconMode,
     auto_icon: IconKind,
     texture: Option<gdk::Texture>,
+    /// `logo.png` 是否存在；切到自动或内置图标后仍保留，可直接切回自定义。
+    has_logo: bool,
+    icon_dialog: Option<Controller<IconPicker>>,
+    /// 实例元数据还没读完时整页显示加载状态。
+    loading: bool,
     loaders: LoaderSelector,
     adjust_support: AdjustSupport,
     /// 待应用的补丁状态；打开对话框时把副本交给它，关闭时再替换回来。
@@ -217,6 +236,17 @@ impl GeneralPage {
         self.patch_editor
             .as_ref()
             .is_some_and(PatchEditor::is_dirty)
+    }
+
+    pub(super) fn icon_subtitle(&self) -> String {
+        match self.icon_mode {
+            IconMode::Auto => "自动按版本与加载器选择".to_string(),
+            IconMode::Builtin(icon) => match IconKind::from_stored(icon) {
+                Some(kind) => format!("内置图标：{}", kind.label()),
+                None => "自定义图片".to_string(),
+            },
+            IconMode::Custom => "自定义图片".to_string(),
+        }
     }
 
     fn finish_update(&mut self, sender: &ComponentSender<Self>) {
@@ -256,13 +286,40 @@ impl GeneralPage {
                 InstanceLock::acquire(&VersionRef::new(root.clone(), name.clone())).await;
             let message = match write_category(&root, &name, &category, &instance_lock).await {
                 Ok(()) => GeneralCmd::CategoryWritten,
-                Err(err) => GeneralCmd::CategoryWriteFailed {
-                    attempted: category,
-                    detail: format!("{err:#}"),
-                },
+                Err(err) => {
+                    drop(instance_lock);
+                    let actual = read_instance_metadata(&root, &name)
+                        .await
+                        .category
+                        .unwrap_or_default();
+                    GeneralCmd::CategoryWriteFailed {
+                        attempted: category,
+                        detail: format!("{err:#}"),
+                        actual,
+                    }
+                }
             };
             let _ = out.send(message);
         });
+    }
+
+    fn show_icon_dialog(&mut self, sender: &ComponentSender<Self>) {
+        if self.is_busy() || self.loading || self.icon_dialog.is_some() {
+            return;
+        }
+        let Some(window) = relm4::main_adw_application().active_window() else {
+            return;
+        };
+        let controller = IconPicker::builder()
+            .launch(icon_picker_init(self, window))
+            .forward(sender.input_sender(), GeneralMsg::IconDialog);
+        self.icon_dialog = Some(controller);
+    }
+
+    pub(super) fn set_icon_dialog_busy(&self, busy: bool) {
+        if let Some(dialog) = &self.icon_dialog {
+            let _ = dialog.sender().send(IconPickerMsg::SetBusy(busy));
+        }
     }
 
     fn show_rename_dialog(&mut self, sender: &ComponentSender<Self>) {
@@ -313,11 +370,10 @@ impl GeneralPage {
         dialog.present(Some(&window));
     }
 
-    fn on_category_write_failed(&mut self, attempted: String, detail: String) {
+    fn on_category_write_failed(&mut self, attempted: String, detail: String, actual: String) {
         if self.category != attempted {
             return;
         }
-        let actual = read_instance_category_sync(&self.root_path, &self.name).unwrap_or_default();
         self.category = actual.clone();
         let _ = self
             .category_picker
@@ -330,7 +386,7 @@ impl GeneralPage {
     fn handle(&mut self, message: GeneralMsg, sender: &ComponentSender<Self>) {
         match message {
             GeneralMsg::Started => {
-                self.refresh_auto_icon(sender);
+                self.start_initial_load(sender);
                 self.load_modpack_icon(sender);
                 self.start_modpack_update_check(sender);
             }
@@ -341,8 +397,11 @@ impl GeneralPage {
                     self.start_rename(new_name, sender);
                 }
             },
-            GeneralMsg::PickAutoIcon => self.pick_auto_icon(sender),
-            GeneralMsg::IconPicked(path) => self.pick_icon(path, sender),
+            GeneralMsg::OpenIconDialog => self.show_icon_dialog(sender),
+            GeneralMsg::IconDialog(out) => match out {
+                IconPickerOut::Closed => self.icon_dialog = None,
+                IconPickerOut::Picked(choice) => self.pick_icon_choice(choice, sender),
+            },
             GeneralMsg::CategorySelected(category) => {
                 if self.is_busy() {
                     return;
@@ -420,10 +479,16 @@ impl GeneralPage {
             let _writing = lock.lock().await;
             let reference = VersionRef::new(root.clone(), old.clone());
             let instance = InstanceLock::acquire(&reference).await;
-            let category_error = write_category(&root, &old, &category, &instance)
-                .await
-                .err()
-                .map(|err| (category, format!("{err:#}")));
+            let category_error = match write_category(&root, &old, &category, &instance).await {
+                Ok(()) => None,
+                Err(err) => {
+                    let actual = read_instance_metadata(&root, &old)
+                        .await
+                        .category
+                        .unwrap_or_default();
+                    Some((category, format!("{err:#}"), actual))
+                }
+            };
             let message = match rename_instance(&root, &old, &new_name).await {
                 Ok(()) => GeneralCmd::Renamed {
                     old,
@@ -442,11 +507,24 @@ impl GeneralPage {
     fn handle_command(&mut self, message: GeneralCmd, sender: &ComponentSender<Self>) {
         match message {
             GeneralCmd::CategoryWritten => {}
+            GeneralCmd::InitialLoaded {
+                generation,
+                metadata,
+                auto_icon,
+                has_logo,
+            } => self.on_initial_loaded(generation, metadata, auto_icon, has_logo),
             GeneralCmd::AutoIcon { generation, kind } => {
                 self.apply_auto_icon(generation, kind);
             }
-            GeneralCmd::CategoryWriteFailed { attempted, detail } => {
-                self.on_category_write_failed(attempted, detail);
+            GeneralCmd::IconStateLoaded { has_logo, builtin } => {
+                self.on_icon_state_loaded(has_logo, builtin);
+            }
+            GeneralCmd::CategoryWriteFailed {
+                attempted,
+                detail,
+                actual,
+            } => {
+                self.on_category_write_failed(attempted, detail, actual);
             }
             GeneralCmd::Deleted => {
                 self.busy = None;
@@ -467,8 +545,8 @@ impl GeneralPage {
             } => {
                 self.busy = None;
                 self.name = new.clone();
-                if let Some((attempted, detail)) = category_error {
-                    self.on_category_write_failed(attempted, detail);
+                if let Some((attempted, detail, actual)) = category_error {
+                    self.on_category_write_failed(attempted, detail, actual);
                 }
                 self.refresh_auto_icon(sender);
                 self.shell.page_toast(&self.page_toast, "已重命名实例");
@@ -478,16 +556,16 @@ impl GeneralPage {
                 error,
                 category_error,
             } => {
-                if let Some((attempted, detail)) = category_error {
-                    self.on_category_write_failed(attempted, detail);
+                if let Some((attempted, detail, actual)) = category_error {
+                    self.on_category_write_failed(attempted, detail, actual);
                 }
                 self.busy = None;
                 self.shell
                     .page_toast(&self.page_toast, &format!("重命名实例失败：{error}"));
             }
             GeneralCmd::IconSaved => self.on_icon_saved(),
-            GeneralCmd::IconSaveFailed(err) => self.on_icon_save_failed(err),
-            GeneralCmd::AutoIconCleared(result) => self.on_auto_icon_cleared(result),
+            GeneralCmd::IconSaveFailed(err) => self.on_icon_save_failed(err, sender),
+            GeneralCmd::AutoIconCleared(result) => self.on_auto_icon_cleared(result, sender),
             GeneralCmd::AdjustTaskBuilt(result) => self.on_adjust_task_built(result, sender),
             GeneralCmd::AdjustFinished(result) => self.on_adjust_finished(result, sender),
             GeneralCmd::ModpackChecked { generation, result } => {
@@ -515,7 +593,7 @@ impl GeneralPage {
                 self.on_modpack_task_built(generation, dir, result, sender);
             }
             GeneralCmd::ModpackUpdated { generation, result } => {
-                self.on_modpack_updated(generation, result);
+                self.on_modpack_updated(generation, result, sender);
             }
             GeneralCmd::ModpackIcon(texture) => {
                 self.modpack_icon = texture;
@@ -524,16 +602,16 @@ impl GeneralPage {
     }
 }
 
-/// 把分类写到指定实例：空分类删掉键；调用方必须持有该实例的锁。
+/// 把分类写到指定实例：空分类由更新函数归一化为 `None` 并删除该键；调用方必须持有该实例的锁。
 async fn write_category(
     root: &Path,
     name: &str,
     category: &str,
     lock: &InstanceLock,
 ) -> anyhow::Result<()> {
-    if category.trim().is_empty() {
-        clear_instance_category(root, name, lock).await
-    } else {
-        write_instance_category(root, name, category, lock).await
-    }
+    let category = category.to_string();
+    update_instance_metadata(root, name, lock, move |metadata| {
+        metadata.category = Some(category);
+    })
+    .await
 }

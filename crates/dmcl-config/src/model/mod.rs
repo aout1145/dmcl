@@ -3,6 +3,7 @@
 pub(crate) mod account;
 pub(crate) mod download;
 pub(crate) mod gtk4;
+pub(crate) mod instance;
 pub(crate) mod java;
 pub(crate) mod launch;
 pub(crate) mod launcher;

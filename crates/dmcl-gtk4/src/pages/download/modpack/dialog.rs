@@ -23,7 +23,7 @@ use crate::pages::download::common::instance_summary::{
     InstanceSummary, SummaryIn, SummaryInit, SummaryOut,
 };
 use crate::pages::download::common::post_install::{self, PostInstallInit};
-use crate::widgets::instance_icon::{IconKind, InstanceIcon};
+use crate::widgets::instance_icon::{IconChoice, IconKind, InstanceIcon};
 use crate::widgets::online_icon::{icon_cache, load_icon};
 
 /// 导入对话框的初始化参数。
@@ -54,7 +54,7 @@ pub(crate) enum ModpackImportMsg {
     Install {
         name: String,
         category: String,
-        icon: Option<PathBuf>,
+        icon: IconChoice,
     },
     Closed,
 }
@@ -219,7 +219,7 @@ impl ModpackImportDialog {
         &mut self,
         name: String,
         category: String,
-        icon: Option<PathBuf>,
+        icon: IconChoice,
         sender: &ComponentSender<Self>,
         root: &adw::Dialog,
     ) {

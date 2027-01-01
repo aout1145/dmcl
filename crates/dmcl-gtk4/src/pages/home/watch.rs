@@ -10,7 +10,7 @@ use dmcl_watch::{Event, EventKind, WatchSpec, WatchTarget, Watcher};
 use relm4::Sender;
 
 use crate::widgets::instance_icon::{IconKind, InstanceIcon};
-use dmcl_config::read_instance_category;
+use dmcl_config::{InstanceIcon as StoredIcon, read_instance_metadata};
 
 use super::message::{HomeCmd, InstanceEntry};
 
@@ -18,22 +18,32 @@ use super::message::{HomeCmd, InstanceEntry};
 pub(super) async fn load_instances(root: &Path) -> anyhow::Result<Vec<InstanceEntry>> {
     let mut entries = Vec::new();
     for version in installed_versions(root).await? {
-        let category = read_instance_category(root, &version.name).await;
-        let icon = load_instance_icon(root, &version.name).await;
+        let metadata = read_instance_metadata(root, &version.name).await;
+        let icon = load_instance_icon(root, &version.name, metadata.icon).await;
         entries.push(InstanceEntry {
             name: version.name,
-            category,
+            category: metadata.category,
             icon,
         });
     }
     Ok(entries)
 }
 
-/// 自定义 `logo.png` 优先；没有时按版本 JSON 与加载器自动选择。
-async fn load_instance_icon(root: &Path, name: &str) -> InstanceIcon {
-    let logo = version_dir(root, name).join("logo.png");
-    if logo.is_file() {
-        return InstanceIcon::File(logo);
+/// 显式选择的内置图标优先；`custom` 用 `logo.png`；自动图标忽略已保存的 `logo.png`。
+async fn load_instance_icon(root: &Path, name: &str, stored: Option<StoredIcon>) -> InstanceIcon {
+    match stored {
+        Some(StoredIcon::Custom) => {
+            let logo = version_dir(root, name).join("logo.png");
+            if logo.is_file() {
+                return InstanceIcon::File(logo);
+            }
+        }
+        Some(icon) => {
+            if let Some(kind) = IconKind::from_stored(icon) {
+                return InstanceIcon::Asset(kind);
+            }
+        }
+        None => {}
     }
     match detect_version(&VersionRef::new(root, name)).await {
         Ok(detected) => InstanceIcon::Asset(IconKind::from_detected(&detected)),
@@ -235,25 +245,62 @@ mod tests {
         let logo = version_dir(&root, "custom").join("logo.png");
         std::fs::write(&logo, b"custom").unwrap();
         assert_eq!(
-            load_instance_icon(&root, "custom").await,
+            load_instance_icon(&root, "custom", Some(StoredIcon::Custom)).await,
             InstanceIcon::File(logo)
+        );
+
+        // 旧实例没有 icon 字段时，已有 logo.png 仍解析为自定义图标。
+        let custom_config = version_dir(&root, "custom").join(".dmcl");
+        std::fs::create_dir_all(&custom_config).unwrap();
+        std::fs::write(custom_config.join("dmcl.json"), r#"{"format":2}"#).unwrap();
+        let metadata = read_instance_metadata(&root, "custom").await;
+        assert_eq!(metadata.icon, Some(StoredIcon::Custom));
+        assert_eq!(
+            load_instance_icon(&root, "custom", metadata.icon).await,
+            InstanceIcon::File(version_dir(&root, "custom").join("logo.png"))
+        );
+
+        // 显式 icon: null 表示自动，忽略残留的 logo.png。
+        std::fs::write(
+            custom_config.join("dmcl.json"),
+            r#"{"format":2,"instance":{"icon":null}}"#,
+        )
+        .unwrap();
+        let metadata = read_instance_metadata(&root, "custom").await;
+        assert_eq!(metadata.icon, None);
+        assert_eq!(
+            load_instance_icon(&root, "custom", metadata.icon).await,
+            InstanceIcon::Asset(IconKind::Release)
+        );
+
+        write("builtin", r#"{"id":"builtin","type":"release"}"#);
+        let config_dir = version_dir(&root, "builtin").join(".dmcl");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join("dmcl.json"),
+            r#"{"format":2,"instance":{"icon":"forge"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_instance_icon(&root, "builtin", Some(StoredIcon::Forge)).await,
+            InstanceIcon::Asset(IconKind::Forge)
         );
 
         write("release", r#"{"id":"release","type":"release"}"#);
         assert_eq!(
-            load_instance_icon(&root, "release").await,
+            load_instance_icon(&root, "release", None).await,
             InstanceIcon::Asset(IconKind::Release)
         );
 
         write("unknown", r#"{"id":"unknown"}"#);
         assert_eq!(
-            load_instance_icon(&root, "unknown").await,
+            load_instance_icon(&root, "unknown", None).await,
             InstanceIcon::Asset(IconKind::Broken)
         );
 
         write("broken", "{");
         assert_eq!(
-            load_instance_icon(&root, "broken").await,
+            load_instance_icon(&root, "broken", None).await,
             InstanceIcon::Asset(IconKind::Broken)
         );
 

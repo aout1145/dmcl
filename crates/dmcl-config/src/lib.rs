@@ -50,8 +50,8 @@ mod warning;
 
 pub use io::instance::LoadedInstanceConfig;
 pub use io::{
-    LoadedConfig, clear_instance_category, instance_config_path, read_instance_category,
-    read_instance_category_sync, write_instance_category, write_instance_launch,
+    LoadedConfig, instance_config_path, read_instance_metadata, update_instance_metadata,
+    write_instance_launch,
 };
 pub use model::account::AccountConfig;
 pub use model::account::KeyringTokenStore;
@@ -59,6 +59,7 @@ pub use model::download::DownloadConfig;
 pub use model::gtk4::{
     FONT_SCALE_MAX, FONT_SCALE_MIN, Gtk4Accent, Gtk4Config, Gtk4Renderer, Gtk4Theme,
 };
+pub use model::instance::{InstanceIcon, InstanceMetadata};
 pub use model::java::{
     JAVA_AUTOSELECT, JavaChoice, JavaConfig, JavaInstallation, JavaInstallations,
     configs_from_details, merge_javas, normalize_java_path, same_java_path,

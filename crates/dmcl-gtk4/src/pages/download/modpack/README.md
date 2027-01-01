@@ -21,7 +21,7 @@ browse.rs             在线整合包浏览页：检索选择、临时下载与�
   完整错误且安装按钮禁用；解析成功把自动名称（`Modpack::suggested_name`）与整合包平台图标
   （`Modpack::icon`，没有时回退按加载器计算的自动图标）推给 `InstanceSummary`。
 - 安装用 `dmcl_modpack::install_modpack_task` 构造任务图，走 `Shell::run_in_dialog` 与
-  `PostInstall` 收尾；提交后对话框关闭，安装成功后才写分类与自定义图标。安装配置读取失败
+  `PostInstall` 收尾；提交后对话框关闭，安装成功后才写分类与图标元数据。安装配置读取失败
   在对话框内联显示错误。
 - 在线整合包浏览页复用 `pages/browse/content` 的 `ContentBrowser`（`Modpack`，不传实例扫描
   上下文）。用户选中版本后，用 `Shell::run_in_dialog` 把主文件下载到系统临时目录下的唯一

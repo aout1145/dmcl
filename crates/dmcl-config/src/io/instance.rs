@@ -1,6 +1,8 @@
 //! 实例 `.dmcl/dmcl.json` 的读写、格式校验、分类与 `launch` 覆盖层。
 
 use std::path::{Path, PathBuf};
+
+use dmcl_mcmeta::layout::version_dir;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -8,6 +10,9 @@ use dmcl_game::InstanceLock;
 use serde_json::{Map, Value};
 
 use crate::io::file::backup_file;
+use crate::model::instance::{
+    InstanceIcon, InstanceMetadata, is_valid_icon_value, normalize_category,
+};
 use crate::model::java::{JavaChoice, normalize_java_path, same_java_path};
 use crate::model::launch::{LaunchConfig, LaunchOverrides};
 use crate::model::{Config, INSTANCE_CONFIG_FORMAT};
@@ -33,39 +38,44 @@ pub fn instance_config_path(root: &Path, version_name: &str) -> PathBuf {
         .join("dmcl.json")
 }
 
-/// 分类名归一化：去掉首尾空白，只剩空白时视为未分类。
-pub fn normalize_category(category: Option<String>) -> Option<String> {
-    category
-        .map(|category| category.trim().to_string())
-        .filter(|category| !category.is_empty())
+/// 异步读取一个实例的分类与图标；文件不存在、无法解析或格式不兼容时视为缺省。
+pub async fn read_instance_metadata(root: &Path, version_name: &str) -> InstanceMetadata {
+    let text = match tokio::fs::read_to_string(instance_config_path(root, version_name)).await {
+        Ok(text) => text,
+        Err(_) => return InstanceMetadata::default(),
+    };
+    let logo = version_dir(root, version_name).join("logo.png");
+    let has_logo = tokio::fs::metadata(&logo)
+        .await
+        .is_ok_and(|metadata| metadata.is_file());
+    metadata_from_text(&text, has_logo)
 }
 
-/// 异步读取一个实例的分类；文件不存在、无法解析或字段类型不对时按未分类处理。
-pub async fn read_instance_category(root: &Path, version_name: &str) -> Option<String> {
-    match tokio::fs::read_to_string(instance_config_path(root, version_name)).await {
-        Ok(text) => category_from_text(&text),
-        Err(_) => None,
-    }
-}
-
-/// [`read_instance_category`] 的同步版本，给 GTK 初始化这类不能等待 future 的地方用。
-pub fn read_instance_category_sync(root: &Path, version_name: &str) -> Option<String> {
-    std::fs::read_to_string(instance_config_path(root, version_name))
-        .ok()
-        .and_then(|text| category_from_text(&text))
-}
-
-/// 从整份实例配置文本里取 `instance.category`。
+/// 从整份实例配置文本里取实例元数据。
 ///
-/// 只读取分类，不校验 `launch`：启动配置的问题由启动流程统一报告，主页列表不因为
-/// 一个坏字段就把整个分类信息当作启动错误。
-fn category_from_text(text: &str) -> Option<String> {
-    let document: Value = serde_json::from_str(text).ok()?;
+/// 只读取实例元数据，不校验 `launch`：启动配置的问题由启动流程统一报告，主页列表不因为
+/// 一个坏字段就把整个分类 / 图标信息当作启动错误。
+fn metadata_from_text(text: &str, has_logo: bool) -> InstanceMetadata {
+    let Ok(Value::Object(document)) = serde_json::from_str::<Value>(text) else {
+        return InstanceMetadata::default();
+    };
     if validate_instance_format(document.get("format")).is_err() {
-        return None;
+        return InstanceMetadata::default();
     }
-    let category = document.get("instance")?.get("category")?.as_str()?;
-    normalize_category(Some(category.to_string()))
+    metadata_from_document(&document, has_logo)
+}
+
+/// 解析元数据；旧实例没有 `instance.icon` 时，把已有的 `logo.png` 当作自定义图标。
+fn metadata_from_document(document: &Map<String, Value>, has_logo: bool) -> InstanceMetadata {
+    let mut metadata = InstanceMetadata::from_document(document);
+    let has_icon_field = document
+        .get("instance")
+        .and_then(Value::as_object)
+        .is_some_and(|instance| instance.contains_key("icon"));
+    if !has_icon_field && has_logo && metadata.icon.is_none() {
+        metadata.icon = Some(InstanceIcon::Custom);
+    }
+    metadata
 }
 
 /// 校验实例配置的 `format`：缺省按当前版本处理（解析实例会额外发出修复警告），
@@ -95,73 +105,64 @@ fn check_format(format: Option<&Value>, path: &Path) -> Result<()> {
     validate_instance_format(Some(format)).map_err(|reason| anyhow!("{reason}：{}", path.display()))
 }
 
-/// 把分类写进实例的 `.dmcl/dmcl.json`，保留文件里已有的其它配置。
+/// 更新实例 `.dmcl/dmcl.json` 里 `instance` 段的元数据（分类与图标）。
 ///
-/// 分类为空时不写文件：缺省字段本身就是「未分类」。调用方必须持有该实例的
-/// [`InstanceLock`]，与修复和其它实例写盘串行化。
-pub async fn write_instance_category(
+/// `update` 在已有元数据上修改；分类为 `None` 时删除 `instance.category`，图标为 `None`
+/// 时写入 `null` 表示自动，`instance` 段空了就整段删除；其它字段和配置段原样保留。元数据
+/// 没有变化时不写盘。调用方必须持有该实例的 [`InstanceLock`]，与修复和其它实例写盘串行化。
+pub async fn update_instance_metadata(
     root: &Path,
     version_name: &str,
-    category: &str,
     _lock: &InstanceLock,
+    update: impl FnOnce(&mut InstanceMetadata) + Send,
 ) -> Result<()> {
-    let Some(category) = normalize_category(Some(category.to_string())) else {
-        return Ok(());
-    };
-
+    let logo = version_dir(root, version_name).join("logo.png");
+    let has_logo = tokio::fs::metadata(&logo)
+        .await
+        .is_ok_and(|metadata| metadata.is_file());
     edit_instance_document(root, version_name, move |path, document| {
+        let has_icon_field = document
+            .get("instance")
+            .and_then(Value::as_object)
+            .is_some_and(|instance| instance.contains_key("icon"));
+        let previous = metadata_from_document(document, has_logo);
+        let mut metadata = previous.clone();
+        update(&mut metadata);
+        metadata.category = normalize_category(metadata.category);
+        let category_changed = metadata.category != previous.category;
+        let icon_changed = metadata.icon != previous.icon
+            || (metadata.icon == Some(InstanceIcon::Custom) && !has_icon_field);
+        if !category_changed && !icon_changed {
+            return Ok(false);
+        }
+
         let instance = document
             .entry("instance".to_string())
             .or_insert_with(|| Value::Object(Map::new()));
         let Some(instance) = instance.as_object_mut() else {
             bail!("实例配置的「instance」不是 JSON 对象：{}", path.display());
         };
-        instance.insert("category".to_string(), Value::String(category));
-        Ok(())
-    })
-    .await
-}
-
-/// 清除实例分类：删掉 `instance.category`，`instance` 段空了就整段删除。
-///
-/// 文件不存在或本来没有分类时不写盘。调用方必须持有该实例的 [`InstanceLock`]。
-pub async fn clear_instance_category(
-    root: &Path,
-    version_name: &str,
-    _lock: &InstanceLock,
-) -> Result<()> {
-    let path = instance_config_path(root, version_name);
-    match tokio::fs::read_to_string(&path).await {
-        Ok(text) => {
-            let document: Value = serde_json::from_str(&text)
-                .with_context(|| format!("无法解析实例配置 {}", path.display()))?;
-            check_format(document.get("format"), &path)?;
-            let has_category = document
-                .get("instance")
-                .and_then(Value::as_object)
-                .is_some_and(|instance| instance.contains_key("category"));
-            if !has_category {
-                return Ok(());
+        if category_changed {
+            match metadata.category {
+                Some(category) => {
+                    instance.insert("category".to_string(), Value::String(category));
+                }
+                None => {
+                    instance.remove("category");
+                }
             }
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => {
-            return Err(err).with_context(|| format!("无法读取实例配置 {}", path.display()));
+        if icon_changed {
+            let value = match metadata.icon {
+                Some(icon) => serde_json::to_value(icon)?,
+                None => Value::Null,
+            };
+            instance.insert("icon".to_string(), value);
         }
-    }
-
-    edit_instance_document(root, version_name, move |path, document| {
-        let Some(instance) = document.get_mut("instance") else {
-            return Ok(());
-        };
-        let Some(instance) = instance.as_object_mut() else {
-            bail!("实例配置的「instance」不是 JSON 对象：{}", path.display());
-        };
-        instance.remove("category");
         if instance.is_empty() {
             document.remove("instance");
         }
-        Ok(())
+        Ok(true)
     })
     .await
 }
@@ -185,7 +186,7 @@ pub async fn write_instance_launch(
     edit_instance_document(root, version_name, move |path, document| {
         if document.get("launch").is_none() {
             if set.is_empty() {
-                return Ok(());
+                return Ok(false);
             }
             document.insert("launch".to_string(), Value::Object(Map::new()));
         }
@@ -205,7 +206,7 @@ pub async fn write_instance_launch(
         if empty {
             document.remove("launch");
         }
-        Ok(())
+        Ok(true)
     })
     .await
 }
@@ -230,11 +231,11 @@ pub(super) async fn write_instance_document(
     Ok(())
 }
 
-/// 读取、修改并原子写回实例配置；`edit` 只负责改文档内容。
+/// 读取、修改并原子写回实例配置；`edit` 返回 `false` 表示没有变化，不写盘。
 async fn edit_instance_document(
     root: &Path,
     version_name: &str,
-    edit: impl FnOnce(&Path, &mut Map<String, Value>) -> Result<()>,
+    edit: impl FnOnce(&Path, &mut Map<String, Value>) -> Result<bool>,
 ) -> Result<()> {
     let path = instance_config_path(root, version_name);
     let value = match tokio::fs::read_to_string(&path).await {
@@ -255,7 +256,9 @@ async fn edit_instance_document(
         Some(_) => bail!("实例配置的顶层不是 JSON 对象：{}", path.display()),
         None => Map::new(),
     };
-    edit(&path, &mut document)?;
+    if !edit(&path, &mut document)? {
+        return Ok(());
+    }
     document.insert(
         "format".to_string(),
         Value::Number(INSTANCE_CONFIG_FORMAT.into()),
@@ -422,7 +425,7 @@ impl Config {
     /// 读取某个实例的 `dmcl.json`，并逐字段覆盖全局 `launch`。
     ///
     /// 文件不存在时直接使用全局 `launch`，**不创建文件**。`instance` 段属于实例元数据，
-    /// 不参与启动配置，由 [`read_instance_category`] 单独读取。
+    /// 不参与启动配置，由 [`read_instance_metadata`] 单独读取。
     ///
     /// 发现需要恢复时，先取得该实例的 [`InstanceLock`]，把原文件备份成同目录的备份文件，
     /// 再写回修复后的配置；无法字段级修复的问题（JSON 语法错误、顶层不是对象、`format`
@@ -554,7 +557,7 @@ impl Config {
                         "实例配置的「launch」段不是 JSON 对象".to_string(),
                     )),
                 },
-                // 实例元数据（分类等）不参与启动配置，但坏掉的段 / 分类类型可以安全修复。
+                // 实例元数据（分类、图标等）不参与启动配置，但坏掉的段 / 字段可以安全修复。
                 "instance" => match body {
                     Value::Object(instance) => {
                         if let Some(category) = instance.get("category")
@@ -563,6 +566,14 @@ impl Config {
                             warnings.push(ConfigWarning::ignored(
                                 "instance.category",
                                 "实例分类不是字符串",
+                            ));
+                        }
+                        if let Some(icon) = instance.get("icon")
+                            && !is_valid_icon_value(icon)
+                        {
+                            warnings.push(ConfigWarning::ignored(
+                                "instance.icon",
+                                "实例图标不是可识别的值",
                             ));
                         }
                     }

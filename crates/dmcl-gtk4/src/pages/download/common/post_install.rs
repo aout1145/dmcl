@@ -1,4 +1,4 @@
-//! 安装成功后的收尾工作：写实例分类、自定义图标与清理临时归档。
+//! 安装成功后的收尾工作：写实例分类、图标与清理临时归档。
 //!
 //! 新建实例页与整合包导入对话框在提交安装后立即关闭，收尾工作必须脱离页面生命周期继续
 //! 执行。这里用一个独立组件承载 `CommandOutput`：启动后把 `ComponentStream` 交给主上下文
@@ -16,7 +16,7 @@ use dmcl_mcmeta::layout::version_dir;
 
 use crate::app::Shell;
 use crate::app::shell::TaskHandle;
-use crate::widgets::instance_icon::save_png;
+use crate::widgets::instance_icon::{IconChoice, save_png};
 
 pub(crate) struct PostInstallInit {
     pub(crate) handle: TaskHandle<InstallOutcome>,
@@ -24,7 +24,7 @@ pub(crate) struct PostInstallInit {
     pub(crate) root_path: PathBuf,
     pub(crate) name: String,
     pub(crate) category: String,
-    pub(crate) icon: Option<PathBuf>,
+    pub(crate) icon: IconChoice,
     /// 在线下载的临时整合包目录；安装任务结束后清理。
     pub(crate) cleanup_dir: Option<PathBuf>,
 }
@@ -42,8 +42,7 @@ pub(super) enum PostInstallOut {
 #[derive(Debug)]
 enum PostInstallCmd {
     Aborted,
-    Finished { category_error: Option<String> },
-    IconSaved(Result<(), String>),
+    Finished(Option<String>),
 }
 
 struct PostInstall {
@@ -51,7 +50,7 @@ struct PostInstall {
     root_path: PathBuf,
     name: String,
     category: String,
-    icon: Option<PathBuf>,
+    icon: IconChoice,
     cleanup_dir: Option<PathBuf>,
     handle: Option<TaskHandle<InstallOutcome>>,
 }
@@ -101,6 +100,7 @@ impl Component for PostInstall {
         let root_path = self.root_path.clone();
         let name = self.name.clone();
         let category = self.category.clone();
+        let icon = self.icon.clone();
         let cleanup_dir = self.cleanup_dir.take();
         sender.oneshot_command(async move {
             let result = handle.finished().await;
@@ -111,17 +111,54 @@ impl Component for PostInstall {
             if result.is_err() {
                 return PostInstallCmd::Aborted;
             }
-            let category_error = if category.is_empty() {
-                None
-            } else {
-                let lock =
-                    InstanceLock::acquire(&VersionRef::new(root_path.clone(), name.clone())).await;
-                dmcl_config::write_instance_category(&root_path, &name, &category, &lock)
-                    .await
-                    .err()
-                    .map(|err| format!("写入实例分类失败：{err:#}"))
-            };
-            PostInstallCmd::Finished { category_error }
+
+            let mut errors = Vec::new();
+            match &icon {
+                IconChoice::Auto => {}
+                IconChoice::Custom(source) => {
+                    let source = source.clone();
+                    let destination = version_dir(&root_path, &name).join("logo.png");
+                    let saved =
+                        tokio::task::spawn_blocking(move || save_png(&source, &destination))
+                            .await
+                            .unwrap_or_else(|err| Err(format!("图标保存任务失败：{err}")));
+                    if let Err(err) = saved {
+                        errors.push(format!("写入实例图标失败：{err}"));
+                    }
+                }
+                IconChoice::Builtin(_) => {
+                    // 整合包安装可能已经写了平台图标；显式选择内置图标时以元数据为准。
+                    let logo = version_dir(&root_path, &name).join("logo.png");
+                    match tokio::fs::remove_file(&logo).await {
+                        Ok(()) => {}
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(err) => errors.push(format!("无法删除自定义图标：{err}")),
+                    }
+                }
+            }
+
+            let logo_exists = tokio::fs::metadata(version_dir(&root_path, &name).join("logo.png"))
+                .await
+                .is_ok_and(|metadata| metadata.is_file());
+            let reference = VersionRef::new(root_path.clone(), name.clone());
+            let lock = InstanceLock::acquire(&reference).await;
+            let metadata =
+                dmcl_config::update_instance_metadata(&root_path, &name, &lock, move |metadata| {
+                    metadata.category = Some(category);
+                    metadata.icon = match icon {
+                        IconChoice::Builtin(icon) => Some(icon),
+                        IconChoice::Custom(_) => Some(dmcl_config::InstanceIcon::Custom),
+                        // 整合包安装可能自带平台 logo.png；自动模式下继续显示它。
+                        IconChoice::Auto if logo_exists => Some(dmcl_config::InstanceIcon::Custom),
+                        IconChoice::Auto => None,
+                    };
+                })
+                .await;
+            if let Err(err) = metadata {
+                errors.push(format!("写入实例元数据失败：{err:#}"));
+            }
+
+            PostInstallCmd::Finished((!errors.is_empty()).then(|| errors.join("\n")))
         });
     }
 
@@ -133,23 +170,8 @@ impl Component for PostInstall {
     ) {
         match message {
             PostInstallCmd::Aborted => {}
-            PostInstallCmd::Finished { category_error } => {
-                if let Some(err) = category_error {
-                    self.shell.global_toast(&err);
-                }
-                if let Some(source) = self.icon.take() {
-                    let destination = version_dir(&self.root_path, &self.name).join("logo.png");
-                    sender.spawn_oneshot_command(move || {
-                        PostInstallCmd::IconSaved(
-                            save_png(&source, &destination)
-                                .map_err(|err| format!("写入实例图标失败：{err}")),
-                        )
-                    });
-                    return;
-                }
-            }
-            PostInstallCmd::IconSaved(result) => {
-                if let Err(err) = result {
+            PostInstallCmd::Finished(error) => {
+                if let Some(err) = error {
                     self.shell.global_toast(&err);
                 }
             }

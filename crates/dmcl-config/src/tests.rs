@@ -603,20 +603,92 @@ async fn instance_category_round_trips_and_clears() {
         name.to_string(),
     ))
     .await;
-    write_instance_category(&root, name, " 整合包 ", &lock)
+    set_instance_category(&root, name, " 整合包 ", &lock)
         .await
         .unwrap();
     assert_eq!(
-        read_instance_category(&root, name).await,
+        read_instance_metadata(&root, name).await.category,
         Some("整合包".to_string())
     );
+    set_instance_category(&root, name, "  ", &lock)
+        .await
+        .unwrap();
+    assert_eq!(read_instance_metadata(&root, name).await.category, None);
+    set_instance_category(&root, name, "  ", &lock)
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn instance_icon_round_trips_and_preserves_other_metadata() {
+    let dir = temp_dir("instance-icon");
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("mc");
+    let name = "1.20.1";
+    let path = instance_config_path(&root, name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"format":2,"launch":{"max_memory":4096}}"#).unwrap();
+    let lock = instance_lock(&root, name).await;
+
+    set_instance_category(&root, name, "整合包", &lock)
+        .await
+        .unwrap();
+    for icon in [
+        InstanceIcon::Custom,
+        InstanceIcon::Release,
+        InstanceIcon::Snapshot,
+        InstanceIcon::Old,
+        InstanceIcon::Forge,
+        InstanceIcon::NeoForge,
+        InstanceIcon::Fabric,
+        InstanceIcon::OptiFine,
+    ] {
+        set_instance_icon(&root, name, icon, &lock).await.unwrap();
+        let metadata = read_instance_metadata(&root, name).await;
+        assert_eq!(metadata.category.as_deref(), Some("整合包"));
+        assert_eq!(metadata.icon, Some(icon));
+    }
+
+    let document: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(document["instance"]["icon"], "optifine");
+    assert_eq!(document["launch"]["max_memory"], 4096);
+
+    set_instance_icon(&root, name, InstanceIcon::Custom, &lock)
+        .await
+        .unwrap();
+    let document: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(document["instance"]["icon"], "custom");
+
+    // `null` 表示自动，即使 logo.png 还在也不再当作自定义。
+    let logo = dmcl_mcmeta::layout::version_dir(&root, name).join("logo.png");
+    std::fs::write(&logo, b"logo").unwrap();
     assert_eq!(
-        read_instance_category_sync(&root, name),
-        Some("整合包".to_string())
+        read_instance_metadata(&root, name).await.icon,
+        Some(InstanceIcon::Custom)
     );
-    clear_instance_category(&root, name, &lock).await.unwrap();
-    assert_eq!(read_instance_category(&root, name).await, None);
-    clear_instance_category(&root, name, &lock).await.unwrap();
+    clear_instance_icon(&root, name, &lock).await.unwrap();
+    let document: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(document["instance"]["icon"].is_null());
+    assert!(logo.is_file());
+    let metadata = read_instance_metadata(&root, name).await;
+    assert_eq!(metadata.category.as_deref(), Some("整合包"));
+    assert_eq!(metadata.icon, None);
+
+    // 旧实例没有 icon 字段时，已有 logo.png 仍按自定义图标处理。
+    let legacy_path = instance_config_path(&root, "legacy");
+    std::fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+    std::fs::write(&legacy_path, r#"{"format":2}"#).unwrap();
+    std::fs::create_dir_all(dmcl_mcmeta::layout::version_dir(&root, "legacy")).unwrap();
+    let legacy_logo = dmcl_mcmeta::layout::version_dir(&root, "legacy").join("logo.png");
+    std::fs::write(&legacy_logo, b"legacy").unwrap();
+    assert_eq!(
+        read_instance_metadata(&root, "legacy").await.icon,
+        Some(InstanceIcon::Custom)
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1165,6 +1237,42 @@ async fn instance_lock(root: &Path, name: &str) -> dmcl_game::InstanceLock {
     .await
 }
 
+async fn set_instance_category(
+    root: &Path,
+    name: &str,
+    category: &str,
+    lock: &dmcl_game::InstanceLock,
+) -> anyhow::Result<()> {
+    let category = category.to_string();
+    update_instance_metadata(root, name, lock, move |metadata| {
+        metadata.category = Some(category);
+    })
+    .await
+}
+
+async fn set_instance_icon(
+    root: &Path,
+    name: &str,
+    icon: InstanceIcon,
+    lock: &dmcl_game::InstanceLock,
+) -> anyhow::Result<()> {
+    update_instance_metadata(root, name, lock, move |metadata| {
+        metadata.icon = Some(icon);
+    })
+    .await
+}
+
+async fn clear_instance_icon(
+    root: &Path,
+    name: &str,
+    lock: &dmcl_game::InstanceLock,
+) -> anyhow::Result<()> {
+    update_instance_metadata(root, name, lock, |metadata| {
+        metadata.icon = None;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn instance_section_and_launch_partial_overrides_apply_without_rewrite() {
     let (dir, root) = temp_instance_root("instance-partial");
@@ -1199,7 +1307,7 @@ async fn instance_section_and_launch_partial_overrides_apply_without_rewrite() {
     assert!(loaded.launch.prefer_discrete_gpu);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     assert_eq!(
-        read_instance_category(&root, "1.20.1").await,
+        read_instance_metadata(&root, "1.20.1").await.category,
         Some("整合包".to_string())
     );
 
@@ -1254,7 +1362,7 @@ async fn malformed_instance_metadata_is_repaired_with_backup() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let original = json!({
         "format": 2,
-        "instance": {"category": 42, "keep": true},
+        "instance": {"category": 42, "icon": "unknown", "keep": true},
         "launch": {"max_memory": 4096}
     })
     .to_string();
@@ -1268,6 +1376,11 @@ async fn malformed_instance_metadata_is_repaired_with_backup() {
         "instance.category",
         WarningAction::Ignored
     ));
+    assert!(has_warning(
+        &error.warnings,
+        "instance.icon",
+        WarningAction::Ignored
+    ));
     assert_eq!(
         std::fs::read_to_string(error.backup.as_ref().unwrap().as_ref().unwrap()).unwrap(),
         original
@@ -1276,9 +1389,13 @@ async fn malformed_instance_metadata_is_repaired_with_backup() {
     let document: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert!(document["instance"].get("category").is_none());
+    assert!(document["instance"].get("icon").is_none());
     assert_eq!(document["instance"]["keep"], true);
     assert_eq!(document["launch"]["max_memory"], 4096);
-    assert_eq!(read_instance_category(&root, "1.20.1").await, None);
+    assert_eq!(
+        read_instance_metadata(&root, "1.20.1").await,
+        InstanceMetadata::default()
+    );
 
     // instance 段不是对象时整段移除，其它配置保留。
     let original = json!({
@@ -1329,7 +1446,7 @@ async fn future_instance_format_resets_launch_and_backs_up() {
     let document: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(document, json!({ "format": INSTANCE_CONFIG_FORMAT }));
-    assert_eq!(read_instance_category(&root, "1.20.1").await, None);
+    assert_eq!(read_instance_metadata(&root, "1.20.1").await.category, None);
 
     let reloaded = config.load_instance(&root, "1.20.1").await;
     assert!(reloaded.error.is_none(), "{:?}", reloaded.error);
@@ -1460,12 +1577,7 @@ async fn instance_launch_writes_preserve_sections_and_validate_format() {
     let original = r#"{"launch":{"max_memory":4096}}"#;
     std::fs::write(&path, original).unwrap();
     assert!(
-        write_instance_category(&root, "1.20.1", "整合包", &lock)
-            .await
-            .is_err()
-    );
-    assert!(
-        clear_instance_category(&root, "1.20.1", &lock)
+        set_instance_category(&root, "1.20.1", "整合包", &lock)
             .await
             .is_err()
     );
@@ -1480,7 +1592,7 @@ async fn instance_launch_writes_preserve_sections_and_validate_format() {
 
     // 新建实例配置不受影响，直接写入当前格式。
     std::fs::remove_file(&path).unwrap();
-    write_instance_category(&root, "1.20.1", "整合包", &lock)
+    set_instance_category(&root, "1.20.1", "整合包", &lock)
         .await
         .unwrap();
     let document: serde_json::Value =
@@ -1492,7 +1604,7 @@ async fn instance_launch_writes_preserve_sections_and_validate_format() {
     let original = r#"{"format":3,"launch":{"max_memory":4096}}"#;
     std::fs::write(&path, original).unwrap();
     assert!(
-        write_instance_category(&root, "1.20.1", "整合包", &lock)
+        set_instance_category(&root, "1.20.1", "整合包", &lock)
             .await
             .is_err()
     );
@@ -1521,7 +1633,7 @@ async fn instance_category_write_preserves_launch_and_rejects_missing_directory(
     std::fs::write(&path, r#"{"format":2,"launch":{"max_memory":4096}}"#).unwrap();
     let lock = instance_lock(&root, "1.20.1").await;
 
-    write_instance_category(&root, "1.20.1", " 整合包 ", &lock)
+    set_instance_category(&root, "1.20.1", " 整合包 ", &lock)
         .await
         .unwrap();
     let document: serde_json::Value =
@@ -1530,20 +1642,22 @@ async fn instance_category_write_preserves_launch_and_rejects_missing_directory(
     assert_eq!(document["instance"]["category"], "整合包");
     assert_eq!(document["launch"]["max_memory"], 4096);
 
-    // 空分类不写文件，也不改写已有内容。
-    let before = std::fs::read_to_string(&path).unwrap();
-    write_instance_category(&root, "1.20.1", "  ", &lock)
+    // 空分类清掉已有的分类键。
+    set_instance_category(&root, "1.20.1", "  ", &lock)
         .await
         .unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    let document: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(document.get("instance").is_none());
+    assert_eq!(document["launch"]["max_memory"], 4096);
 
-    // 清除分类只删分类，保留其它段。
+    // 清除分类只删分类，保留实例段里的其它字段和其它段。
     std::fs::write(
         &path,
         r#"{"format":2,"instance":{"category":"整合包","keep":1},"launch":{"max_memory":4096}}"#,
     )
     .unwrap();
-    clear_instance_category(&root, "1.20.1", &lock)
+    set_instance_category(&root, "1.20.1", "  ", &lock)
         .await
         .unwrap();
     let document: serde_json::Value =
@@ -1555,7 +1669,7 @@ async fn instance_category_write_preserves_launch_and_rejects_missing_directory(
     let missing_name = "missing";
     let missing_path = instance_config_path(&root, missing_name);
     std::fs::create_dir_all(missing_path.parent().unwrap()).unwrap();
-    clear_instance_category(&root, missing_name, &lock)
+    set_instance_category(&root, missing_name, "  ", &lock)
         .await
         .unwrap();
     assert!(!missing_path.exists());
@@ -1563,7 +1677,7 @@ async fn instance_category_write_preserves_launch_and_rejects_missing_directory(
     // 不会替用户重建已不存在的实例目录。
     let gone = "gone";
     assert!(
-        write_instance_category(&root, gone, "整合包", &lock)
+        set_instance_category(&root, gone, "整合包", &lock)
             .await
             .is_err()
     );

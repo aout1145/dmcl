@@ -2,11 +2,9 @@
 
 use std::sync::Arc;
 
-use dmcl_mcmeta::layout::version_dir;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::gdk;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
@@ -21,8 +19,7 @@ use crate::pages::settings::instance::loaders::{
 };
 use crate::pages::settings::instance::patches::PatchEditor;
 use crate::widgets::category_picker::{CategoryPicker, CategoryPickerInit, CategoryPickerOut};
-use crate::widgets::instance_icon::{IconKind, choose_icon_file};
-use dmcl_config::read_instance_category_sync;
+use crate::widgets::instance_icon::IconKind;
 use dmcl_modpack::read_metadata;
 #[relm4::component(pub(crate))]
 impl Component for GeneralPage {
@@ -32,95 +29,75 @@ impl Component for GeneralPage {
     type CommandOutput = GeneralCmd;
 
     view! {
-        adw::PreferencesPage {
-            adw::PreferencesGroup {
-                set_title: "实例",
-                set_description: Some("管理实例的图标、名称与分类。"),
+        gtk::Overlay {
+            set_vexpand: true,
 
-                adw::ActionRow {
-                    set_title: "名称",
-                    set_activatable: false,
-                    // 实例名由用户输入，不能按 Pango 标记解析。
-                    set_use_markup: false,
-                    #[watch]
-                    set_subtitle: &model.name,
-                    add_suffix = &gtk::Button {
-                        add_css_class: "flat",
-                        set_valign: gtk::Align::Center,
-                        set_tooltip_text: Some("重命名实例"),
-                        set_icon_name: "document-edit-symbolic",
+            adw::PreferencesPage {
+                #[watch]
+                set_visible: !model.loading,
+
+                adw::PreferencesGroup {
+                    set_title: "实例",
+                    set_description: Some("管理实例的图标、名称与分类。"),
+
+                    adw::ActionRow {
+                        set_title: "名称",
+                        set_activatable: false,
+                        // 实例名由用户输入，不能按 Pango 标记解析。
+                        set_use_markup: false,
                         #[watch]
-                        set_sensitive: !model.is_busy(),
-                        connect_clicked => GeneralMsg::RenameRequested,
-                    },
-                },
-
-                adw::ActionRow {
-                    set_title: "图标",
-                    set_subtitle: "自动按版本与加载器选择",
-
-                    add_suffix = &gtk::MenuButton {
-                        add_css_class: "flat",
-                        set_valign: gtk::Align::Center,
-                        set_tooltip_text: Some("更换实例图标"),
-                        #[watch]
-                        set_sensitive: !model.is_busy(),
-
-                        #[wrap(Some)]
-                        set_child = &gtk::Box {
-                            set_size_request: (40, 40),
-                            set_halign: gtk::Align::Center,
+                        set_subtitle: &model.name,
+                        add_suffix = &gtk::Button {
+                            add_css_class: "flat",
                             set_valign: gtk::Align::Center,
-
-                            adw::Clamp {
-                                set_maximum_size: 40,
-                                set_tightening_threshold: 40,
-
-                                gtk::Picture {
-                                    set_content_fit: gtk::ContentFit::Contain,
-                                    set_can_shrink: true,
-                                    #[watch]
-                                    set_paintable: model.texture.as_ref(),
-                                },
-                            },
+                            set_tooltip_text: Some("重命名实例"),
+                            set_icon_name: "document-edit-symbolic",
+                            #[watch]
+                            set_sensitive: !model.is_busy(),
+                            connect_clicked => GeneralMsg::RenameRequested,
                         },
+                    },
 
-                        #[wrap(Some)]
-                        set_popover = &gtk::Popover {
-                            set_autohide: true,
+                    adw::ActionRow {
+                        set_title: "图标",
+                        set_use_markup: false,
+                        #[watch]
+                        set_subtitle: &model.icon_subtitle(),
 
-                            #[wrap(Some)]
-                            set_child = &gtk::Box {
-                                set_orientation: gtk::Orientation::Vertical,
-                                set_spacing: 4,
-                                set_margin_all: 6,
+                        add_suffix = &gtk::Button {
+                            add_css_class: "flat",
+                            set_valign: gtk::Align::Center,
+                            set_tooltip_text: Some("更换实例图标"),
+                            #[watch]
+                            set_sensitive: !model.is_busy(),
+                            connect_clicked => GeneralMsg::OpenIconDialog,
 
-                                gtk::Button {
-                                    add_css_class: "flat",
-                                    set_label: "自动",
-                                    connect_clicked => GeneralMsg::PickAutoIcon,
-                                },
-                                gtk::Button {
-                                    add_css_class: "flat",
-                                    set_label: "自定义…",
-                                    connect_clicked[sender] => move |_| {
-                                        let input = sender.input_sender().clone();
-                                        choose_icon_file(move |path| {
-                                            let _ = input.send(GeneralMsg::IconPicked(path));
-                                        });
+                            gtk::Box {
+                                set_size_request: (40, 40),
+                                set_halign: gtk::Align::Center,
+                                set_valign: gtk::Align::Center,
+
+                                adw::Clamp {
+                                    set_maximum_size: 40,
+                                    set_tightening_threshold: 40,
+
+                                    gtk::Picture {
+                                        set_content_fit: gtk::ContentFit::Contain,
+                                        set_can_shrink: true,
+                                        #[watch]
+                                        set_paintable: model.texture.as_ref(),
                                     },
                                 },
                             },
                         },
                     },
-                },
 
-                #[local_ref]
-                category_widget -> adw::ExpanderRow {
-                    #[watch]
-                    set_sensitive: !model.is_busy(),
+                    #[local_ref]
+                    category_widget -> adw::ExpanderRow {
+                        #[watch]
+                        set_sensitive: !model.is_busy(),
+                    },
                 },
-            },
 
             adw::PreferencesGroup {
                 set_title: "整合包",
@@ -290,6 +267,25 @@ impl Component for GeneralPage {
                     },
                 },
             },
+            },
+
+            add_overlay = &gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 8,
+                set_halign: gtk::Align::Center,
+                set_valign: gtk::Align::Center,
+                #[watch]
+                set_visible: model.loading,
+
+                adw::Spinner {
+                    set_valign: gtk::Align::Center,
+                },
+
+                gtk::Label {
+                    add_css_class: "dim-label",
+                    set_label: "正在读取实例信息…",
+                },
+            },
         }
     }
 
@@ -306,7 +302,6 @@ impl Component for GeneralPage {
             categories,
         } = init;
         let config = config_store::store().config();
-        let category = read_instance_category_sync(&root_path, &name).unwrap_or_default();
         let modpack = match read_metadata(&root_path, &name) {
             Ok(metadata) => metadata,
             Err(err) => {
@@ -328,24 +323,12 @@ impl Component for GeneralPage {
         let category_picker = CategoryPicker::builder()
             .launch(CategoryPickerInit {
                 categories,
-                category: category.clone(),
+                category: String::new(),
             })
             .forward(sender.input_sender(), |out| match out {
                 CategoryPickerOut::Selected(category) => GeneralMsg::CategorySelected(category),
                 CategoryPickerOut::Edited(category) => GeneralMsg::CategoryEdited(category),
             });
-
-        let logo = version_dir(&root_path, &name).join("logo.png");
-        let (icon_mode, texture) = if logo.is_file() {
-            (
-                IconMode::Custom,
-                gdk::Texture::from_filename(&logo)
-                    .ok()
-                    .or_else(|| IconKind::Release.texture()),
-            )
-        } else {
-            (IconMode::Auto, IconKind::Release.texture())
-        };
 
         let source = config.read().download_source();
         let input = sender.input_sender().clone();
@@ -359,13 +342,16 @@ impl Component for GeneralPage {
             page_toast,
             root_path,
             name,
-            category,
+            category: String::new(),
             category_picker,
             category_flush: None,
             category_write_lock: Arc::new(tokio::sync::Mutex::new(())),
-            icon_mode,
+            icon_mode: IconMode::Auto,
             auto_icon: IconKind::Release,
-            texture,
+            texture: IconKind::Release.texture(),
+            has_logo: false,
+            icon_dialog: None,
+            loading: true,
             loaders,
             adjust_support: AdjustSupport::Unsupported {
                 reason: String::new(),

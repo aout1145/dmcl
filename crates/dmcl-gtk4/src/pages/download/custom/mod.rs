@@ -38,7 +38,7 @@ use crate::pages::download::common::post_install::{self, PostInstallInit};
 use crate::pages::download::common::version_select::{
     KindChip, SelectIn, SelectOut, VersionItem, VersionSelect, VersionSelectInit,
 };
-use crate::widgets::instance_icon::{IconKind, InstanceIcon};
+use crate::widgets::instance_icon::{IconChoice, IconKind, InstanceIcon};
 
 use message::CustomMsg;
 use versions::mc_fetcher;
@@ -114,7 +114,7 @@ impl CustomPage {
     }
 
     /// 安装当前装配：启动安装任务并弹出单任务状态对话框，然后立即关页。
-    fn install(&mut self, name: String, category: String, icon: Option<PathBuf>) {
+    fn install(&mut self, name: String, category: String, icon: IconChoice) {
         let Some(mc) = self.mc_version.clone() else {
             self.shell
                 .page_toast(&self.page_toast, "请先选择 Minecraft 版本");

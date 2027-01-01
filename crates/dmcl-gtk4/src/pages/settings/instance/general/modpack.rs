@@ -614,7 +614,12 @@ impl GeneralPage {
         }
     }
 
-    pub(super) fn on_modpack_updated(&mut self, generation: u64, result: Result<(), String>) {
+    pub(super) fn on_modpack_updated(
+        &mut self,
+        generation: u64,
+        result: Result<(), String>,
+        sender: &ComponentSender<Self>,
+    ) {
         if generation != self.modpack_generation {
             return;
         }
@@ -628,7 +633,7 @@ impl GeneralPage {
                             .page_toast(&self.page_toast, &format!("读取整合包信息失败：{err:#}"));
                     }
                 }
-                self.revert_icon_from_disk();
+                self.reload_icon_from_disk(sender);
                 let is_online = self
                     .modpack
                     .as_ref()

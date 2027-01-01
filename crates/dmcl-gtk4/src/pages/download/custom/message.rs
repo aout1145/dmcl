@@ -1,10 +1,9 @@
 //! 新建实例页的消息。
 
-use std::path::PathBuf;
-
 use dmcl_install::LoaderKind;
 
 use crate::pages::download::common::version_select::VersionItem;
+use crate::widgets::instance_icon::IconChoice;
 
 /// 页面消息。
 #[derive(Debug)]
@@ -22,6 +21,6 @@ pub(crate) enum CustomMsg {
     Install {
         name: String,
         category: String,
-        icon: Option<PathBuf>,
+        icon: IconChoice,
     },
 }

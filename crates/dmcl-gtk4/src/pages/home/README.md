@@ -55,10 +55,11 @@ java.rs              主页启动时的 Java 选择与自动安装写回
   重建分组；选中与运行状态变化只向磁贴发 `CardMsg::Sync` 消息刷新自身视图。
 - 显示列表 = 目录里已安装的版本 ∪ 正在启动 / 运行 / 停止的版本。活动但目录暂时不存在的
   版本追加为幽灵卡片，保证仍有停止入口；幽灵卡片没有图标，显示首字母头像。
-- 磁贴图标优先用 `versions/<名称>/logo.png`；没有自定义图标时按识别结果自动选择：Forge /
-  NeoForge / Fabric 优先于 OptiFine，OptiFine 优先于原版类型；版本 JSON 读不出来或识别不
-  出版本类型时用红石块。`logo.png` 与版本 JSON 的写入都会触发目录 watcher 刷新。图标按原
-  比例完整显示，不裁成圆形。
+- 磁贴图标按实例 `.dmcl/dmcl.json` 的 `instance.icon` 选择：内置图标直接显示对应素材，
+  `"custom"` 或旧实例缺省该字段时用 `versions/<名称>/logo.png`，`null` 或回退时按识别结果
+  自动选择（Forge / NeoForge / Fabric 优先于 OptiFine，OptiFine 优先于原版类型；版本 JSON
+  读不出来或识别不出版本类型时用红石块）。`logo.png`、实例配置与版本 JSON 的写入都会触发目录
+  watcher 刷新。图标按原比例完整显示，不裁成圆形。
 - 首次扫描版本目录期间显示载入动画，避免空状态先闪一下；已有列表时的后台刷新保持原内容，
   不切换到载入页。
 - 分类只由实例 `.dmcl/dmcl.json` 的 `instance.category` 决定；缺省或空白归入「未分类」，分组顺序
