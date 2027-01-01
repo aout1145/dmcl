@@ -642,10 +642,6 @@ impl SectionState {
             Self::Failed(err) => format!("加载失败：{err}"),
         }
     }
-
-    fn is_loading(&self) -> bool {
-        matches!(self, Self::Loading)
-    }
 }
 
 #[derive(Debug)]
@@ -665,10 +661,22 @@ pub(crate) struct VersionSection {
     providers: Arc<Providers>,
     installed_files: Vec<InstalledFile>,
     state: SectionState,
+    loading: Option<FactoryVecDeque<SectionLoadingRow>>,
     rows: Option<FactoryVecDeque<SectionVersionRow>>,
 }
 
 impl VersionSection {
+    fn set_loading(&mut self, loading: bool) {
+        let Some(factory) = &mut self.loading else {
+            return;
+        };
+        let mut guard = factory.guard();
+        guard.clear();
+        if loading {
+            guard.push_back(());
+        }
+    }
+
     pub(super) fn set_installed_files(&mut self, files: &[InstalledFile]) {
         self.installed_files = files.to_vec();
         let Some(rows) = &mut self.rows else {
@@ -711,26 +719,6 @@ impl FactoryComponent for VersionSection {
                     sender.input(SectionMsg::Expanded);
                 }
             },
-
-            add_row = &gtk::Box {
-                set_orientation: gtk::Orientation::Horizontal,
-                set_spacing: 8,
-                set_halign: gtk::Align::Center,
-                set_valign: gtk::Align::Center,
-                set_margin_top: 12,
-                set_margin_bottom: 12,
-                #[watch]
-                set_visible: self.state.is_loading(),
-
-                adw::Spinner {
-                    set_valign: gtk::Align::Center,
-                },
-
-                gtk::Label {
-                    set_label: "载入版本列表…",
-                    add_css_class: "dim-label",
-                },
-            },
         }
     }
 
@@ -745,6 +733,7 @@ impl FactoryComponent for VersionSection {
             providers,
             installed_files,
             state: SectionState::Idle,
+            loading: None,
             rows: None,
         }
     }
@@ -756,6 +745,8 @@ impl FactoryComponent for VersionSection {
         _returned_widget: &gtk::ListBoxRow,
         sender: FactorySender<Self>,
     ) -> Self::Widgets {
+        let loading = FactoryVecDeque::builder().launch(root.clone()).detach();
+        self.loading = Some(loading);
         let rows = FactoryVecDeque::builder()
             .launch(root.clone())
             .forward(sender.input_sender(), SectionMsg::Chosen);
@@ -774,6 +765,7 @@ impl FactoryComponent for VersionSection {
                     return;
                 }
                 self.state = SectionState::Loading;
+                self.set_loading(true);
                 let providers = Arc::clone(&self.providers);
                 let project = self.project.clone();
                 let game_version = self.title.clone();
@@ -802,6 +794,7 @@ impl FactoryComponent for VersionSection {
     fn update_cmd(&mut self, message: Self::CommandOutput, _sender: FactorySender<Self>) {
         match message {
             SectionCmd::Loaded(Ok(mut versions)) => {
+                self.set_loading(false);
                 versions
                     .sort_by(|a, b| b.published.cmp(&a.published).then_with(|| b.id.cmp(&a.id)));
                 self.state = if versions.is_empty() {
@@ -819,12 +812,70 @@ impl FactoryComponent for VersionSection {
                 }
             }
             SectionCmd::Loaded(Err(err)) => {
+                self.set_loading(false);
                 self.state = SectionState::Failed(err);
                 if let Some(rows) = &mut self.rows {
                     rows.guard().clear();
                 }
             }
         }
+    }
+}
+
+/// 展开区里的加载占位行：作为独立工厂行增删，加载完成后整行移除，
+/// 避免隐藏 `add_row` 子控件后留下空的包装行。
+struct SectionLoadingRow;
+
+#[relm4::factory(pub(crate))]
+impl FactoryComponent for SectionLoadingRow {
+    type Init = ();
+    type Input = ();
+    type Output = ();
+    type CommandOutput = ();
+    type ParentWidget = adw::ExpanderRow;
+    type Index = DynamicIndex;
+
+    view! {
+        // 直接使用 GtkListBoxRow 作为根：AdwExpanderRow 的 remove 会把它传给
+        // GtkListBox，而自动包装的非行子控件无法被这样移除。
+        gtk::ListBoxRow {
+            set_activatable: false,
+            set_selectable: false,
+
+            #[wrap(Some)]
+            set_child = &gtk::Box {
+                set_orientation: gtk::Orientation::Horizontal,
+                set_spacing: 8,
+                set_halign: gtk::Align::Center,
+                set_valign: gtk::Align::Center,
+                set_margin_top: 12,
+                set_margin_bottom: 12,
+
+                adw::Spinner {
+                    set_valign: gtk::Align::Center,
+                },
+
+                gtk::Label {
+                    set_label: "载入版本列表…",
+                    add_css_class: "dim-label",
+                },
+            },
+        }
+    }
+
+    fn init_model(_init: Self::Init, _index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
+        Self
+    }
+
+    fn init_widgets(
+        &mut self,
+        _index: &DynamicIndex,
+        _root: Self::Root,
+        _returned_widget: &<Self::ParentWidget as relm4::factory::FactoryView>::ReturnedWidget,
+        _sender: FactorySender<Self>,
+    ) -> Self::Widgets {
+        let widgets = view_output!();
+        widgets
     }
 }
 
