@@ -610,39 +610,31 @@ impl Component for VersionSelect {
                 gtk::Stack {
                     set_vhomogeneous: false,
 
-                    add_named[Some("content")] = &gtk::ScrolledWindow {
-                        set_hscrollbar_policy: gtk::PolicyType::Never,
-                        // 展开区随内容变长，最多到 480；再长的列表在内部滚动。
-                        set_min_content_height: 220,
-                        set_max_content_height: 480,
-                        set_propagate_natural_height: true,
+                    add_named[Some("content")] = &gtk::Box {
+                        set_orientation: gtk::Orientation::Vertical,
+                        set_spacing: 4,
 
-                        gtk::Box {
-                            set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 4,
+                        #[local_ref]
+                        pinned_list -> gtk::ListBox {
+                            set_selection_mode: gtk::SelectionMode::None,
+                            add_css_class: "dmcl-version-list",
+                            #[watch]
+                            set_visible: model.pinned_visible(),
+                        },
 
-                            #[local_ref]
-                            pinned_list -> gtk::ListBox {
-                                set_selection_mode: gtk::SelectionMode::None,
-                                add_css_class: "dmcl-version-list",
-                                #[watch]
-                                set_visible: model.pinned_visible(),
-                            },
+                        gtk::Label {
+                            set_label: "全部版本",
+                            set_halign: gtk::Align::Start,
+                            add_css_class: "heading",
+                            set_margin_top: 4,
+                            #[watch]
+                            set_visible: model.pinned_visible(),
+                        },
 
-                            gtk::Label {
-                                set_label: "全部版本",
-                                set_halign: gtk::Align::Start,
-                                add_css_class: "heading",
-                                set_margin_top: 4,
-                                #[watch]
-                                set_visible: model.pinned_visible(),
-                            },
-
-                            #[local_ref]
-                            rows_list -> gtk::ListBox {
-                                set_selection_mode: gtk::SelectionMode::None,
-                                add_css_class: "dmcl-version-list",
-                            },
+                        #[local_ref]
+                        rows_list -> gtk::ListBox {
+                            set_selection_mode: gtk::SelectionMode::None,
+                            add_css_class: "dmcl-version-list",
                         },
                     },
 
