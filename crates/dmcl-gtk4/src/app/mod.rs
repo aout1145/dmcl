@@ -24,6 +24,8 @@ mod tabs;
 mod tasks;
 mod toast;
 pub(crate) mod update;
+#[cfg(windows)]
+mod window_animation;
 
 pub(crate) use config_store::ConfigRef;
 pub(crate) use shell::Shell;
@@ -245,6 +247,9 @@ impl Component for AppModel {
         // 窗口 / 任务栏图标：按应用 ID 从图标主题取；打包时把 assets/icon.svg 装到
         // share/icons/hicolor 下，源码运行没有安装图标时 GTK 会退回默认图标。
         gtk::Window::set_default_icon_name("io.github.aout1145.DMCL");
+        // Windows 的 CSD 会去掉 DWM 过渡动画所需样式位，在首次显示前补回。
+        #[cfg(windows)]
+        window_animation::enable(root.upcast_ref());
 
         let input = sender.input_sender().clone();
         register_activate(Arc::new(move || {

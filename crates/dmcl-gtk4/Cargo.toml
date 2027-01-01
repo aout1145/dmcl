@@ -40,6 +40,7 @@ gtk4 = [
     "dep:async-trait",
     "dep:tokio",
     "dep:version-compare",
+    "dep:windows-sys",
 ]
 
 [dependencies]
@@ -71,6 +72,9 @@ anyhow = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 version-compare = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_UI_Shell"], optional = true }
 
 [lints]
 workspace = true

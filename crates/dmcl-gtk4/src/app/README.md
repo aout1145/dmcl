@@ -17,6 +17,7 @@ config_store.rs   整个前端唯一的共享配置
 config_warning.rs 配置恢复结果弹窗
 page_host.rs      一次性 / 常驻页面的宿主
 renderer.rs       按配置在 GTK 初始化前选定渲染器
+window_animation.rs  Windows 下保留 CSD 窗口的系统过渡动画（仅 Windows 编译）
 shell.rs          通用任务与提示服务
 toast.rs          应用级与页面级提示（ToastHost 组件 + ToastService）
 header/           标题栏、根目录菜单、关于
@@ -107,6 +108,11 @@ tasks/            完整任务对话框、单任务状态对话框与任务卡�
   OpenGL / Vulkan 还会追加 `GDK_DEBUG=dcomp`，因为 GTK 4.24 起 DirectComposition 默认
   关闭，缺了它 GPU 渲染器会静默回落到 Cairo。「自动」不碰环境变量，软件（Cairo）不启用
   DComp，保留不依赖 D3D 的兜底路径。配置改动只能下次启动生效。
+- **Windows 系统窗口动画**：GTK4 的 CSD 窗口在 realize 时会清掉 `WS_CAPTION` 等原生样式位，
+  DWM 因此跳过最小化、最大化、还原等过渡动画。`window_animation.rs` 在主窗口首次显示前
+  子类化 HWND，补回原生框架样式、用 `WM_NCCALCSIZE` 隐藏系统标题栏并在 GDK 改样式时保护
+  这些位；全屏的 `WS_POPUP` 放行，退出全屏时恢复全屏前的窗口矩形，最大化时客户区夹到显示器
+  工作区。`GTK_CSD=0` 的原生装饰窗口不接管。仅 Windows 生效。
 
 ## 任务对话框
 
