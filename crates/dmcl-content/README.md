@@ -110,8 +110,8 @@ src/
   或不属于对应项目时整体返回错误。默认按批并发调用 `version`，CurseForge 覆盖为批量文件
   接口并分批请求；供整合包解析一次查询大量 CurseForge 文件信息。
 - 项目摘要带平台类别 (`Category`) 和支持的加载器 (`LoaderTag`)，都同时携带 id 与展示名：
-  Modrinth 从搜索命中的 `categories` 按已知类别表拆出类别与加载器 id，类别映射为中文展示名，
-  未知标签按加载器 id 原样保留；项目详情直接读 `loaders`。CurseForge 的类别保留数字类别 id
+  Modrinth 从搜索命中的 `categories` 按已知加载器表拆出加载器，其余标签都归入类别：类别映射为
+  中文展示名，未知标签原样保留；项目详情直接读 `loaders`。CurseForge 的类别保留数字类别 id
   并把接口返回的英文 `name` 映射成中文，加载器读 `latestFilesIndexes` 的 `modLoader`，
   生成小写加载器 id。
 - `Providers::game_versions(&project)` 返回项目支持的 Minecraft 游戏版本列表：Modrinth 读项目

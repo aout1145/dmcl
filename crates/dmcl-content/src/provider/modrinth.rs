@@ -551,7 +551,43 @@ fn sort_index(sort: &str) -> Result<&'static str> {
     }
 }
 
-/// Modrinth 类别 id 的中文展示名；表里没有的标签在搜索结果里按加载器 id 处理。
+/// Modrinth 已知加载器 id；加载器集合有限，搜索命中里不在表里的标签都按类别处理。
+fn is_known_loader(id: &str) -> bool {
+    matches!(
+        id.to_ascii_lowercase().as_str(),
+        "fabric"
+            | "quilt"
+            | "forge"
+            | "neoforge"
+            | "liteloader"
+            | "rift"
+            | "babric"
+            | "bta-babric"
+            | "bukkit"
+            | "bungeecord"
+            | "canvas"
+            | "datapack"
+            | "folia"
+            | "geyser"
+            | "iris"
+            | "java-agent"
+            | "legacy-fabric"
+            | "minecraft"
+            | "modloader"
+            | "nilloader"
+            | "optifine"
+            | "ornithe"
+            | "paper"
+            | "purpur"
+            | "spigot"
+            | "sponge"
+            | "vanilla"
+            | "velocity"
+            | "waterfall"
+    )
+}
+
+/// Modrinth 类别 id 的中文展示名；表里没有的类别保留原 id。
 fn category_name(id: &str) -> Option<&'static str> {
     Some(match id {
         // 模组类别
@@ -579,6 +615,7 @@ fn category_name(id: &str) -> Option<&'static str> {
         "exploration" => "探索",
         "extra-large" => "超大型",
         "hardcore" => "硬核",
+        "kitchen-sink" => "综合",
         "lightweight" => "轻量",
         "multiplayer" => "多人",
         "quests" => "任务",
@@ -743,14 +780,16 @@ impl WireProject {
 
 /// 搜索命中里的 `categories` 同时混有类别和平台加载器 id。
 ///
-/// 已知类别映射成展示名；其余标签按加载器 id 原样保留，未知的新加载器也不会丢失。
+/// 已知加载器归入加载器；其余标签都按类别保留，展示名查表，未知的新类别原样保留。
 fn split_tags(tags: &[String]) -> (Vec<Category>, Vec<LoaderTag>) {
     let mut categories = Vec::new();
     let mut loaders = Vec::new();
     for tag in tags {
-        match category_name(tag) {
-            Some(name) => categories.push(Category::new(tag.clone(), name)),
-            None => loaders.push(loader_tag(tag)),
+        if is_known_loader(tag) {
+            loaders.push(loader_tag(tag));
+        } else {
+            let name = category_name(tag).unwrap_or(tag).to_string();
+            categories.push(Category::new(tag.clone(), name));
         }
     }
     (dedup(categories), dedup(loaders))
@@ -960,6 +999,7 @@ mod tests {
             categories: vec![
                 "fabric".to_string(),
                 "optimization".to_string(),
+                "kitchen-sink".to_string(),
                 "quilt".to_string(),
                 "optimization".to_string(),
             ],
@@ -969,28 +1009,35 @@ mod tests {
         .to_summary()
         .unwrap();
 
-        assert_eq!(summary.categories, [Category::new("optimization", "优化")]);
+        assert_eq!(
+            summary.categories,
+            [
+                Category::new("optimization", "优化"),
+                Category::new("kitchen-sink", "综合")
+            ]
+        );
         assert_eq!(summary.loaders, [loader_tag("fabric"), loader_tag("quilt")]);
     }
 
     #[test]
-    fn unknown_loader_tags_are_preserved_as_strings() {
+    fn unknown_tags_are_categories_not_loaders() {
         let (categories, loaders) = split_tags(&[
             "16x".to_string(),
             "optimization".to_string(),
+            "kitchen-sink".to_string(),
             "babric".to_string(),
-            "custom-loader".to_string(),
+            "custom-category".to_string(),
         ]);
         assert_eq!(
             categories,
             [
                 Category::new("16x", "16x"),
-                Category::new("optimization", "优化")
+                Category::new("optimization", "优化"),
+                Category::new("kitchen-sink", "综合"),
+                Category::new("custom-category", "custom-category")
             ]
         );
-        assert_eq!(loaders, [loader_tag("babric"), loader_tag("custom-loader")]);
-        assert_eq!(loaders[0].name, "Babric");
-        assert_eq!(loaders[1].name, "custom-loader");
+        assert_eq!(loaders, [loader_tag("babric")]);
     }
 
     #[test]
