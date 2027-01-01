@@ -103,8 +103,8 @@ impl SimpleComponent for ToastHost {
             set_spacing: 6,
             set_halign: gtk::Align::Start,
             set_valign: gtk::Align::End,
-            set_margin_start: 18,
-            set_margin_bottom: 18,
+            set_margin_start: 24,
+            set_margin_bottom: 24,
             #[local_ref]
             toasts_widget -> gtk::Box {
                 set_orientation: gtk::Orientation::Vertical,

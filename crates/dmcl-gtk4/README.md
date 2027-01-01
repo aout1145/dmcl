@@ -64,11 +64,26 @@ nightly 不会提示降级到旧稳定版，同版本正式版也不会提示更
 - **能用 Adw 就不用 Gtk**；Gtk 只在 Adw 没有对应控件、或语义明显更合适时使用。
 - 窗口 / 外壳用 `AdwApplicationWindow` + `AdwToolbarView` + `AdwHeaderBar`；对话框用
   `AdwDialog` / `AdwAlertDialog`；列表类对话框内容放进 `AdwPreferencesPage`，由
-  libadwaita 管理页边距。自绘对话框内容区统一用 crate 根的 `dialog_content` /
-  `dialog_scroll_content` / `set_dialog_*_margins`，外框边距与顶栏 / 底栏间距分开处理，
-  不在各视图手写 margin；空状态用 `AdwStatusPage`；加载用 `AdwSpinner`；卡片流式
+  libadwaita 管理页边距；空状态用 `AdwStatusPage`；加载用 `AdwSpinner`；卡片流式
   布局用 `AdwWrapBox`；设置页用 `AdwPreferencesPage` 及其行控件；标签页用
   `AdwTabView` / `AdwTabBar`。
+- **边距分层**：页面与对话框的外框边距走统一入口，视图只负责控件内部间距。
+  - 页面滚动内容用 `ScrolledWindow` + `AdwClamp` 居中限宽：最大宽度统一 700，
+    `tightening_threshold` 400；内容左右与顶部 24，底部按悬浮栏 / 加载提示预留并
+    注明原因。不用页面根 margin 调宽度；窗口变窄时由 clamp 自动回落，
+    滚动条仍贴窗口边缘。`AdwClampScrollable` 只用于包裹自身实现 `GtkScrollable` 的
+    子控件（如 `GtkListView`），不能直接包普通 `GtkBox`：它只转发滚动参数，普通控件
+    不会滚动，内容还会溢出到顶栏。
+  - 对话框内容区只使用 `dialog_content` / `dialog_scroll_content` /
+    `set_dialog_*_margins`；`DIALOG_PADDING` / `DIALOG_CHROME_SPACING` 只在 `lib.rs` 的
+    边距 helper 内引用。对话框保持固定 `content_width`；无滚动条的 `AdwPreferencesPage`
+    不再加外框 margin，只给底部操作区 / 提示用 `set_dialog_bottom_margins`。
+  - `AdwPreferencesPage`、`AdwPreferencesGroup`、`AdwActionRow`、`AdwExpanderRow`、
+    `AdwStatusPage` 自身管理内边距，不给它们或直接容器再套页面级 margin。
+  - 控件内部间距优先用容器 `spacing` 或 CSS padding；确需局部外扩时 margin 取小值
+    `4 / 6 / 8 / 12 / 18 / 24`，不用 margin 充当布局间隔或补偿滚动条、对齐（图标对齐等
+    局部微调除外）。
+  - toast、底部胶囊操作栏、悬浮按钮等覆盖层偏移统一 24，不并入页面内容外框规则。
 - 对话框标题统一用 `AdwDialog` 的 `title` 属性，由 `AdwHeaderBar` 自动显示标题与关闭按钮；
   需要自定义标题栏按钮时只隐藏系统标题按钮并追加按钮，不手写 `AdwWindowTitle` 与关闭按钮。
 - **图标**：UI 图标用 Adwaita 主题的 `*-symbolic`，只挑稳定常见的名字；实例图标用内置
@@ -85,8 +100,7 @@ nightly 不会提示降级到旧稳定版，同版本正式版也不会提示更
   `set_use_markup(false)`；`AdwAlertDialog` 的标题和正文默认也按 Pango 标记解析，动态 heading /
   body 必须设 `heading_use_markup(false)` / `body_use_markup(false)`；`AdwStatusPage` 的
   description 始终按 Pango 标记解析，动态内容要先 `markup_escape_text`。
-- 文案写中文，控件 / 字段名用英文。对话框边距使用 `set_dialog_bottom_margins` /
-  `set_dialog_scroll_margins` 或 `dialog_content`，不手写 margin 常量。
+- 文案写中文，控件 / 字段名用英文；边距按上文的分层约定处理。
 
 ## 状态驱动架构
 

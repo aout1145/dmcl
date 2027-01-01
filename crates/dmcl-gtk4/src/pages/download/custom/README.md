@@ -21,6 +21,8 @@ versions.rs     Minecraft 版本清单的取数器与 VersionItem 适配
 
 ## 设计约定
 
+- **页面布局**：内容在滚动区内用 `AdwClamp` 居中限宽（最大 700），边距统一
+  24；宽窗口下表单不铺满整页，窄窗口自动回落。
 - **自动命名与图标**：MC 或加载器选择变化后，用 CLI 与 GUI 共用的命名规则算默认名，推给
   `InstanceSummary`。自动图标按 Forge / NeoForge / Fabric > OptiFine > 原版类型的优先级
   选择；原版正式版、快照版、远古版分别是草方块、命令方块、远古圆石，还没选 MC 版本时显示

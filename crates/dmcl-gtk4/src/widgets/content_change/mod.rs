@@ -17,9 +17,7 @@ use dmcl_game::{InstanceLock, VersionRef};
 use dmcl_mirror::Source;
 
 use crate::widgets::online_icon::IconCache;
-use crate::{
-    DIALOG_CHROME_SPACING, DIALOG_PADDING, dialog_scroll_content, set_dialog_bottom_margins,
-};
+use crate::{dialog_scroll_content, set_dialog_bottom_margins, set_dialog_scroll_margins};
 use actions::{EditAction, run_edit};
 use chooser::{ChooserOut, VersionChooser};
 use derive::derive_rows;
@@ -473,11 +471,9 @@ impl Component for ChangeDialog {
                         set_visible_child_name: model.stack_page(),
                     },
 
+                    #[name(conflict_box)]
                     gtk::Box {
                         set_orientation: gtk::Orientation::Vertical,
-                        set_margin_top: DIALOG_CHROME_SPACING,
-                        set_margin_start: DIALOG_PADDING,
-                        set_margin_end: DIALOG_PADDING,
                         #[watch]
                         set_visible: model.conflict_error.is_some(),
 
@@ -618,6 +614,7 @@ impl Component for ChangeDialog {
         let missing_group = model.missing_rows.widget().clone();
         let optional_group = model.optional_rows.widget().clone();
         let widgets = view_output!();
+        set_dialog_scroll_margins(&widgets.conflict_box);
         set_dialog_bottom_margins(&widgets.actions);
         let input = sender.input_sender().clone();
         let dialog = root;

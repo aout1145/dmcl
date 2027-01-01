@@ -22,8 +22,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use relm4::adw;
+use relm4::adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
 use dmcl_install::{InstallSpec, LoaderKind, default_version_name};
@@ -172,17 +173,22 @@ impl SimpleComponent for CustomPage {
             set_hscrollbar_policy: gtk::PolicyType::Never,
             set_vexpand: true,
 
-            gtk::Box {
-                set_orientation: gtk::Orientation::Vertical,
-                set_spacing: 18,
-                set_margin_all: 18,
+            adw::Clamp {
+                set_maximum_size: 700,
+                set_tightening_threshold: 400,
 
-                #[local_ref]
-                summary_widget -> gtk::Box {},
+                gtk::Box {
+                    set_orientation: gtk::Orientation::Vertical,
+                    set_spacing: 18,
+                    set_margin_all: 24,
 
-                #[local_ref]
-                versions_list -> gtk::ListBox {},
-            }
+                    #[local_ref]
+                    summary_widget -> gtk::Box {},
+
+                    #[local_ref]
+                    versions_list -> gtk::ListBox {},
+                },
+            },
         }
     }
 

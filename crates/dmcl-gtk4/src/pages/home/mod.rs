@@ -128,10 +128,11 @@ impl Component for HomePage {
                         set_orientation: gtk::Orientation::Vertical,
                         // 组内标题与卡片间距是 12，这里再留出明显更大的组间距，避免上一组卡片和下一组标题挤在一起。
                         set_spacing: 64,
-                        set_margin_top: 18,
+                        set_margin_top: 24,
+                        // 为底部悬浮操作栏和新建按钮留出空间。
                         set_margin_bottom: 80,
-                        set_margin_start: 18,
-                        set_margin_end: 18,
+                        set_margin_start: 24,
+                        set_margin_end: 24,
                     },
                 },
 
@@ -176,7 +177,7 @@ impl Component for HomePage {
                 set_spacing: 4,
                 set_halign: gtk::Align::Center,
                 set_valign: gtk::Align::End,
-                set_margin_bottom: 18,
+                set_margin_bottom: 24,
                 add_css_class: "card",
                 add_css_class: "dmcl-action-bar",
                 #[watch]

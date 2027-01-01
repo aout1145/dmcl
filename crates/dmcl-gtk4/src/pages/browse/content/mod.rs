@@ -161,309 +161,315 @@ impl Component for ContentBrowser {
                 set_hscrollbar_policy: gtk::PolicyType::Never,
                 set_vexpand: true,
 
-                gtk::Box {
-                    set_orientation: gtk::Orientation::Vertical,
-                    set_spacing: 12,
-                    set_margin_top: 24,
-                    set_margin_bottom: 96,
-                    set_margin_start: 32,
-                    set_margin_end: 32,
+                adw::Clamp {
+                    set_maximum_size: 700,
+                    set_tightening_threshold: 400,
 
-                    gtk::ListBox {
-                        add_css_class: "boxed-list",
-                        set_selection_mode: gtk::SelectionMode::None,
+                    gtk::Box {
+                        set_orientation: gtk::Orientation::Vertical,
+                        set_spacing: 12,
+                        set_margin_top: 24,
+                        // 底部为加载更多提示留出空间。
+                        set_margin_bottom: 96,
+                        set_margin_start: 24,
+                        set_margin_end: 24,
 
-                        gtk::ListBoxRow {
-                            set_activatable: false,
-                            set_selectable: false,
+                        gtk::ListBox {
+                            add_css_class: "boxed-list",
+                            set_selection_mode: gtk::SelectionMode::None,
 
-                            gtk::Box {
-                                add_css_class: "dmcl-content-filter-row",
-                                set_orientation: gtk::Orientation::Horizontal,
-                                set_homogeneous: true,
+                            gtk::ListBoxRow {
+                                set_activatable: false,
+                                set_selectable: false,
 
                                 gtk::Box {
-                                    add_css_class: "dmcl-content-filter-cell",
+                                    add_css_class: "dmcl-content-filter-row",
                                     set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 10,
-                                    set_hexpand: true,
+                                    set_homogeneous: true,
 
-                                    gtk::Label {
-                                        set_label: "下载源",
-                                        set_valign: gtk::Align::Center,
-                                        add_css_class: "dmcl-content-filter-title",
-                                    },
-
-                                    #[name(provider_dropdown)]
-                                    gtk::DropDown {
+                                    gtk::Box {
+                                        add_css_class: "dmcl-content-filter-cell",
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 10,
                                         set_hexpand: true,
-                                        set_valign: gtk::Align::Center,
-                                        #[track = "model.provider_labels() != dropdown_labels(&provider_dropdown)"]
-                                        #[block_signal(provider_handler)]
-                                        set_model: Some(&string_list(&model.provider_labels())),
-                                        #[track = "model.provider_selected() != provider_dropdown.selected()"]
-                                        #[block_signal(provider_handler)]
-                                        set_selected: model.provider_selected(),
-                                        connect_selected_notify[sender] => move |dropdown| {
-                                            sender.input(ContentBrowserMsg::Search(SearchMsg::ProviderSelected(
-                                                dropdown.selected(),
-                                            )));
-                                        } @provider_handler,
-                                    },
-                                },
 
-                                gtk::Box {
-                                    add_css_class: "dmcl-content-filter-cell",
-                                    set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 10,
-                                    set_hexpand: true,
+                                        gtk::Label {
+                                            set_label: "下载源",
+                                            set_valign: gtk::Align::Center,
+                                            add_css_class: "dmcl-content-filter-title",
+                                        },
 
-                                    gtk::Label {
-                                        set_label: "游戏版本",
-                                        set_valign: gtk::Align::Center,
-                                        add_css_class: "dmcl-content-filter-title",
-                                    },
-
-                                    #[name(game_version_dropdown)]
-                                    gtk::DropDown {
-                                        set_hexpand: true,
-                                        set_valign: gtk::Align::Center,
-                                        #[track = "model.game_version_labels() != dropdown_labels(&game_version_dropdown)"]
-                                        #[block_signal(game_version_handler)]
-                                        set_model: Some(&string_list(&model.game_version_labels())),
-                                        #[track = "model.game_version_selected() != game_version_dropdown.selected()"]
-                                        #[block_signal(game_version_handler)]
-                                        set_selected: model.game_version_selected(),
-                                        connect_selected_notify[sender] => move |dropdown| {
-                                            sender.input(ContentBrowserMsg::Search(SearchMsg::GameVersionSelected(
-                                                dropdown.selected(),
-                                            )));
-                                        } @game_version_handler,
-                                    },
-                                },
-
-                                gtk::Box {
-                                    add_css_class: "dmcl-content-filter-cell",
-                                    set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 10,
-                                    set_hexpand: true,
-
-                                    gtk::Label {
-                                        set_label: "类别",
-                                        set_valign: gtk::Align::Center,
-                                        add_css_class: "dmcl-content-filter-title",
-                                    },
-
-                                    #[name(category_dropdown)]
-                                    gtk::DropDown {
-                                        set_hexpand: true,
-                                        set_valign: gtk::Align::Center,
-                                        #[track = "model.category_labels() != dropdown_labels(&category_dropdown)"]
-                                        #[block_signal(category_handler)]
-                                        set_model: Some(&string_list(&model.category_labels())),
-                                        #[track = "model.category_selected() != category_dropdown.selected()"]
-                                        #[block_signal(category_handler)]
-                                        set_selected: model.category_selected(),
-                                        connect_selected_notify[sender] => move |dropdown| {
-                                            sender.input(ContentBrowserMsg::Search(SearchMsg::CategorySelected(
-                                                dropdown.selected(),
-                                            )));
-                                        } @category_handler,
-                                    },
-                                },
-
-                                gtk::Box {
-                                    add_css_class: "dmcl-content-filter-cell",
-                                    set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 10,
-                                    set_hexpand: true,
-                                    #[watch]
-                                    set_visible: model.kind.uses_loader(),
-
-                                    gtk::Label {
-                                        set_label: "加载器",
-                                        set_valign: gtk::Align::Center,
-                                        add_css_class: "dmcl-content-filter-title",
-                                    },
-
-                                    #[name(loader_dropdown)]
-                                    gtk::DropDown {
-                                        set_hexpand: true,
-                                        set_valign: gtk::Align::Center,
-                                        #[track = "model.loader_labels() != dropdown_labels(&loader_dropdown)"]
-                                        #[block_signal(loader_handler)]
-                                        set_model: Some(&string_list(&model.loader_labels())),
-                                        #[track = "model.loader_selected() != loader_dropdown.selected()"]
-                                        #[block_signal(loader_handler)]
-                                        set_selected: model.loader_selected(),
-                                        connect_selected_notify[sender] => move |dropdown| {
-                                            sender.input(ContentBrowserMsg::Search(SearchMsg::LoaderSelected(
-                                                dropdown.selected(),
-                                            )));
-                                        } @loader_handler,
-                                    },
-                                },
-                            },
-                        },
-
-                        gtk::ListBoxRow {
-                            set_activatable: false,
-                            set_selectable: false,
-
-                            gtk::Box {
-                                add_css_class: "dmcl-content-filter-row",
-                                set_orientation: gtk::Orientation::Horizontal,
-
-                                gtk::Box {
-                                    add_css_class: "dmcl-content-filter-cell",
-                                    set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 10,
-
-                                    gtk::Label {
-                                        set_label: "排序",
-                                        set_valign: gtk::Align::Center,
-                                        add_css_class: "dmcl-content-filter-title",
-                                    },
-
-                                    #[name(sort_dropdown)]
-                                    gtk::DropDown {
-                                        set_hexpand: false,
-                                        set_valign: gtk::Align::Center,
-                                        #[track = "model.sort_labels() != dropdown_labels(&sort_dropdown)"]
-                                        #[block_signal(sort_handler)]
-                                        set_model: Some(&string_list(&model.sort_labels())),
-                                        #[track = "model.sort_selected() != sort_dropdown.selected()"]
-                                        #[block_signal(sort_handler)]
-                                        set_selected: model.sort_selected(),
-                                        connect_selected_notify[sender] => move |dropdown| {
-                                            sender.input(ContentBrowserMsg::Search(SearchMsg::SortSelected(
-                                                dropdown.selected(),
-                                            )));
-                                        } @sort_handler,
-                                    },
-                                },
-
-                                gtk::Box {
-                                    add_css_class: "dmcl-content-filter-cell",
-                                    set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 10,
-                                    set_hexpand: true,
-
-                                    gtk::Label {
-                                        set_label: "名称",
-                                        set_valign: gtk::Align::Center,
-                                        add_css_class: "dmcl-content-filter-title",
+                                        #[name(provider_dropdown)]
+                                        gtk::DropDown {
+                                            set_hexpand: true,
+                                            set_valign: gtk::Align::Center,
+                                            #[track = "model.provider_labels() != dropdown_labels(&provider_dropdown)"]
+                                            #[block_signal(provider_handler)]
+                                            set_model: Some(&string_list(&model.provider_labels())),
+                                            #[track = "model.provider_selected() != provider_dropdown.selected()"]
+                                            #[block_signal(provider_handler)]
+                                            set_selected: model.provider_selected(),
+                                            connect_selected_notify[sender] => move |dropdown| {
+                                                sender.input(ContentBrowserMsg::Search(SearchMsg::ProviderSelected(
+                                                    dropdown.selected(),
+                                                )));
+                                            } @provider_handler,
+                                        },
                                     },
 
                                     gtk::Box {
+                                        add_css_class: "dmcl-content-filter-cell",
                                         set_orientation: gtk::Orientation::Horizontal,
-                                        set_spacing: 8,
+                                        set_spacing: 10,
                                         set_hexpand: true,
 
-                                        gtk::SearchEntry {
-                                            set_placeholder_text: Some("名称"),
-                                            set_hexpand: true,
-                                            connect_search_changed[sender] => move |entry| {
-                                                sender.input(ContentBrowserMsg::Search(SearchMsg::NameChanged(
-                                                    entry.text().to_string(),
-                                                )));
-                                            },
-                                            connect_activate[sender] => move |_| {
-                                                sender.input(ContentBrowserMsg::Search(SearchMsg::Search));
-                                            },
+                                        gtk::Label {
+                                            set_label: "游戏版本",
+                                            set_valign: gtk::Align::Center,
+                                            add_css_class: "dmcl-content-filter-title",
                                         },
 
-                                        gtk::Button::with_label("搜索") {
-                                            add_css_class: "suggested-action",
+                                        #[name(game_version_dropdown)]
+                                        gtk::DropDown {
+                                            set_hexpand: true,
                                             set_valign: gtk::Align::Center,
-                                            connect_clicked[sender] => move |_| {
-                                                sender.input(ContentBrowserMsg::Search(SearchMsg::Search));
+                                            #[track = "model.game_version_labels() != dropdown_labels(&game_version_dropdown)"]
+                                            #[block_signal(game_version_handler)]
+                                            set_model: Some(&string_list(&model.game_version_labels())),
+                                            #[track = "model.game_version_selected() != game_version_dropdown.selected()"]
+                                            #[block_signal(game_version_handler)]
+                                            set_selected: model.game_version_selected(),
+                                            connect_selected_notify[sender] => move |dropdown| {
+                                                sender.input(ContentBrowserMsg::Search(SearchMsg::GameVersionSelected(
+                                                    dropdown.selected(),
+                                                )));
+                                            } @game_version_handler,
+                                        },
+                                    },
+
+                                    gtk::Box {
+                                        add_css_class: "dmcl-content-filter-cell",
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 10,
+                                        set_hexpand: true,
+
+                                        gtk::Label {
+                                            set_label: "类别",
+                                            set_valign: gtk::Align::Center,
+                                            add_css_class: "dmcl-content-filter-title",
+                                        },
+
+                                        #[name(category_dropdown)]
+                                        gtk::DropDown {
+                                            set_hexpand: true,
+                                            set_valign: gtk::Align::Center,
+                                            #[track = "model.category_labels() != dropdown_labels(&category_dropdown)"]
+                                            #[block_signal(category_handler)]
+                                            set_model: Some(&string_list(&model.category_labels())),
+                                            #[track = "model.category_selected() != category_dropdown.selected()"]
+                                            #[block_signal(category_handler)]
+                                            set_selected: model.category_selected(),
+                                            connect_selected_notify[sender] => move |dropdown| {
+                                                sender.input(ContentBrowserMsg::Search(SearchMsg::CategorySelected(
+                                                    dropdown.selected(),
+                                                )));
+                                            } @category_handler,
+                                        },
+                                    },
+
+                                    gtk::Box {
+                                        add_css_class: "dmcl-content-filter-cell",
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 10,
+                                        set_hexpand: true,
+                                        #[watch]
+                                        set_visible: model.kind.uses_loader(),
+
+                                        gtk::Label {
+                                            set_label: "加载器",
+                                            set_valign: gtk::Align::Center,
+                                            add_css_class: "dmcl-content-filter-title",
+                                        },
+
+                                        #[name(loader_dropdown)]
+                                        gtk::DropDown {
+                                            set_hexpand: true,
+                                            set_valign: gtk::Align::Center,
+                                            #[track = "model.loader_labels() != dropdown_labels(&loader_dropdown)"]
+                                            #[block_signal(loader_handler)]
+                                            set_model: Some(&string_list(&model.loader_labels())),
+                                            #[track = "model.loader_selected() != loader_dropdown.selected()"]
+                                            #[block_signal(loader_handler)]
+                                            set_selected: model.loader_selected(),
+                                            connect_selected_notify[sender] => move |dropdown| {
+                                                sender.input(ContentBrowserMsg::Search(SearchMsg::LoaderSelected(
+                                                    dropdown.selected(),
+                                                )));
+                                            } @loader_handler,
+                                        },
+                                    },
+                                },
+                            },
+
+                            gtk::ListBoxRow {
+                                set_activatable: false,
+                                set_selectable: false,
+
+                                gtk::Box {
+                                    add_css_class: "dmcl-content-filter-row",
+                                    set_orientation: gtk::Orientation::Horizontal,
+
+                                    gtk::Box {
+                                        add_css_class: "dmcl-content-filter-cell",
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 10,
+
+                                        gtk::Label {
+                                            set_label: "排序",
+                                            set_valign: gtk::Align::Center,
+                                            add_css_class: "dmcl-content-filter-title",
+                                        },
+
+                                        #[name(sort_dropdown)]
+                                        gtk::DropDown {
+                                            set_hexpand: false,
+                                            set_valign: gtk::Align::Center,
+                                            #[track = "model.sort_labels() != dropdown_labels(&sort_dropdown)"]
+                                            #[block_signal(sort_handler)]
+                                            set_model: Some(&string_list(&model.sort_labels())),
+                                            #[track = "model.sort_selected() != sort_dropdown.selected()"]
+                                            #[block_signal(sort_handler)]
+                                            set_selected: model.sort_selected(),
+                                            connect_selected_notify[sender] => move |dropdown| {
+                                                sender.input(ContentBrowserMsg::Search(SearchMsg::SortSelected(
+                                                    dropdown.selected(),
+                                                )));
+                                            } @sort_handler,
+                                        },
+                                    },
+
+                                    gtk::Box {
+                                        add_css_class: "dmcl-content-filter-cell",
+                                        set_orientation: gtk::Orientation::Horizontal,
+                                        set_spacing: 10,
+                                        set_hexpand: true,
+
+                                        gtk::Label {
+                                            set_label: "名称",
+                                            set_valign: gtk::Align::Center,
+                                            add_css_class: "dmcl-content-filter-title",
+                                        },
+
+                                        gtk::Box {
+                                            set_orientation: gtk::Orientation::Horizontal,
+                                            set_spacing: 8,
+                                            set_hexpand: true,
+
+                                            gtk::SearchEntry {
+                                                set_placeholder_text: Some("名称"),
+                                                set_hexpand: true,
+                                                connect_search_changed[sender] => move |entry| {
+                                                    sender.input(ContentBrowserMsg::Search(SearchMsg::NameChanged(
+                                                        entry.text().to_string(),
+                                                    )));
+                                                },
+                                                connect_activate[sender] => move |_| {
+                                                    sender.input(ContentBrowserMsg::Search(SearchMsg::Search));
+                                                },
+                                            },
+
+                                            gtk::Button::with_label("搜索") {
+                                                add_css_class: "suggested-action",
+                                                set_valign: gtk::Align::Center,
+                                                connect_clicked[sender] => move |_| {
+                                                    sender.input(ContentBrowserMsg::Search(SearchMsg::Search));
+                                                },
                                             },
                                         },
                                     },
                                 },
                             },
                         },
-                    },
 
-                    gtk::Stack {
-                        set_vexpand: true,
+                        gtk::Stack {
+                            set_vexpand: true,
 
-                        add_named[Some("loading")] = &gtk::Box {
-                            set_orientation: gtk::Orientation::Horizontal,
-                            set_spacing: 8,
-                            set_halign: gtk::Align::Center,
-                            set_valign: gtk::Align::Center,
-                            set_height_request: 120,
-
-                            adw::Spinner {
-                                set_valign: gtk::Align::Center,
-                            },
-
-                            gtk::Label {
-                                add_css_class: "dim-label",
-                                set_label: "正在搜索…",
-                            },
-                        },
-
-                        add_named[Some("empty")] = &adw::StatusPage {
-                            set_icon_name: Some("edit-find-symbolic"),
-                            set_title: "没有找到内容",
-                            set_description: Some("可以换个名称或放宽检索条件后再试。"),
-                        },
-
-                        add_named[Some("failed")] = &gtk::Box {
-                            set_orientation: gtk::Orientation::Vertical,
-                            set_spacing: 12,
-                            set_halign: gtk::Align::Center,
-                            set_valign: gtk::Align::Center,
-                            set_margin_start: 32,
-                            set_margin_end: 32,
-
-                            gtk::Image {
-                                set_icon_name: Some("dialog-error-symbolic"),
-                                set_pixel_size: 48,
-                                add_css_class: "error",
-                            },
-
-                            gtk::Label {
-                                set_label: "搜索失败",
-                                add_css_class: "title-2",
-                            },
-
-                            gtk::Label {
-                                set_use_markup: false,
-                                #[watch]
-                                set_label: model.error_text(),
-                                set_wrap: true,
-                                set_justify: gtk::Justification::Center,
-                                set_max_width_chars: 56,
-                                add_css_class: "dim-label",
-                            },
-
-                            gtk::Button {
-                                set_label: "重试",
+                            add_named[Some("loading")] = &gtk::Box {
+                                set_orientation: gtk::Orientation::Horizontal,
+                                set_spacing: 8,
                                 set_halign: gtk::Align::Center,
-                                add_css_class: "pill",
-                                add_css_class: "suggested-action",
-                                connect_clicked[sender] => move |_| {
-                                    sender.input(ContentBrowserMsg::Search(SearchMsg::Search));
+                                set_valign: gtk::Align::Center,
+                                set_height_request: 120,
+
+                                adw::Spinner {
+                                    set_valign: gtk::Align::Center,
+                                },
+
+                                gtk::Label {
+                                    add_css_class: "dim-label",
+                                    set_label: "正在搜索…",
                                 },
                             },
-                        },
 
-                        add_named[Some("list")] = &gtk::Box {
-                            set_orientation: gtk::Orientation::Vertical,
-
-                            #[local_ref]
-                            list_group -> adw::PreferencesGroup {
-                                #[watch]
-                                set_title: &model.results_title(),
+                            add_named[Some("empty")] = &adw::StatusPage {
+                                set_icon_name: Some("edit-find-symbolic"),
+                                set_title: "没有找到内容",
+                                set_description: Some("可以换个名称或放宽检索条件后再试。"),
                             },
-                        },
 
-                        #[watch]
-                        set_visible_child_name: model.search_state.stack_page(),
+                            add_named[Some("failed")] = &gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+                                set_spacing: 12,
+                                set_halign: gtk::Align::Center,
+                                set_valign: gtk::Align::Center,
+                                set_margin_start: 24,
+                                set_margin_end: 24,
+
+                                gtk::Image {
+                                    set_icon_name: Some("dialog-error-symbolic"),
+                                    set_pixel_size: 48,
+                                    add_css_class: "error",
+                                },
+
+                                gtk::Label {
+                                    set_label: "搜索失败",
+                                    add_css_class: "title-2",
+                                },
+
+                                gtk::Label {
+                                    set_use_markup: false,
+                                    #[watch]
+                                    set_label: model.error_text(),
+                                    set_wrap: true,
+                                    set_justify: gtk::Justification::Center,
+                                    set_max_width_chars: 56,
+                                    add_css_class: "dim-label",
+                                },
+
+                                gtk::Button {
+                                    set_label: "重试",
+                                    set_halign: gtk::Align::Center,
+                                    add_css_class: "pill",
+                                    add_css_class: "suggested-action",
+                                    connect_clicked[sender] => move |_| {
+                                        sender.input(ContentBrowserMsg::Search(SearchMsg::Search));
+                                    },
+                                },
+                            },
+
+                            add_named[Some("list")] = &gtk::Box {
+                                set_orientation: gtk::Orientation::Vertical,
+
+                                #[local_ref]
+                                list_group -> adw::PreferencesGroup {
+                                    #[watch]
+                                    set_title: &model.results_title(),
+                                },
+                            },
+
+                            #[watch]
+                            set_visible_child_name: model.search_state.stack_page(),
+                        },
                     },
                 },
             },
@@ -473,7 +479,7 @@ impl Component for ContentBrowser {
                 set_spacing: 8,
                 set_halign: gtk::Align::Center,
                 set_valign: gtk::Align::End,
-                set_margin_bottom: 20,
+                set_margin_bottom: 24,
                 add_css_class: "dmcl-content-loading-more",
                 #[watch]
                 set_visible: model.loading_more,

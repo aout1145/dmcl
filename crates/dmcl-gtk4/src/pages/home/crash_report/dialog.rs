@@ -12,7 +12,7 @@ use relm4::prelude::*;
 
 use dmcl_crash_analysis::Finding;
 
-use crate::{DIALOG_CHROME_SPACING, dialog_content};
+use crate::dialog_content;
 
 use super::{CrashReport, LogLevel, analyze_log, classify_log_line, write_zip};
 
@@ -160,11 +160,10 @@ impl Component for CrashReportDialog {
                 add_top_bar = &adw::HeaderBar {},
 
                 #[wrap(Some)]
-                set_content = &dialog_content(0) {
+                set_content = &dialog_content(12) {
                     // 分析结论卡片；加载中或没有结论时隐藏。
                     append = &gtk::Box {
                         add_css_class: "card",
-                        set_margin_bottom: 12,
                         #[watch]
                         set_visible: model.has_findings(),
 
@@ -226,7 +225,6 @@ impl Component for CrashReportDialog {
                     append = &gtk::Box {
                         set_orientation: gtk::Orientation::Horizontal,
                         set_halign: gtk::Align::End,
-                        set_margin_top: DIALOG_CHROME_SPACING,
 
                         gtk::Button {
                             set_label: "导出崩溃日志…",
