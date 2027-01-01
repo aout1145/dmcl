@@ -21,6 +21,8 @@ default = []
 # GTK4 + libadwaita 图形前端。默认关，用 `--features gtk4` 开启；
 # 需要系统装有 GTK4 / libadwaita 开发库。
 gtk4 = ["dep:dmcl-gtk4", "dmcl-gtk4/gtk4"]
+# 完整功能聚合：开发与完整验证统一用 `--features full`，新增可选功能时同步加入这里。
+full = ["gtk4"]
 
 [dependencies]
 dmcl-config.workspace = true

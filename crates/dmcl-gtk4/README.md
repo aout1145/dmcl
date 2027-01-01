@@ -30,7 +30,8 @@
 ## 编译与运行
 
 - 本 crate 的 cargo feature **`gtk4` 默认关**，整个 crate 由它门控；`dmcl` 的 `gtk4` feature
-  开启时同时启用 `dmcl-gtk4/gtk4`，默认 workspace 构建因此不需要 GTK 开发库。
+  （以及聚合全部功能的 `full`）开启时同时启用 `dmcl-gtk4/gtk4`，默认 workspace 构建因此
+  不需要 GTK 开发库。
 - 需要系统 **GTK ≥ 4.22 / libadwaita ≥ 1.9**。
 - 命令：`dacite gui [frontend]`，前端默认 `gtk4`；显式的 `gui` 命令在前端不可用时直接报错。
 - GUI 必须占主线程，所以 `dacite` 先同步读一次配置，再决定启动 GUI 还是创建 tokio runtime
@@ -542,8 +543,8 @@ dmcl-gtk4/
 
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --features dmcl/gtk4 -- -D warnings
-cargo test --workspace --features dmcl/gtk4 --lib
+cargo clippy --workspace --all-targets --features full -- -D warnings
+cargo test --workspace --features full --lib
 cargo test --workspace
 ```
 

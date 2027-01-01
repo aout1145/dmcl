@@ -4,7 +4,8 @@
 
 配置由 `dmcl-config` 负责，命令行与图形界面分别是 `dmcl-cli` 与 `dmcl-gtk4`；workspace 内
 本 crate 只依赖 `dmcl-config`、`dmcl-cli` 与 `dmcl-task`，开启 cargo feature `gtk4` 时再
-依赖 `dmcl-gtk4`。
+依赖 `dmcl-gtk4`。`full` feature 聚合全部可选功能（目前即 `gtk4`），开发与完整验证统一用
+`--features full`；新增可选功能时同步加入 `full`。
 `dmcl-gtk4` 未开启 `gtk4` feature 时不编译任何 GTK 代码，默认构建不需要 GTK 开发库。
 
 它是库（`dmcl`）与可执行文件（`dacite`）。`dacite` 先解析参数、取得单实例锁、同步读一次

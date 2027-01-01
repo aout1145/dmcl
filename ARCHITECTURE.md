@@ -107,6 +107,7 @@ dmcl ───────────► dmcl-config / dmcl-cli / dmcl-task；�
 - `dmcl` 只做应用入口：进程级单实例、配置同步加载、前端分派与 `dacite` 二进制；
   `dmcl-gtk4` 的唤醒回调由入口通过注册参数接入，避免反向依赖；
 - `dmcl-gtk4` 的全部内容由自身 `gtk4` feature 门控，`dmcl` 的 `gtk4` feature 同时启用它；
+  `dmcl` 的 `full` feature 聚合全部可选功能（目前即 `gtk4`），开发与完整验证统一使用它；
   默认 workspace 构建不编译 GTK 代码，也不要求 GTK 开发库。
 
 不引入反向 / 环形依赖；也不要为了「两个 crate 都要用」随手新建 common crate —— 就近拆分，
@@ -179,7 +180,8 @@ relm4 约定）。
 
 需要 stable Rust **1.96** 或更新。图形界面由 `dmcl` 的 cargo feature `gtk4` 门控，该 feature
 启用 `dmcl-gtk4/gtk4`（`dmcl-gtk4` 整个 crate 也由同名 feature 门控），默认不编译；只构建
-命令行用 `cargo build --release`。图形界面需要 GTK ≥ 4.22 与 libadwaita ≥ 1.9。
+命令行用 `cargo build --release`。`dmcl` 的 `full` feature 聚合全部可选功能，开发与完整构建
+统一用 `--features full`；图形界面需要 GTK ≥ 4.22 与 libadwaita ≥ 1.9。
 
 依赖安装：
 
@@ -194,7 +196,7 @@ relm4 约定）。
 微软登录需要在编译时传入 Azure 公共客户端应用的 client id：
 
 ```bash
-DMCL_MICROSOFT_CLIENT_ID=<client-id> cargo build --release --features gtk4
+DMCL_MICROSOFT_CLIENT_ID=<client-id> cargo build --release --features full
 ```
 
 不设置也能编译，只是登录 Microsoft 账户时会提示缺少应用 ID；离线账户不受影响。
@@ -241,8 +243,8 @@ GTK4 包，命令行版本从源码用默认构建编译。GTK4 构建时 CI 设
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo clippy --workspace --all-targets --features dmcl/gtk4 -- -D warnings
-cargo test --workspace --features dmcl/gtk4
+cargo clippy --workspace --all-targets --features full -- -D warnings
+cargo test --workspace --features full
 ```
 
 需要联网的测试标了 `#[ignore]`，用 `cargo test --workspace -- --ignored` 单独运行。

@@ -34,6 +34,9 @@ cargo fmt --all --check
 cargo doc --no-deps --workspace
 ```
 
+完整功能（含 GTK4 前端）的开发与验证统一用 `--features full`；`dmcl` 新增可选 feature
+时同步加入其 `full`。
+
 改完至少跑 fmt、clippy、test。默认 CI 在 **Linux / Windows / macOS** 上跑 fmt、clippy、test
 和 `cargo build --workspace --release`；三边都要过，且 clippy 零警告。
 
