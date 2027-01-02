@@ -4,6 +4,7 @@ use dmcl_java::JavaDetails;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
+use crate::OneShotTimer;
 use crate::app::ConfigRef;
 
 use super::super::GameOptionGroup;
@@ -216,17 +217,14 @@ impl GameOptionsPage {
     pub(super) fn schedule_flush(&mut self, sender: &ComponentSender<Self>) {
         self.cancel_flush();
         let input = sender.input_sender().clone();
-        self.flush = Some(glib::timeout_add_local_once(
-            super::FLUSH_DELAY,
-            move || {
-                let _ = input.send(GameOptionsMsg::Flush);
-            },
-        ));
+        self.flush = Some(OneShotTimer::new(super::FLUSH_DELAY, move || {
+            let _ = input.send(GameOptionsMsg::Flush);
+        }));
     }
 
     pub(super) fn cancel_flush(&mut self) {
-        if let Some(source) = self.flush.take() {
-            source.remove();
+        if let Some(timer) = self.flush.take() {
+            timer.cancel();
         }
     }
 

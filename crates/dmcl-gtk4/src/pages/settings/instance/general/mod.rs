@@ -23,11 +23,10 @@ use dmcl_modpack::{Modpack, ModpackMetadata};
 use dmcl_task::TaskGraph;
 use relm4::adw;
 use relm4::adw::prelude::*;
-use relm4::gtk;
 use relm4::gtk::gdk;
-use relm4::gtk::glib;
 use relm4::prelude::*;
 
+use crate::OneShotTimer;
 use crate::app::{ConfigRef, PageToast, Shell};
 use crate::pages::download::common::loader_select::LoaderSelector;
 use crate::pages::download::common::version_select::VersionItem;
@@ -200,7 +199,7 @@ pub(crate) struct GeneralPage {
     category: String,
     category_picker: Controller<CategoryPicker>,
     /// 分类输入防抖的挂起定时器。
-    category_flush: Option<glib::SourceId>,
+    category_flush: Option<OneShotTimer>,
     /// 分类写入串行化：用户快速改分类时后一次不能先落盘。
     category_write_lock: Arc<tokio::sync::Mutex<()>>,
     icon_mode: IconMode,
@@ -258,20 +257,17 @@ impl GeneralPage {
     }
 
     fn cancel_category_flush(&mut self) {
-        if let Some(source) = self.category_flush.take() {
-            source.remove();
+        if let Some(timer) = self.category_flush.take() {
+            timer.cancel();
         }
     }
 
     fn schedule_category_flush(&mut self, sender: &ComponentSender<Self>) {
         self.cancel_category_flush();
         let input = sender.input_sender().clone();
-        self.category_flush = Some(gtk::glib::timeout_add_local_once(
-            CATEGORY_FLUSH_DELAY,
-            move || {
-                let _ = input.send(GeneralMsg::FlushCategory);
-            },
-        ));
+        self.category_flush = Some(OneShotTimer::new(CATEGORY_FLUSH_DELAY, move || {
+            let _ = input.send(GeneralMsg::FlushCategory);
+        }));
     }
 
     fn persist_category(&mut self, sender: &ComponentSender<Self>) {

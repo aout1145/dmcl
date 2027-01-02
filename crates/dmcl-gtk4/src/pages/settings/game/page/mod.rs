@@ -35,6 +35,7 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::prelude::*;
 
+use crate::OneShotTimer;
 use crate::app::ConfigRef;
 use crate::pages::settings::common::{JavaProbeCache, collapse_expander};
 use dmcl_config::{GameIntegrity, JvmCompatibility, ProcessPriority, QuickPlayTarget};
@@ -157,7 +158,7 @@ pub(crate) struct GameOptionsPage {
     /// 页面当前是否可见；不可见时不发起 Java 探测，也停止刷新自动内存。
     visible: bool,
     /// 防抖计时器。
-    flush: Option<glib::SourceId>,
+    flush: Option<OneShotTimer>,
     /// 每秒刷新自动分配内存值的计时器；只在页面可见时运行。
     memory_timer: Option<glib::SourceId>,
     forced_version_isolation: bool,

@@ -6,9 +6,13 @@ pub(crate) mod pages;
 mod update;
 pub(crate) mod widgets;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use relm4::gtk;
+use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
 use dmcl_config::{Gtk4Renderer, LoadedConfig};
@@ -44,6 +48,33 @@ impl PendingText {
 
     pub(crate) fn text(&self) -> &str {
         self.0.as_deref().unwrap_or_default()
+    }
+}
+
+/// 一次性本地定时器；取消时忽略已经触发的 source。
+///
+/// `glib::timeout_add_local_once` 的 source 在回调运行后自行销毁，之后再调用
+/// `SourceId::remove` 会因为 source 不存在而 panic。用 `fired` 标记区分是否还能取消。
+pub(crate) struct OneShotTimer {
+    source: glib::SourceId,
+    fired: Rc<Cell<bool>>,
+}
+
+impl OneShotTimer {
+    pub(crate) fn new(duration: Duration, callback: impl FnOnce() + 'static) -> Self {
+        let fired = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&fired);
+        let source = glib::timeout_add_local_once(duration, move || {
+            flag.set(true);
+            callback();
+        });
+        Self { source, fired }
+    }
+
+    pub(crate) fn cancel(self) {
+        if !self.fired.get() {
+            self.source.remove();
+        }
     }
 }
 
