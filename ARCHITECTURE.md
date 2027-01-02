@@ -221,16 +221,19 @@ CI 入口是 `.github/workflows/build.yaml`：preflight 先校验 `Cargo.lock`�
 依赖版本一致，`v<version>` tag 与根 `Cargo.toml` 的 `version` 一致且位于 `main`，发布构建
 （push `main` 或 `v*` tag）要求仓库 secret `DMCL_MICROSOFT_CLIENT_ID` 非空；随后并行跑
 Linux / Windows / macOS 的默认构建与 GTK4 构建（`build-gtk4.yaml`）、依赖漏洞审计
-（`audit.yaml`，每周也独立跑一次），全部通过后才进入发布 job。所有构建都使用 `--locked`。
-GTK4 构建会读取 `DMCL_MICROSOFT_CLIENT_ID`，并在配置了 `DMCL_CURSEFORGE_API_KEY` 时一并
-注入，产出带运行时的包：Linux 是 `Dacite-<version>-linux-<arch>.AppImage`，Windows 是
+（`audit.yaml`，每周也独立跑一次）。正式版（`v*` tag）要求全部通过后才进入发布 job；
+nightly 在 preflight 通过后，即使审计或部分平台构建失败也发布成功平台的产物，所有平台
+都没有产物时不发布。所有构建都使用 `--locked`。GTK4 构建会读取 `DMCL_MICROSOFT_CLIENT_ID`，
+并在配置了 `DMCL_CURSEFORGE_API_KEY` 时一并注入，产出带运行时的包：Linux 是
+`Dacite-<version>-linux-<arch>.AppImage`，Windows 是
 `Dacite-<version>-windows-<arch>.zip` 与 Inno Setup 安装包
-`Dacite-<version>-windows-<arch>-setup.exe`，macOS 是 `Dacite-<version>-macos-<arch>.zip`；
-发布时另附 `SHA256SUMS.txt`。这里的 `<version>` 是该次构建的显示版本：稳定版构建是纯
-版本号，nightly 构建是 `<version>-nightly+<提交时间戳>`。
+`Dacite-<version>-windows-<arch>-setup.exe`，macOS 是 `Dacite-<version>-macos-<arch>.zip`。
+这里的 `<version>` 是该次构建的显示版本：稳定版构建是纯版本号，nightly 构建是
+`<version>-nightly+<提交时间戳>`。
 
 推送到 `main` 时删除并重建 `nightly` prerelease，让它按发布时间排在 Release 列表顶部；
-nightly 的资产文件名和发布说明里的版本都使用 nightly 格式的显示版本。推送 `v<version>`
+nightly 的资产文件名和发布说明里的版本都使用 nightly 格式的显示版本，发布说明还会列出
+缺失的平台（全部齐全时写「无」）。推送 `v<version>`
 tag 时发布标题为 `v<version>` 的 Release，说明由 GitHub 自动生成。Release 只分发上述
 GTK4 包，命令行版本从源码用默认构建编译。GTK4 构建时 CI 设置 `DMCL_BUILD_CHANNEL`
 （`v*` tag 为 `stable`，其余默认 `nightly`），`dmcl-config/build.rs` 自动从 git 获取提交

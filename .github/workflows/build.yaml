@@ -7,7 +7,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# 总入口：preflight 校验版本与发布条件，三个平台检查 / GTK4 打包 / 审计全部通过后才发布。
+# 总入口：preflight 校验版本与发布条件。正式版要求三个平台检查 / GTK4 打包 / 审计全部通过；
+# nightly 允许审计与部分平台构建失败，只发布成功平台的产物。
 jobs:
   preflight:
     name: Preflight
@@ -62,6 +63,7 @@ jobs:
     name: Build
     needs: preflight
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
@@ -124,35 +126,59 @@ jobs:
     uses: ./.github/workflows/audit.yaml
 
   # 发布：main 的每次推送重建 nightly prerelease，v* tag 发正式 Release。
-  # 所有检查与三平台构建都成功才发布；只有这个 job 需要 contents: write。
+  # nightly 在 preflight 成功后即使审计或部分平台构建失败也发布，但至少要有平台产物；
+  # 正式版仍要求所有 job 成功。只有这个 job 需要 contents: write。
   publish:
     name: Publish
     needs: [preflight, build, gui, audit]
     if: >-
+      !cancelled() &&
+      needs.preflight.result == 'success' &&
       github.event_name == 'push' &&
-      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+      (
+        github.ref == 'refs/heads/main' ||
+        (startsWith(github.ref, 'refs/tags/v') &&
+         needs.build.result == 'success' &&
+         needs.gui.result == 'success' &&
+         needs.audit.result == 'success')
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
 
+      # 平台构建失败时对应 artifact 不存在，全部失败时这里也会报错，交给下一步判断。
       - uses: actions/download-artifact@v8
+        continue-on-error: true
         with:
           pattern: dacite-gtk4-*
           path: dist
           merge-multiple: true
 
-      - name: Generate checksums
+      - name: Check artifacts
+        id: artifacts
         shell: bash
         run: |
-          cd dist
-          sha256sum Dacite-* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          if compgen -G "dist/Dacite-*" > /dev/null; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+          missing=()
+          compgen -G "dist/Dacite-*-linux-*.AppImage" > /dev/null || missing+=("Linux")
+          compgen -G "dist/Dacite-*-windows-*.zip" > /dev/null || missing+=("Windows")
+          compgen -G "dist/Dacite-*-macos-*.zip" > /dev/null || missing+=("macOS")
+          missing_line=""
+          for platform in "${missing[@]}"; do
+            [ -z "$missing_line" ] || missing_line="$missing_line、"
+            missing_line="$missing_line$platform"
+          done
+          echo "missing=${missing_line:-无}" >> "$GITHUB_OUTPUT"
 
       # nightly tag 每次发布都强制挪到当前提交，避免指向旧提交。
       - name: Update nightly tag
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.artifacts.outputs.available == 'true'
         shell: bash
         run: |
           git tag -f nightly "$GITHUB_SHA"
@@ -161,7 +187,7 @@ jobs:
       # 删掉旧 nightly 再重建，让它按发布时间排到 Release 列表顶部；tag 本身不删。
       # 首次运行时 nightly 还不存在，先判断再删。
       - name: Delete nightly release
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.artifacts.outputs.available == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -181,9 +207,9 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "timestamp=$TIMESTAMP" >> "$GITHUB_OUTPUT"
 
-      # 各平台产物和校验文件缺一不可，某一平台构建没上传时宁可失败也不发残缺的版本。
+      # nightly 允许部分平台缺失：只发布实际存在的产物；正式版由上面的条件保证各平台齐全。
       - name: Publish nightly
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.artifacts.outputs.available == 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: nightly
@@ -193,15 +219,14 @@ jobs:
             - 版本：${{ steps.nightly_meta.outputs.version }}
             - 提交：${{ github.sha }}
             - 提交时间：${{ steps.nightly_meta.outputs.timestamp }}
+            - 缺失平台：${{ steps.artifacts.outputs.missing }}
           prerelease: true
           make_latest: false
-          fail_on_unmatched_files: true
           files: |
             dist/Dacite-*-linux-*.AppImage
             dist/Dacite-*-windows-*.zip
             dist/Dacite-*-windows-*-setup.exe
             dist/Dacite-*-macos-*.zip
-            dist/SHA256SUMS.txt
 
       - name: Publish release
         if: github.ref_type == 'tag'
@@ -216,4 +241,3 @@ jobs:
             dist/Dacite-*-windows-*.zip
             dist/Dacite-*-windows-*-setup.exe
             dist/Dacite-*-macos-*.zip
-            dist/SHA256SUMS.txt
