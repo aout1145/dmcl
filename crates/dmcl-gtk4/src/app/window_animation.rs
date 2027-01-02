@@ -10,6 +10,10 @@
 //! 每次布局都会让窗口缩小一段。子类过程在同一轮 `SetWindowPos` 里恢复调整前的矩形，退出全屏
 //! 后的同类调整也一并抵消。全屏的 `WS_POPUP` 放行。使用 `GTK_CSD=0` 的原生装饰窗口已有框架
 //! 样式，不再接管。
+//!
+//! Windows 在窗口首次显示时会先按样式画出原生框架，`WM_NCCALCSIZE` 的结果要等窗口可见后
+//! 重新计算才生效，所以显示前先 DWM cloak，map 后补一次框架刷新再取消 cloak，避免首帧绘制
+//! 前闪出原生标题栏。
 
 use std::mem::size_of;
 use std::ptr::null_mut;
@@ -18,6 +22,7 @@ use relm4::gtk;
 use relm4::gtk::glib::translate::ToGlibPtr;
 use relm4::gtk::prelude::*;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
@@ -61,9 +66,37 @@ pub(crate) fn enable(window: &gtk::Window) {
                 drop(Box::from_raw(state));
                 return;
             }
+            set_cloaked(hwnd, true);
             apply_frame_styles(hwnd);
         }
+        // 第一次 map 时窗口已经 ShowWindow，再刷一次框架并取消 cloak。
+        widget.connect_map(|widget| {
+            let Some(surface) = widget.surface() else {
+                return;
+            };
+            let surface_ptr: *mut gtk::gdk::ffi::GdkSurface = surface.to_glib_none().0;
+            // SAFETY: surface 已映射，GDK 后端为 Win32，hwnd 存活。
+            unsafe {
+                let hwnd = gdk_win32_surface_get_handle(surface_ptr.cast::<std::ffi::c_void>());
+                apply_frame_styles(hwnd);
+                set_cloaked(hwnd, false);
+            }
+        });
     });
+}
+
+/// 禁止 / 恢复 DWM 合成该窗口；失败的平台（或 DWM 未合成）忽略，随后仍会刷新框架。
+unsafe fn set_cloaked(hwnd: HWND, cloaked: bool) {
+    let value: i32 = i32::from(cloaked);
+    // SAFETY: hwnd 是本线程的存活窗口，value 在调用期间有效。
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK as u32,
+            (&raw const value).cast(),
+            size_of::<i32>() as u32,
+        )
+    };
 }
 
 /// 每个窗口的子类过程私有状态。
