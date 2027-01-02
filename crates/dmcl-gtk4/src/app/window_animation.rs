@@ -5,9 +5,11 @@
 //! 判断窗口是否播放最小化 / 最大化 / 还原等过渡动画，因此 CSD 窗口会瞬切。
 //!
 //! 这里在窗口 realize、首次显示之前子类化 HWND：补回原生框架样式，用 `WM_NCCALCSIZE` 把
-//! 客户区覆盖整个窗口（不显示原生标题栏），并在 GDK 改样式时保住这几位。全屏时 GDK 会把窗口
-//! 改成 `WS_POPUP`，此时放行；退出全屏时 GDK 按 CSD 样式差值会缩小窗口，子类过程把窗口矩形
-//! 恢复成全屏前的值。使用 `GTK_CSD=0` 的原生装饰窗口已有框架样式，不再接管。
+//! 客户区覆盖整个窗口（不显示原生标题栏），并在 GDK 改样式时保住这几位。GDK 按 CSD 清样式
+//! 时会同时用 `AdjustWindowRectEx` 的边框差值移动 / 缩放窗口；样式位被保住后这个差值就是错的，
+//! 每次布局都会让窗口缩小一段。子类过程在同一轮 `SetWindowPos` 里恢复调整前的矩形，退出全屏
+//! 后的同类调整也一并抵消。全屏的 `WS_POPUP` 放行。使用 `GTK_CSD=0` 的原生装饰窗口已有框架
+//! 样式，不再接管。
 
 use std::mem::size_of;
 use std::ptr::null_mut;
@@ -67,34 +69,23 @@ pub(crate) fn enable(window: &gtk::Window) {
 /// 每个窗口的子类过程私有状态。
 #[derive(Default)]
 struct WindowState {
-    /// 进入全屏前的普通窗口矩形。
-    fullscreen_rect: Option<RECT>,
-    /// 已恢复全屏前的样式，等待 GDK 随后按 CSD 清样式时修正窗口矩形。
-    exiting_fullscreen: bool,
-    /// 退出全屏后 GDK 的下一次 `SetWindowPos` 要恢复到的窗口矩形。
+    /// GDK 清框架样式后的下一次 `SetWindowPos` 要恢复到的窗口矩形。
     pending_rect: Option<RECT>,
 }
 
 impl WindowState {
-    /// 记录样式变化；`current_rect` 仅在进入全屏时查询窗口矩形。
+    /// 记录 GDK 清框架样式的尝试；`current_rect` 仅在需要抵消边框差值时查询窗口矩形。
     fn note_style_change(
         &mut self,
         old: u32,
         new: u32,
         current_rect: impl FnOnce() -> Option<RECT>,
     ) {
-        if old & WS_POPUP == 0 && new & WS_POPUP != 0 {
-            self.fullscreen_rect = current_rect();
-            self.exiting_fullscreen = false;
-        } else if old & WS_POPUP != 0 && new & WS_POPUP == 0 {
-            self.exiting_fullscreen = true;
-        } else if self.exiting_fullscreen
-            && old & FRAME_STYLES == FRAME_STYLES
+        if old & FRAME_STYLES == FRAME_STYLES
             && new & FRAME_STYLES != FRAME_STYLES
+            && new & WS_POPUP == 0
         {
-            // GDK 退出全屏后按 CSD 的边框样式差值缩小窗口；保留原矩形抵消这次调整。
-            self.pending_rect = self.fullscreen_rect.take();
-            self.exiting_fullscreen = false;
+            self.pending_rect = current_rect();
         }
     }
 }
@@ -291,24 +282,32 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_exit_restores_window_rect() {
-        let normal = RECT {
+    fn csd_style_strip_restores_window_rect() {
+        let current = RECT {
             left: 200,
             top: 100,
             right: 1200,
             bottom: 900,
         };
-        let mut state = WindowState::default();
-        state.note_style_change(FRAME_STYLES, WS_POPUP, || Some(normal));
-        state.note_style_change(WS_POPUP, FRAME_STYLES, || None);
         let stripped = WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX;
-        state.note_style_change(FRAME_STYLES, WS_OVERLAPPEDWINDOW & !stripped, || None);
+        let mut state = WindowState::default();
+        state.note_style_change(FRAME_STYLES, WS_OVERLAPPEDWINDOW & !stripped, || {
+            Some(current)
+        });
         assert_eq!(
-            bounds(state.pending_rect.expect("应修正退出全屏后的矩形")),
-            bounds(normal)
+            bounds(
+                state
+                    .pending_rect
+                    .take()
+                    .expect("应抵消 GDK 的边框差值调整")
+            ),
+            bounds(current)
         );
-        assert!(state.fullscreen_rect.is_none());
-        assert!(!state.exiting_fullscreen);
+
+        // 进全屏改 WS_POPUP、退出时恢复框架样式都不应触发矩形修正。
+        state.note_style_change(FRAME_STYLES, WS_POPUP, || Some(current));
+        state.note_style_change(WS_POPUP, FRAME_STYLES, || Some(current));
+        assert!(state.pending_rect.is_none());
     }
 
     #[test]
