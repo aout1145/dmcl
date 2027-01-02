@@ -200,6 +200,8 @@ impl Component for VersionBrowser {
         gtk::Stack {
             set_vexpand: true,
             set_hexpand: true,
+            // 内容页会在加载页仍在显示时填入分组，按隐藏页测量会撑高自身并带出滚动条。
+            set_vhomogeneous: false,
 
             add_named[Some("loading")] = &gtk::Box {
                 set_orientation: gtk::Orientation::Horizontal,
